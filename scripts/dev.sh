@@ -348,7 +348,7 @@ Usage: ./scripts/dev.sh <command>
   check               Lint, typecheck, unit tests and build (in the container)
   test [args]         Unit tests (in the container)
   build [channel]     Build all packages (in the container; dev by default, or stable, preview)
-  e2e [args]          Playwright tests from the host
+  e2e [args]          Playwright tests from the host (2 or 4 workers; override with E2E_WORKERS)
   android [--static] [--usb]
                       Start the stack and install Catch Dev on a connected Android device
                       --static: fresh bundled APK without live reload; API uses this dev stack

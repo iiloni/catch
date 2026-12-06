@@ -109,9 +109,12 @@ Run these from inside the worktree; they always target that worktree's stack.
 fine (editors want it, and `e2e` needs Playwright on the host); container dependencies live
 in their own volumes and never mix with the host's.
 
-Playwright uses two workers per suite by default. Each worker also runs Chromium processes,
-so the worker count is not a CPU core limit. Pass `--workers=N` to `e2e` if a run needs a
-different limit. `pnpm e2e` goes through the same slot queue as `./scripts/dev.sh e2e`.
+Local Playwright runs use four workers at the same CPU and memory thresholds and two
+otherwise; CI always uses two unless a job passes `--workers`. Each worker also runs
+Chromium processes, so the worker count is not a CPU core limit. Set `E2E_WORKERS` to a
+positive integer for a local default, or pass `--workers=N` for one run (`--workers=1` to
+isolate a flaky test or on a constrained host). Two full slots can run up to eight workers
+in total. `pnpm e2e` goes through the same slot queue as `./scripts/dev.sh e2e`.
 Running `playwright test` or the container's `pnpm check` directly skips the queue.
 Each run recreates the app container and waits for it to be healthy, clearing Vite's HMR
 module timestamps so test imports share the app's state. The database and Electric stay running.
