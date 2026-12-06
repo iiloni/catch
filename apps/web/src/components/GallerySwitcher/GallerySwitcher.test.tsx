@@ -7,18 +7,32 @@ afterEach(() => vi.restoreAllMocks());
 type Box = { left: number; right: number; top: number; bottom: number };
 
 /**
- * Lays the card out as a phone would: Reminders and the vault centered on top, the Gallery,
- * Archive and Trash below. The card spans x 0..300, y 100..240.
+ * Lays the card out as a phone would with the vault's toggle: Reminders and the vault centered
+ * on top, the Gallery, Archive and Trash below. The card spans x 0..300, y 100..240.
  */
-function mockLayout() {
-  const boxes: Record<string, Box> = {
+const TWO_ROWS = {
+  card: { left: 0, right: 300, top: 100, bottom: 240 },
+  boxes: {
     '/reminders': { left: 50, right: 150, top: 100, bottom: 164 },
     vault: { left: 150, right: 250, top: 100, bottom: 164 },
     '/': { left: 0, right: 100, top: 170, bottom: 234 },
     '/archive': { left: 100, right: 200, top: 170, bottom: 234 },
     '/trash': { left: 200, right: 300, top: 170, bottom: 234 },
-  };
-  const card = { left: 0, right: 300, top: 100, bottom: 240 };
+  },
+};
+
+/** Without the toggle: the four pages in one row. The card spans x 0..320, y 170..240. */
+const ONE_ROW = {
+  card: { left: 0, right: 320, top: 170, bottom: 240 },
+  boxes: {
+    '/': { left: 0, right: 80, top: 173, bottom: 237 },
+    '/reminders': { left: 80, right: 160, top: 173, bottom: 237 },
+    '/archive': { left: 160, right: 240, top: 173, bottom: 237 },
+    '/trash': { left: 240, right: 320, top: 173, bottom: 237 },
+  },
+};
+
+function mockLayout({ card, boxes }: { card: Box; boxes: Record<string, Box> } = TWO_ROWS) {
   vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
     const page = this instanceof HTMLElement ? this.dataset.galleryPage : undefined;
     const box = (page && boxes[page]) || card;
@@ -30,6 +44,8 @@ function mockLayout() {
     });
   });
 }
+
+const buttons = () => screen.getAllByRole('button').map((button) => button.dataset.galleryPage);
 
 describe('GallerySwitcher', () => {
   it('marks the current page and picks another', () => {
@@ -96,7 +112,7 @@ describe('GallerySwitcher', () => {
     expect(switcherItemAt(-100, 130)).toBeNull();
   });
 
-  it('puts the vault toggle beside Reminders, and leaves Reminders alone where it is hidden', () => {
+  it('puts the vault toggle beside Reminders, centered on top of the other pages', () => {
     const onSelect = vi.fn();
     const { rerender } = render(
       <GallerySwitcher
@@ -107,9 +123,18 @@ describe('GallerySwitcher', () => {
         onSelect={onSelect}
       />,
     );
-    const buttons = () => screen.getAllByRole('button').map((button) => button.dataset.galleryPage);
+    const card = screen.getByRole('navigation', { name: 'Gallery pages' });
+    expect(card).toHaveClass('grid-cols-6');
     // The order a screen reader and the keyboard follow: the top row, then the bottom.
     expect(buttons()).toEqual(['/reminders', 'vault', '/', '/archive', '/trash']);
+    expect(screen.getByRole('button', { name: 'Reminders' })).toHaveClass(
+      'col-span-2',
+      'col-start-2',
+    );
+    expect(screen.getByRole('button', { name: 'Gallery' })).toHaveClass(
+      'col-span-2',
+      'col-start-1',
+    );
     const enter = screen.getByRole('button', { name: 'Open the vault' });
     expect(enter).toHaveAttribute('aria-pressed', 'false');
     expect(enter).toHaveTextContent('Vault');
@@ -129,9 +154,37 @@ describe('GallerySwitcher', () => {
       'aria-pressed',
       'true',
     );
+  });
 
-    rerender(<GallerySwitcher open current="/" hovered={null} vault={null} onSelect={onSelect} />);
-    expect(buttons()).toEqual(['/reminders', '/', '/archive', '/trash']);
-    expect(screen.getByRole('button', { name: 'Reminders' })).toHaveClass('col-start-3');
+  it('lays the pages out in one row where the vault toggle is hidden', () => {
+    render(<GallerySwitcher open current="/" hovered={null} vault={null} onSelect={vi.fn()} />);
+    const card = screen.getByRole('navigation', { name: 'Gallery pages' });
+    expect(card).toHaveClass('grid-cols-4');
+    expect(card).not.toHaveClass('grid-cols-6');
+    expect(buttons()).toEqual(['/', '/reminders', '/archive', '/trash']);
+    for (const button of screen.getAllByRole('button')) {
+      expect(button.className).not.toMatch(/\bcol-(span|start)-/);
+    }
+  });
+
+  it('maps a point near the one-row card to the nearest segment', () => {
+    render(<GallerySwitcher open current="/" hovered={null} vault={null} onSelect={vi.fn()} />);
+    mockLayout(ONE_ROW);
+    // Inside each segment.
+    expect(switcherItemAt(40, 200)).toBe('/');
+    expect(switcherItemAt(120, 200)).toBe('/reminders');
+    expect(switcherItemAt(200, 200)).toBe('/archive');
+    expect(switcherItemAt(280, 200)).toBe('/trash');
+    // A finger sliding up from the dock: above the card still counts, by column.
+    expect(switcherItemAt(120, 130)).toBe('/reminders');
+    expect(switcherItemAt(300, 120)).toBe('/trash');
+    // Just below it, and just past its sides.
+    expect(switcherItemAt(200, 250)).toBe('/archive');
+    expect(switcherItemAt(-10, 200)).toBe('/');
+    expect(switcherItemAt(330, 200)).toBe('/trash');
+    // Far away: no segment.
+    expect(switcherItemAt(120, 100)).toBeNull();
+    expect(switcherItemAt(160, 400)).toBeNull();
+    expect(switcherItemAt(-100, 200)).toBeNull();
   });
 });

@@ -1,7 +1,17 @@
 import { crc32, deflateSync } from 'node:zlib';
 import { expect, type Page, type Request, test } from '@playwright/test';
 import { z } from 'zod';
-import { beginSwipe, card, noteAction, openDeck, openNote, seedNotes, signUp } from './helpers';
+import {
+  beginSwipe,
+  card,
+  noteAction,
+  openDeck,
+  openNote,
+  seedNotes,
+  settledBox,
+  signUp,
+  waitForPageTransition,
+} from './helpers';
 
 const PASSWORD = 'correct horse battery';
 
@@ -192,6 +202,12 @@ test('the Gallery tab’s menu enters and leaves the vault, and hides with the v
   const galleryTab = page.getByRole('link', { name: 'Gallery', exact: true });
 
   await galleryTab.click();
+  // Reminders and the vault's toggle sit on a row above the Gallery, Archive and Trash.
+  const top = async (name: string) =>
+    (await settledBox(menu.getByRole('button', { name, exact: true }))).y;
+  expect(await top('Open the vault')).toBe(await top('Reminders'));
+  expect(await top('Reminders')).toBeLessThan(await top('Gallery'));
+  expect(await top('Trash')).toBe(await top('Gallery'));
   await menu.getByRole('button', { name: 'Open the vault' }).click();
   await expect(page.getByRole('heading', { level: 1, name: 'Vault', exact: true })).toBeVisible();
   await expect(menu).toBeHidden();
@@ -206,6 +222,44 @@ test('the Gallery tab’s menu enters and leaves the vault, and hides with the v
   await galleryTab.click();
   await expect(menu.getByRole('button', { name: 'Trash' })).toBeVisible();
   await expect(menu.getByRole('button', { name: 'Open the vault' })).toHaveCount(0);
+  // Without the toggle, the four pages share one row instead of leaving Reminders alone on top.
+  await expect(menu.getByRole('button')).toHaveText(['Gallery', 'Reminders', 'Archive', 'Trash']);
+  const gallery = await top('Gallery');
+  for (const name of ['Reminders', 'Archive', 'Trash']) expect(await top(name)).toBe(gallery);
+});
+
+test('holding the Gallery tab slides onto a page in either layout of its menu', async ({
+  page,
+}) => {
+  await signUp(page);
+  const menu = page.getByRole('navigation', { name: 'Gallery pages' });
+  const galleryTab = page.getByRole('link', { name: 'Gallery', exact: true });
+  const holdAndSlide = async (name: string) => {
+    // A press during a page slide lands on its snapshots rather than the dock.
+    await waitForPageTransition(page);
+    const tab = await settledBox(galleryTab);
+    await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2);
+    await page.mouse.down();
+    await expect(menu).toBeVisible();
+    const target = await settledBox(menu.getByRole('button', { name, exact: true }));
+    await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, {
+      steps: 8,
+    });
+    await page.mouse.up();
+    await expect(page.getByRole('heading', { level: 1, name, exact: true })).toBeVisible();
+    await expect(menu).toBeHidden();
+  };
+
+  // Two rows, with the vault's toggle: Archive sits on the bottom row.
+  await expect(page.getByRole('button', { name: 'Open the vault' })).toBeVisible();
+  await holdAndSlide('Archive');
+
+  await page.goto('/settings/vault');
+  await page.getByRole('switch', { name: 'Show vault button' }).click();
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Gallery', exact: true })).toBeVisible();
+  // One row, without it: Reminders sits second, beside the Gallery.
+  await holdAndSlide('Reminders');
 });
 
 test('once turned on, pulling down on the Gallery or Deck enters and leaves the vault', async ({
