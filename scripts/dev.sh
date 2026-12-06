@@ -50,22 +50,76 @@ confirm() {
     [[ "$answer" == "y" || "$answer" == "Y" ]]
 }
 
-# Tests and builds from several worktrees at once exhaust the machine, so these commands
-# take turns across all of them. The lock lives in the Git common directory, which every
-# worktree shares, and is held until this script exits.
+# Tests and builds from several checkouts at once exhaust the machine, so these commands
+# take turns. Operations on one checkout run one at a time (e2e recreates its app), then
+# each run claims a slot in a host-wide pool shared with the companion repos (Throw,
+# Bounce, Dial). Waiters queue on one gate lock, so the earliest takes the next free slot.
+# The descriptors stay open until this script exits. Never unlink the lock files: a waiter
+# could still be locking the original inode.
 wait_for_turn() {
     if ! command -v flock >/dev/null; then
         echo "flock not found; running $1 without waiting for other worktrees." >&2
         return
     fi
-    local lock
-    lock=$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)/catch-e2e.lock
-    exec 9>>"$lock"
-    if ! flock -n 9; then
-        echo "Waiting for another Catch run to finish: $(cat "$lock")"
-        flock 9
+    local slots setting turn_dir checkout lock slot status
+    if [[ -n ${CATCH_TEST_SLOTS+x} ]]; then
+        slots=$CATCH_TEST_SLOTS setting=CATCH_TEST_SLOTS
+    elif [[ -n ${DEV_TEST_SLOTS+x} ]]; then
+        slots=$DEV_TEST_SLOTS setting=DEV_TEST_SLOTS
+    else
+        setting="The detected slot count"
+        slots=$(node -p 'const os = require("node:os"); os.cpus().length >= 12 && os.totalmem() >= 24 * 1024 ** 3 ? Math.min(4, Math.floor(os.cpus().length / 4)) : 1' 2>/dev/null) || slots=1
     fi
-    echo "$1 in $repo_root since $(date +%H:%M)" >"$lock"
+    if [[ ! $slots =~ ^[1-9][0-9]*$ ]] || ! [ "$slots" -gt 0 ] 2>/dev/null; then
+        echo "$setting must be a positive integer (CATCH_TEST_SLOTS takes precedence over DEV_TEST_SLOTS)." >&2
+        return 2
+    fi
+
+    turn_dir=${DEV_TURN_DIR:-${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/dev-turn-slots-$(id -u)}
+    mkdir -p -m 700 "$turn_dir"
+    if [[ ! -O $turn_dir ]]; then
+        echo "$turn_dir belongs to another user; set DEV_TURN_DIR to a directory of your own." >&2
+        return 2
+    fi
+
+    checkout=$(git -C "$repo_root" rev-parse --absolute-git-dir)
+    exec 8>>"$checkout/catch-turn.lock"
+    if ! flock -n 8; then
+        echo "Waiting for another run in $repo_root."
+        flock 8
+    fi
+
+    exec 7>>"$turn_dir/queue.lock"
+    if ! flock -n 7; then
+        echo "Queued behind earlier runs for a dev test slot."
+        flock 7
+    fi
+    local announced=false holders=()
+    while :; do
+        for ((slot=1; slot<=slots; slot++)); do
+            lock="$turn_dir/slot-$slot.lock"
+            exec 9>>"$lock"
+            if flock -n 9; then
+                echo "$1 in $repo_root since $(date +%H:%M)" >"$lock"
+                # Let the next run in line take the head of the queue.
+                exec 7>&-
+                return 0
+            else
+                status=$?
+                [[ $status == 1 ]] || return "$status"
+            fi
+            exec 9>&-
+            if ! $announced; then
+                holders+=("  Slot $slot: $(<"$lock")")
+            fi
+        done
+        if ! $announced; then
+            echo "Waiting for a free dev test slot. Active runs:"
+            printf '%s\n' "${holders[@]}"
+            announced=true
+        fi
+        sleep 1
+    done
 }
 
 has_yes_flag() {
@@ -292,7 +346,6 @@ Usage: ./scripts/dev.sh <command>
   generate            Generate a migration from the Drizzle schema
   seed [demo|basic]   Re-run idempotent seeding
   check               Lint, typecheck, unit tests and build (in the container)
-                      check, test, build and e2e take turns across worktrees
   test [args]         Unit tests (in the container)
   build [channel]     Build all packages (in the container; dev by default, or stable, preview)
   e2e [args]          Playwright tests from the host
@@ -308,6 +361,12 @@ Usage: ./scripts/dev.sh <command>
   fix-permissions     Return ownership of generated files to the host user
   reset [-y]          Delete this worktree's volumes and start fresh
   destroy [-y]        Stop the stack and host processes, and delete volumes and built images
+
+check, test, build and e2e run one at a time per worktree, then queue in arrival order for
+a host-wide pool of test slots shared with the companion repos ($DEV_TURN_DIR, default
+$XDG_RUNTIME_DIR/dev-turn-slots-<uid>). The pool has one slot, or a quarter of the logical
+CPUs up to four on hosts with at least 12 logical CPUs and 24 GiB RAM. Set DEV_TEST_SLOTS
+(or CATCH_TEST_SLOTS, which wins) to override; use the same value in every repo.
 USAGE
         ;;
     *)

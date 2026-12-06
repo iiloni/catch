@@ -35,8 +35,9 @@ checkout's stack. Never hard-code container or project names.
   against this worktree's stack. Select the affected specs or cases; see the E2E policy below.
 - `E2E_FIREFOX=1 ./scripts/dev.sh e2e <file> [--grep <pattern>] --project=firefox --workers=1`:
   targeted Firefox tests. Install its browser once with `pnpm exec playwright install firefox`.
-- `check`, `test`, `build` and `e2e` take turns across every worktree on the machine: a
-  second run waits for the first and prints what it is waiting for. Give these commands a
+- `check`, `test`, `build` and `e2e` take turns across every worktree on the machine, in a
+  slot queue shared with the companion repos (`WORKTREES.md`): a run waits for a free slot
+  and prints what it is waiting for. Give these commands a
   long timeout or run them in the background, and let a waiting one wait. Do not go around
   the queue by calling `playwright test` or the container's `pnpm check` directly.
 - `./scripts/dev.sh generate`: create a migration after editing `apps/server/src/db/schema.ts`.

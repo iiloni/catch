@@ -3,9 +3,26 @@
 Every checkout runs its own Docker Compose stack: the app container (API + Vite with hot
 reload), Postgres and Electric, each with its own volumes. Project names and host ports are
 generated per checkout, so several agents can work and run migrations without touching each
-other's data. `check`, `test`, `build` and `e2e` take a shared host lock: a second run
-from any worktree waits until the first finishes and says what it is waiting for, keeping
-concurrent agents' runs from overwhelming the machine.
+other's data. With `flock` installed, `check`, `test`, `build` and `e2e` take turns so
+concurrent agents' runs do not overwhelm the machine:
+
+- Each worktree runs one of these commands at a time (`e2e` recreates its app container).
+  A second run in the same worktree waits for the first.
+- Every run then takes a slot from one host-wide pool shared with the companion repos
+  (Throw, Bounce and Dial), so runs from every checkout of every repo count against the
+  same limit. The pool's locks live in `$DEV_TURN_DIR`, by default
+  `$XDG_RUNTIME_DIR/dev-turn-slots-<uid>` (or under `$TMPDIR` or `/tmp` without a runtime
+  directory).
+- Hosts with at least 12 logical CPUs and 24 GiB of OS-reported RAM get a quarter of their
+  logical CPUs in slots, up to four (three on 12 threads, four on 16 or more). Smaller hosts
+  and failed detection use one.
+- Runs waiting for a slot queue in arrival order: the first in line lists the occupied
+  slots and takes the next one to open, and the others wait behind it. Exiting releases
+  the locks.
+
+Set `DEV_TEST_SLOTS` to a positive integer to change the shared limit, using the same value
+in every repo; `CATCH_TEST_SLOTS` takes precedence in Catch. Without `flock`, these commands
+run immediately in every checkout.
 
 Only the app is published to the host, on one port per worktree. Postgres and Electric stay
 on the stack's private network. The pnpm download cache (`catch-pnpm-store`) is the only
@@ -94,8 +111,8 @@ in their own volumes and never mix with the host's.
 
 Playwright uses two workers per suite by default. Each worker also runs Chromium processes,
 so the worker count is not a CPU core limit. Pass `--workers=N` to `e2e` if a run needs a
-different limit. `pnpm e2e` goes through the same shared lock as `./scripts/dev.sh e2e`.
-Running `playwright test` or the container's `pnpm check` directly skips the lock.
+different limit. `pnpm e2e` goes through the same slot queue as `./scripts/dev.sh e2e`.
+Running `playwright test` or the container's `pnpm check` directly skips the queue.
 Each run recreates the app container and waits for it to be healthy, clearing Vite's HMR
 module timestamps so test imports share the app's state. The database and Electric stay running.
 
