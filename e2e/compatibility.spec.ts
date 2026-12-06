@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 import {
   API_PROTOCOL_HEADER,
   API_PROTOCOL_VERSION,
@@ -43,6 +43,10 @@ test('an incompatible server pauses sync, retains queued edits through reload, a
   );
   await createNote(page, 'Before upgrade');
   await firstSave;
+  // The server answering is not enough: the outbox lets go of the write once Electric streams
+  // it back, and the row reaches the device's database a moment later. Sync pauses below, so
+  // a reload before then would find the note in neither place.
+  await waitForSyncedRow(page, 'Before upgrade');
 
   const protocol = { min: API_PROTOCOL_VERSION + 1, max: API_PROTOCOL_VERSION + 1 };
   let rejectedWrites = 0;
@@ -86,12 +90,14 @@ test('an incompatible server pauses sync, retains queued edits through reload, a
   ).toBeVisible();
   await expect(page.getByRole('button', { name: 'Check for updates' })).toBeEnabled();
 
+  await waitForPendingWritesStored(page);
   await page.goto('/');
   await expect(updatePrompt).toBeVisible();
   await updatePrompt.getByRole('button', { name: 'Keep working offline' }).click();
   await expect(card(page, 'Before upgrade')).toBeVisible();
   await expect(card(page, 'Queued during upgrade')).toBeVisible();
   await createNote(page, 'Another queued note');
+  await waitForPendingWritesStored(page);
   await page.reload();
   await expect(updatePrompt).toBeVisible();
   await updatePrompt.getByRole('button', { name: 'Keep working offline' }).click();
@@ -113,6 +119,31 @@ test('an incompatible server pauses sync, retains queued edits through reload, a
     await device.close();
   }
 });
+
+/** Waits until the note titled `title` has synced into the device's database. */
+async function waitForSyncedRow(page: Page, title: string) {
+  await expect
+    .poll(() =>
+      page.evaluate(async (title) => {
+        const { notesCollection } = await import('/src/lib/collections.ts');
+        const ids = [...notesCollection.values()]
+          .filter((note) => JSON.stringify(note.content).includes(title))
+          .map((note) => note.id);
+        // Only synced rows are written there; optimistic ones live in the outbox.
+        const rows = (await notesCollection.config.persistence.adapter.scanRows?.('notes')) ?? [];
+        return rows.some((row) => ids.includes(String(row.key)));
+      }, title),
+    )
+    .toBe(true);
+}
+
+/** Queued writes must reach the outbox on the device before the page goes away. */
+async function waitForPendingWritesStored(page: Page) {
+  await page.evaluate(async () => {
+    const { waitForPendingWritesStored } = await import('/src/lib/collections.ts');
+    await waitForPendingWritesStored();
+  });
+}
 
 test('a pre-protocol server asks for a server update without blocking settings', async ({
   page,
