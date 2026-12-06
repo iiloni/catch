@@ -28,8 +28,9 @@ contrast is the same on every color. Menus, sheets and the dock use frosted glas
 
 **Navigation.** A floating dock with three icon-only tabs (Deck, Gallery, Search) and a detached compose
 button. Tapping Gallery while on a gallery page shows a separate segmented control
-floating above the dock for Gallery, Archive and Trash (`GallerySwitcher`); holding Gallery opens it and
-lets the finger slide straight onto a segment.
+floating above the dock for Gallery, Reminders, Archive and Trash (`GallerySwitcher`); holding Gallery opens
+it and lets the finger slide straight onto a segment. With the vault's toggle shown, Reminders and the toggle
+sit centered on a row above the other three; without it, the four pages share one row.
 
 The browsing dock slides down out of view after 48 px of document scrolling in one
 direction and returns after 48 px upward; reversing direction starts that distance again.
