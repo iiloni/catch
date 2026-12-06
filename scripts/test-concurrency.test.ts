@@ -15,6 +15,20 @@ import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+test('Playwright scales only local runs and accepts positive worker overrides', async () => {
+  process.env.E2E_BASE_URL = 'http://localhost';
+  const { workerCount } = await import('../playwright.config.ts');
+  const threshold = 24 * 1024 ** 3;
+  assert.equal(workerCount({}, 12, threshold), 4);
+  assert.equal(workerCount({}, 11, threshold), 2);
+  assert.equal(workerCount({}, 12, threshold - 1), 2);
+  assert.equal(workerCount({ E2E_WORKERS: '3' }, 1, 0), 3);
+  assert.equal(workerCount({ CI: 'true', E2E_WORKERS: '9' }, 16, threshold), 2);
+  for (const value of ['', '0', '-1', '1.5', 'abc']) {
+    assert.throws(() => workerCount({ E2E_WORKERS: value }, 12, threshold), /positive integer/);
+  }
+});
+
 type Env = Record<string, string | undefined>;
 
 // Each test gets its own repos, fake docker and slot pool, so it never queues

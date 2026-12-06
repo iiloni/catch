@@ -31,9 +31,9 @@ checkout's stack. Never hard-code container or project names.
 - `./scripts/release.sh changelog [tag] [--all] [--json]`: release notes derived from tags and
   commits (ADR 0017); no tag means the unreleased commits on HEAD. Commit subjects and
   `BREAKING CHANGE:` footers are published in them.
-- `./scripts/dev.sh e2e <file> [--grep <pattern>] --workers=1`: targeted Playwright tests
+- `./scripts/dev.sh e2e <file> [--grep <pattern>]`: targeted Playwright tests
   against this worktree's stack. Select the affected specs or cases; see the E2E policy below.
-- `E2E_FIREFOX=1 ./scripts/dev.sh e2e <file> [--grep <pattern>] --project=firefox --workers=1`:
+- `E2E_FIREFOX=1 ./scripts/dev.sh e2e <file> [--grep <pattern>] --project=firefox`:
   targeted Firefox tests. Install its browser once with `pnpm exec playwright install firefox`.
 - `check`, `test`, `build` and `e2e` take turns across every worktree on the machine, in a
   slot queue shared with the companion repos (`WORKTREES.md`): a run waits for a free slot
@@ -82,8 +82,10 @@ Seeded logins: `admin@example.com` / `adminadmin` and `user@example.com` / `user
   labels during routine PR work. Set descriptive labels before `merge on pass`, because
   label edits also trigger CI. Descriptive labels do not authorize merging.
 - Iterate on the draft without `merge on pass`. Regular checks run on updates.
-  Use targeted local E2E for affected behavior, with `--workers=1` to limit contention
-  across active worktrees. Do not run the full local E2E suite as a routine finishing check.
+  Run targeted local E2E for affected behavior with the host-scaled worker count (four on
+  hosts with at least 12 logical CPUs and 24 GiB of RAM, two otherwise and in CI;
+  `E2E_WORKERS` overrides it). Reserve `--workers=1` for low-memory hosts or isolating a
+  flaky test. Do not run the full local E2E suite as a routine finishing check.
   Also run the affected cases in Firefox when changing navigation/transitions, scrolling or
   fixed/sticky layers, focus/keyboard handling, or browser APIs with different engine support,
   and whenever a bug is reported in Firefox or a Firefox-based browser such as Zen. Keep
