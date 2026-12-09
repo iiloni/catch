@@ -27,7 +27,8 @@ push to `main` that follows. See [E2E-exempt changes](#e2e-exempt-changes).
 
 Optional [AI code review](ai-reviews.md) is requested separately with the `ai review`
 label. It can run while a PR is a draft, is advisory, and does not authorize merging.
-Agents add the label themselves for higher-risk changes (see `AGENTS.md`).
+Agents recommend it for higher-risk changes and add the label only with the developer's
+approval, which also covers follow-up incremental reviews (see `AGENTS.md`).
 Wait for requested feedback and address useful findings before merge approval.
 The AI request job and cubic's review are not part of the required `validation` check.
 
