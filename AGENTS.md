@@ -79,8 +79,8 @@ Seeded logins: `admin@example.com` / `adminadmin` and `user@example.com` / `user
   documentation changes, `accessibility` for accessibility work and `maintenance` for CI,
   build tooling, dependencies, refactoring or test infrastructure. Choose labels that
   reflect the actual scope; do not create new labels or apply unrelated issue-status
-  labels during routine PR work. Set descriptive labels before `merge on pass`, because
-  label edits also trigger CI. Descriptive labels do not authorize merging.
+  labels during routine PR work. Descriptive label edits neither restart tests nor authorize
+  merging. Only `run e2e` and `merge on pass` affect CI.
 - Iterate on the draft without `merge on pass`. Regular checks run on updates.
   Run targeted local E2E for affected behavior with the host-scaled worker count (four on
   hosts with at least 12 logical CPUs and 24 GiB of RAM, two otherwise and in CI;
@@ -98,13 +98,13 @@ Seeded logins: `admin@example.com` / `adminadmin` and `user@example.com` / `user
   coverage (for example, shared navigation, sync or test infrastructure changes), or when
   the user explicitly requests one. Offload it to GitHub by adding `run e2e` to the draft
   with `gh pr edit <number> --add-label 'run e2e'`; agents may do this without merge approval.
-  For other changes, rely on the full E2E guard before merge. The full Docker E2E suite
-  starts with either `run e2e` or `merge on pass` and on later pushes while either remains.
+  For other changes, `merge on pass` requests the tests selected for the entire PR.
+  `run e2e` forces the full suite, including on later pushes while it remains.
   After the requested E2E jobs finish, inspect their results and remove `run e2e` with
   `gh pr edit <number> --remove-label 'run e2e'` if upcoming commits do not need another
   full run. Keep it while fixing E2E failures or iterating on sweeping changes that still
   warrant full coverage, and reapply it later when another full run is justified.
-  Wait until the run finishes before removing it: label changes cancel superseded CI runs.
+  Wait until the run finishes before removing it. CI label changes cancel superseded runs.
   `run e2e` requests tests only: keep the PR a draft and do not enable auto-merge or merge
   without separate approval. See `docs/ci.md` for repository setup and commands.
 - Use the AI review process below when the developer requests or approves a review,
@@ -114,9 +114,14 @@ Seeded logins: `admin@example.com` / `adminadmin` and `user@example.com` / `user
 - A PR without `merge on pass` deliberately fails `validation`, even if `run e2e` tests
   pass; require that check in branch protection so testing alone cannot permit merging.
   `merge on pass` means functionality and design are approved and authorizes merging
-  once required checks pass.
+  once required checks pass. The gate rechecks approval for the tested head and can
+  reuse a verified full draft run on the same PR merge commit.
+- CI lints and typechecks the workspace and runs script tests. For isolated web, server
+  or site source changes, it tests and builds that package. Changes limited to ordinary
+  added or modified `e2e/*.spec.ts` files run those files in all applicable projects.
+  Shared inputs, CI tooling and ambiguous diffs get full coverage. See `docs/ci.md`.
 - A change confined to E2E-exempt paths runs `check` and skips E2E, on its PR and on
-  `main`. The list in `scripts/change-scope.ts` covers documentation (`docs/`, root and
+  a single-commit push to `main`. The list in `scripts/change-scope.ts` covers documentation (`docs/`, root and
   `branding/` Markdown, the PR template, `LICENSE`, `.gitignore`, `cubic.yaml`), the
   `release.yml`, `site.yml`, `tag-release.yml`, `promote-release.yml` and `ai-review.yml`
   workflows, and `scripts/release-workflows.test.ts`. It still needs `merge on pass` to
@@ -135,7 +140,9 @@ Seeded logins: `admin@example.com` / `adminadmin` and `user@example.com` / `user
 - A PR does not have to be up to date with `main` to merge: its checks ran on GitHub's
   merge of the branch with `main` as it stood then, and a passing result stays valid when
   other PRs land. Do not update the branch just because `main` advanced, since every
-  update reruns the full suite.
+  update reruns the selected tests. After a squash, `main` can reuse the PR results only
+  for the same tested parent and tree with proof of the required jobs. Releases still
+  need full CI on the exact tagged commit.
 - When validation passes, look at what reached `main` since the branch last included it
   (`git fetch origin main`, then `git diff --stat HEAD...origin/main`) before merging. If
   none of it touches the files or the behavior your PR changes, squash-merge as it is (`gh pr merge <number> --squash`;
@@ -473,6 +480,8 @@ If clients write to it, add it to `writableCollections` and `send()` in `collect
   otherwise it takes an admin's invite link (`lib/invites.ts`, ADR 0015).
   Only the signed token from `set-auth-token` works as a bearer token.
 - `pnpm check` on a machine without FFmpeg or the Postgres client tools skips the tests that
-  need them; `./scripts/dev.sh check` and CI's stack run them.
+  need them. Keep those suites in `*.integration.test.ts`. Both `./scripts/dev.sh check`
+  and `./scripts/dev.sh test --integration` run them in Docker. Server and full CI use
+  the latter on one Android shard.
 - Traces slow every E2E test, so only the rerun of a failed test records one
   (`playwright.config.ts`). A test that passes on its rerun is reported as flaky, which fails CI.

@@ -16,42 +16,62 @@ fail() {
 
 [[ "${REUSE_RESULT:-}" == success ]] || fail 'CI setup failed or was cancelled. Rerun CI.'
 
-# A change confined to exempt paths is the one case where skipped E2E is not a failure.
-e2e_exempt=false
-if [[ "${E2E_EXEMPT:-}" == true && "${E2E_REQUESTED:-}" == false ]]; then
-    case "${EVENT_NAME:-}" in
-        pull_request|push) e2e_exempt=true ;;
-        *) fail 'Only a PR or a push to main may skip E2E for an E2E-exempt change.' ;;
-    esac
+case "${EVENT_NAME:-}/${SCOPE:-}" in
+    pull_request/full|push/full|merge_group/full|workflow_dispatch/full|workflow_call/full) ;;
+    pull_request/docs|push/docs|pull_request/site|pull_request/web|pull_request/server|pull_request/specs) ;;
+    *) fail 'Unknown or incomplete CI scope for this event.' ;;
+esac
+if [[ "${FORCE_FULL:-}" == true && "$SCOPE" != full ]]; then
+    fail 'The run e2e label requires full CI.'
+fi
+if [[ "$SCOPE" == docs ]]; then
+    [[ "${E2E_REQUESTED:-}" == false ]] || fail 'Inconsistent E2E plan.'
+elif [[ "${E2E_REQUESTED:-}" != true ]]; then
+    fail 'E2E has not been requested. Apply "run e2e" for testing, or "merge on pass" once approved.'
 fi
 
-if [[ "${EVENT_NAME:-}" == pull_request && "${E2E_REQUESTED:-}" != true && "$e2e_exempt" != true ]]; then
-    fail 'Full E2E has not been requested. Apply "run e2e" for testing, or "merge on pass" once functionality and design are approved for merging after tests pass.'
-fi
-
-# Only main/tag CI may reuse an exact commit whose checks and both E2E projects passed.
 if [[ "${RUN_CHECKS:-}" == false ]]; then
     case "${EVENT_NAME:-}" in
         push|workflow_dispatch)
-            report 'Full CI for this exact commit already passed; the reuse job verified it.'
+            if [[ -n "${PR_CI_SOURCE:-}" ]]; then
+                [[ "$EVENT_NAME" == push && "$PR_CI_SOURCE" =~ ^[1-9][0-9]*$ ]] ||
+                    fail 'Only a main push can reuse a verified PR tree.'
+                report "The same tree passed PR validation in run $PR_CI_SOURCE."
+            else
+                report 'Full CI for this exact commit already passed.'
+            fi
             exit 0
             ;;
-        *) fail 'PR and merge-group validation must run checks and E2E for the combined code.' ;;
+        pull_request)
+            [[ "${EVENT_ACTION:-}" == labeled ]] ||
+                fail 'Only a PR label change may reuse full CI.'
+            [[ "${E2E_REQUESTED:-}" == true && "${PR_CI_SOURCE:-}" =~ ^[1-9][0-9]*$ ]] ||
+                fail 'PR validation requires a full CI pass for the tested merge commit.'
+            passed="Full CI already passed for this merge commit in run $PR_CI_SOURCE"
+            ;;
+        *) fail 'This event must run checks and E2E for the tested commit.' ;;
     esac
-fi
-
-[[ "${RUN_CHECKS:-}" == true ]] || fail 'CI setup did not produce a valid test plan.'
-[[ "${CHECK_RESULT:-}" == success ]] || fail 'Lint, type checks, unit tests and build must all pass.'
-if [[ "$e2e_exempt" == true ]]; then
-    passed='Checks passed; E2E is not required for an E2E-exempt change'
 else
-    [[ "${DESKTOP_RESULT:-}" == success ]] || fail 'Desktop E2E must pass; skipped or cancelled tests do not count.'
-    [[ "${ANDROID_RESULT:-}" == success ]] || fail 'Android E2E must pass; skipped or cancelled tests do not count.'
-    passed='Checks and both E2E projects passed'
+    [[ "${RUN_CHECKS:-}" == true ]] || fail 'CI setup did not produce a valid test plan.'
+    [[ "${CHECK_RESULT:-}" == success ]] || fail 'The selected checks must pass.'
+    if [[ "$SCOPE" == docs ]]; then
+        passed='Checks passed; E2E is not required for an E2E-exempt change'
+    elif [[ "$SCOPE" == specs ]]; then
+        [[ "${SELECTED_RESULT:-}" == success ]] || fail 'Changed E2E specs must pass.'
+        passed='Checks and changed E2E specs passed'
+    else
+        [[ "${DESKTOP_RESULT:-}" == success ]] || fail 'Desktop E2E must pass; skipped or cancelled tests do not count.'
+        [[ "${ANDROID_RESULT:-}" == success ]] || fail 'Android E2E must pass; skipped or cancelled tests do not count.'
+        passed='Checks and both E2E projects passed'
+    fi
 fi
 
 if [[ "${EVENT_NAME:-}" == pull_request && "${MERGE_APPROVED:-}" != true ]]; then
     fail "$passed, but merge approval is still required. Apply the \"merge on pass\" label once functionality and design are approved for merging after tests pass."
+fi
+
+if [[ "$EVENT_NAME" == pull_request && "${PR_APPROVED_NOW:-}" != true ]]; then
+    fail 'This PR no longer has current merge approval for its tested head.'
 fi
 
 report "$passed for the tested commit."
