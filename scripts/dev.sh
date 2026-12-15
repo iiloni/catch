@@ -215,7 +215,18 @@ case "$command" in
         ;;
     test)
         wait_for_turn test
-        "${compose[@]}" exec -T app pnpm test "$@"
+        if [[ ${1:-} == --integration ]]; then
+            shift
+            # These suites skip on a bare runner. Missing tools in the stack must fail CI.
+            "${compose[@]}" exec -T app sh -ec '
+                test -n "$DATABASE_URL"
+                pg_dump --version
+                ffmpeg -version >/dev/null
+                exec pnpm --filter @catch/server test .integration.test.ts "$@"
+            ' sh "$@"
+        else
+            "${compose[@]}" exec -T app pnpm test "$@"
+        fi
         ;;
     build)
         wait_for_turn build
@@ -347,6 +358,7 @@ Usage: ./scripts/dev.sh <command>
   seed [demo|basic]   Re-run idempotent seeding
   check               Lint, typecheck, unit tests and build (in the container)
   test [args]         Unit tests (in the container)
+  test --integration  Server tests requiring Postgres or FFmpeg
   build [channel]     Build all packages (in the container; dev by default, or stable, preview)
   e2e [args]          Playwright tests from the host (2 or 4 workers; override with E2E_WORKERS)
   android [--static] [--usb]

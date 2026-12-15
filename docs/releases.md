@@ -57,17 +57,15 @@ commit messages, but choose release versions explicitly.
 
 ## Workflows
 
-- `ci.yml`: lint, typecheck, unit tests (including release policy), web/API builds, and E2E.
-  Runs on pushes to main, pull requests to main, and manual dispatch. Runs for the same
-  commit queue without cancellation and reuse a previous pass instead of testing again.
-  A release reuses successful CI for its exact tagged commit, requiring `check` and both
-  E2E projects to have succeeded. It waits up to 30 minutes for queued or running CI.
-  If no run appears within a minute, it requests CI on the release tag; this covers an
-  intermediate commit in a batch push that only tested the tip. It does the same at once
-  for a commit whose only run is green without E2E, which is what an E2E-exempt
-  push to main leaves behind (see [CI](ci.md#e2e-exempt-changes)). Without a
-  previous pass, failed or canceled CI blocks release until CI is rerun successfully. No
-  release runs its own copy of E2E.
+- [CI](ci.md) selects tests and builds from the whole PR diff. A single squash on
+  `main` can reuse verified PR results for the same parent and tree. Main and manual CI
+  requests queue by commit and can reuse a previous full pass on that commit.
+  Release requires successful `check`, `e2e (desktop)` and `e2e (android)` jobs in a
+  successful main push or manual CI run for the **exact tagged commit**. It waits up
+  to 30 minutes for CI. A green push with skipped jobs, including a reused PR tree or
+  an [E2E-exempt change](ci.md#e2e-exempt-changes), triggers full CI on the tag if
+  no full pass exists. If no run appears within a minute, release also requests CI on
+  the tag. Failed or canceled CI without a previous pass requires an explicit rerun.
 - `tag-release.yml`: manual channel and version-bump inputs call `scripts/release.sh`,
   create its annotated tag on GitHub, then dispatch `release.yml` on that tag. Requests
   queue without cancellation and fetch full history and tags before choosing the next version.
@@ -147,7 +145,7 @@ tag to retry. Running **Promote release** again will fail because the tag alread
    and change visibility to Public. Repository visibility does not automatically make a new
    GHCR package public. Anonymous production pulls work after this change.
 
-Protect main with the CI `check`, `e2e (desktop)` and `e2e (android)` status checks, and use
+Protect `main` with the required CI `validation` check and use
 a tag ruleset for `v*` to limit release tag creation and prevent deletion or modification.
 These are GitHub settings;
 the workflow files do not change them. The tag ruleset must permit GitHub Actions to create
