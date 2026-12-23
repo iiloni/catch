@@ -32,7 +32,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { signOutAccount, switchAccount, unsyncedChanges } from '@/lib/accounts';
+import { signOutAccount, switchAccount, unsyncedChanges, unsyncedWarning } from '@/lib/accounts';
 import { type Account, getAccounts, getSignedInUser, reorderAccounts } from '@/lib/auth';
 import { haptics } from '@/lib/haptics';
 import { springs } from '@/lib/motion';
@@ -83,7 +83,9 @@ export function AccountSwitcher() {
     return () => window.removeEventListener('storage', refresh);
   }, []);
   const [open, setOpen] = useState(false);
-  const [confirming, setConfirming] = useState<{ account: Account; pending: number } | null>(null);
+  const [confirming, setConfirming] = useState<{ account: Account; pending: number | null } | null>(
+    null,
+  );
   const [leaving, setLeaving] = useState<string | null>(null);
   const [swipe, setSwipeState] = useState<Swipe | null>(null);
   // Read by the pointer handlers, which can run again before the swipe has rendered.
@@ -194,7 +196,7 @@ export function AccountSwitcher() {
   /** Signing out deletes the account's notes from the device, so it is always asked first. */
   async function askToSignOut(account: Account) {
     if (account === current && !canLeave('signing out')) return;
-    const pending = await unsyncedChanges(account);
+    const pending = await unsyncedChanges(account).catch(() => null);
     setOpen(false);
     setConfirming({ account, pending });
   }
@@ -312,11 +314,8 @@ export function AccountSwitcher() {
           <DialogContent>
             <DialogTitle>Sign out {accountLabel(confirming.account)}?</DialogTitle>
             <DialogDescription>
-              {confirming.pending === 0
-                ? 'This removes the local notes. Sign in again to sync them from the server.'
-                : confirming.pending === 1
-                  ? 'Signing out deletes 1 unsynced change on this device.'
-                  : `Signing out deletes ${confirming.pending} unsynced changes on this device.`}
+              {unsyncedWarning(confirming.pending) ??
+                'This removes the local notes. Sign in again to sync them from the server.'}
             </DialogDescription>
             <div className="flex justify-end gap-2">
               <DialogClose asChild>

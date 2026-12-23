@@ -64,6 +64,11 @@ export function isPendingWrite(id: string) {
   return pendingIds.has(id);
 }
 
+/** Whether this page saw the write with this transaction id reach the server, or fail for good. */
+export function isSettledWrite(id: string) {
+  return settledIds.has(id);
+}
+
 export function subscribeToSyncStatus(listener: () => void) {
   listeners.add(listener);
   return () => {

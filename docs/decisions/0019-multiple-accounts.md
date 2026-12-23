@@ -115,8 +115,10 @@ not for an account: on for one is on for all, including one added later.
 **Signing out removes one account.** For the account in use it is what it was, then the
 device carries on as the next account, or goes to sign-in when none is left. For another
 account, `signOutAccount` ends its session with its own token and deletes its database,
-outbox, files and per-user settings without opening them. Both warn first about changes that have not synced;
-for an account not in use the count is read from its outbox's store.
+outbox, files and per-user settings without opening them. Both warn first about changes that
+have not synced. The count is read from the outbox's store, since the account may be in use in
+no tab, or another tab may keep its outbox. A store that cannot be read is a reason to ask too,
+and the question then says so instead of giving a number.
 
 **The avatar in the Gallery header is the switcher.** A tap opens the list of accounts, with
 sign-out for each and "Add account", which goes to the sign-in page. A swipe across the

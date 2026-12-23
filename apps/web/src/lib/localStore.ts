@@ -54,27 +54,32 @@ export function deleteOutbox(userId: string) {
 }
 
 /**
- * How many writes an account that is not the one in use still has queued. Its outbox only
- * runs while it is in use, so this reads the store directly.
+ * The ids of the writes in an account's outbox, read from its store without starting it: for
+ * an account this page has not opened, or whose outbox another tab keeps. Rejects when the
+ * store cannot be read, which is not the same as having nothing in it.
  */
-export function countQueuedWrites(userId: string): Promise<number> {
-  return new Promise((resolve) => {
+export function queuedWriteIds(userId: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
     const request = indexedDB.open(outboxName(userId));
+    let missing = false;
     // No outbox yet. Opening must not leave an empty database for the outbox to find.
-    request.onupgradeneeded = () => request.transaction?.abort();
-    request.onerror = () => resolve(0);
+    request.onupgradeneeded = (event) => {
+      missing = event.oldVersion === 0;
+      request.transaction?.abort();
+    };
+    request.onerror = () => (missing ? resolve([]) : reject(request.error));
     request.onsuccess = () => {
       const outbox = request.result;
-      const finish = (count: number) => {
-        outbox.close();
-        resolve(count);
-      };
       try {
-        const count = outbox.transaction('transactions').objectStore('transactions').count();
-        count.onsuccess = () => finish(count.result);
-        count.onerror = () => finish(0);
-      } catch {
-        finish(0);
+        const keys = outbox.transaction('transactions').objectStore('transactions').getAllKeys();
+        // The library keeps each write under `tx:<id>`.
+        keys.onsuccess = () => resolve(keys.result.map((key) => String(key).replace(/^tx:/, '')));
+        keys.onerror = () => reject(keys.error);
+      } catch (error) {
+        reject(error);
+      } finally {
+        // Closing waits for the read, then lets go of the outbox so it can be deleted.
+        outbox.close();
       }
     };
   });

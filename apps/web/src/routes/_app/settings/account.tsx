@@ -14,10 +14,9 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { signOutCurrentAccount } from '@/lib/accounts';
+import { signOutCurrentAccount, unsyncedChanges, unsyncedWarning } from '@/lib/accounts';
 import { getSignedInUser } from '@/lib/auth';
 import { getServerUrl } from '@/lib/serverUrl';
-import { useSyncStatus } from '@/lib/syncStatus';
 
 export const Route = createFileRoute('/_app/settings/account')({
   component: AccountSettings,
@@ -25,8 +24,14 @@ export const Route = createFileRoute('/_app/settings/account')({
 
 function AccountSettings() {
   const [user, setUser] = useState(getSignedInUser);
-  const { pending } = useSyncStatus();
-  const [confirming, setConfirming] = useState(false);
+  // What signing out would delete, while it is being asked about. Null when it is not known.
+  const [confirming, setConfirming] = useState<{ pending: number | null } | null>(null);
+
+  async function askToSignOut() {
+    const pending = user ? await unsyncedChanges({ user }).catch(() => null) : null;
+    if (pending === 0) await signOutCurrentAccount();
+    else setConfirming({ pending });
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -41,32 +46,34 @@ function AccountSettings() {
       <div className="rounded-2xl bg-foreground/[0.05]">
         <button
           type="button"
-          onClick={() => (pending > 0 ? setConfirming(true) : signOutCurrentAccount())}
+          onClick={askToSignOut}
           className="flex w-full items-center justify-center gap-2 rounded-2xl p-3.5 font-medium text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         >
           <LogOut className="size-4" aria-hidden />
           Sign out
         </button>
       </div>
-      <Dialog open={confirming} onOpenChange={setConfirming}>
-        <DialogContent>
-          <DialogTitle>Sign out?</DialogTitle>
-          <DialogDescription>
-            {pending === 1
-              ? 'Signing out deletes 1 unsynced change on this device.'
-              : `Signing out deletes ${pending} unsynced changes on this device.`}
-          </DialogDescription>
-          <div className="flex justify-end gap-2">
-            <DialogClose asChild>
-              <Button variant="ghost" className="rounded-full">
-                Cancel
+      <Dialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
+        {confirming && (
+          <DialogContent>
+            <DialogTitle>Sign out?</DialogTitle>
+            <DialogDescription>{unsyncedWarning(confirming.pending)}</DialogDescription>
+            <div className="flex justify-end gap-2">
+              <DialogClose asChild>
+                <Button variant="ghost" className="rounded-full">
+                  Cancel
+                </Button>
+              </DialogClose>
+              <Button
+                variant="destructive"
+                className="rounded-full"
+                onClick={signOutCurrentAccount}
+              >
+                Sign out
               </Button>
-            </DialogClose>
-            <Button variant="destructive" className="rounded-full" onClick={signOutCurrentAccount}>
-              Sign out
-            </Button>
-          </div>
-        </DialogContent>
+            </div>
+          </DialogContent>
+        )}
       </Dialog>
     </div>
   );

@@ -18,13 +18,13 @@ import { editorNote, quickNote, quickNoteMounted } from './dockState';
 import { deleteHistoryStorage } from './historyStorage';
 import { forgetImport } from './imports';
 import { linkCaptureOpen } from './linkCapture';
-import { countQueuedWrites, deleteLocalDatabase, deleteOutbox } from './localStore';
+import { deleteLocalDatabase, deleteOutbox, queuedWriteIds } from './localStore';
 import { nativeReminders } from './nativeReminders';
 import { nativeWidgets } from './nativeWidgets';
 import { dropPushSubscription, leavePush, syncPush } from './push';
 import { getServerUrl } from './serverUrl';
 import { clearIncomingShares } from './shareInbox';
-import { getSyncStatus } from './syncStatus';
+import { getPendingWriteIds, isSettledWrite } from './syncStatus';
 import { isUpdateReloadBlocked } from './useUpdateReloadBlocked';
 import { forgetVault } from './vaultKeyStore';
 
@@ -153,11 +153,26 @@ export function arrivedBySwitching() {
   return switched;
 }
 
-/** How many of an account's changes on this device have not reached the server. */
-export async function unsyncedChanges(account: Account) {
-  return account.user.id === getSignedInUser()?.id
-    ? getSyncStatus().pending
-    : countQueuedWrites(account.user.id).catch(() => 0);
+/**
+ * How many of an account's changes on this device have not reached the server. Rejects when
+ * that cannot be read: signing out deletes them, so not knowing is a reason to ask.
+ */
+export async function unsyncedChanges({ user }: Pick<Account, 'user'>) {
+  const queued = await queuedWriteIds(user.id);
+  if (user.id !== getSignedInUser()?.id) return queued.length;
+  // Another tab may keep this account's outbox, and this page's own writes may not be in it.
+  // One the server has taken stays there until it streams back, which is not a loss.
+  return new Set([...queued.filter((id) => !isSettledWrite(id)), ...getPendingWriteIds()]).size;
+}
+
+/** What signing out would delete that the server does not have, or null for nothing. */
+export function unsyncedWarning(pending: number | null) {
+  if (pending === 0) return null;
+  if (pending === null)
+    return 'This device could not be checked for unsynced changes. Signing out deletes any there are.';
+  return pending === 1
+    ? 'Signing out deletes 1 unsynced change on this device.'
+    : `Signing out deletes ${pending} unsynced changes on this device.`;
 }
 
 async function clearAccountWidgets(userId?: string) {

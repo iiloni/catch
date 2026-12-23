@@ -23,6 +23,7 @@ vi.mock('@/lib/accounts', () => ({
   switchAccount: mocks.switchAccount,
   signOutAccount: mocks.signOutAccount,
   unsyncedChanges: mocks.unsyncedChanges,
+  unsyncedWarning: (pending: number | null) => (pending === 0 ? null : `Unsynced: ${pending}`),
 }));
 vi.mock('@/lib/useUpdateReloadBlocked', () => ({ isUpdateReloadBlocked: mocks.blocked }));
 vi.mock('@tanstack/react-router', () => ({
@@ -100,12 +101,19 @@ describe('AccountSwitcher', () => {
     render(<AccountSwitcher />);
     openList();
     fireEvent.click(screen.getByRole('button', { name: 'Sign out bob@example.com' }));
-    expect(
-      await screen.findByText('Signing out deletes 2 unsynced changes on this device.'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Unsynced: 2')).toBeInTheDocument();
     expect(mocks.signOutAccount).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
     await waitFor(() => expect(mocks.signOutAccount).toHaveBeenCalledWith(bob));
+  });
+
+  it('warns when it cannot tell whether changes have synced', async () => {
+    mocks.unsyncedChanges.mockRejectedValue(new Error('Outbox unavailable'));
+    render(<AccountSwitcher />);
+    openList();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out bob@example.com' }));
+    expect(await screen.findByText('Unsynced: null')).toBeInTheDocument();
+    expect(mocks.signOutAccount).not.toHaveBeenCalled();
   });
 
   it('moves an account with the arrow keys and saves the order', () => {
