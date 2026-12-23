@@ -91,6 +91,15 @@ test('dev builds default to dev and preview the selected icon above three text-o
       'href',
       `${path}/favicon-mark.svg`,
     );
+    // Where the service worker, which the dev server lacks, reads the icon of a reminder.
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const cache = await caches.open('catch-notification-icon');
+          return (await cache.match('/__catch/notification-icon'))?.text();
+        }),
+      )
+      .toBe(name.toLowerCase());
   }
   await page.reload();
   await expect(picker.getByRole('button', { name: 'Dev', exact: true })).toHaveAttribute(

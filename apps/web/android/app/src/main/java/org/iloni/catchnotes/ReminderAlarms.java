@@ -333,6 +333,10 @@ final class ReminderAlarms {
     private static NotificationCompat.Builder notification(Context context, String title, String body) {
         return new NotificationCompat.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_catch)
+                // The mark is the same on every channel, so the chosen app icon shows in its
+                // colour. A shade that draws app icons instead takes the APK's own, which no app
+                // can change: Stable's on stable and preview builds, Dev's on dev.
+                .setColor(AppIcons.accentColor(context))
                 .setContentTitle(title)
                 .setContentText(body.isEmpty() ? null : body)
                 .setStyle(body.isEmpty() ? null : new NotificationCompat.BigTextStyle().bigText(body))

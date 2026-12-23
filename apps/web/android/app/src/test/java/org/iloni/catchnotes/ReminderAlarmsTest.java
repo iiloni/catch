@@ -2,9 +2,11 @@ package org.iloni.catchnotes;
 
 import static org.junit.Assert.assertEquals;
 
+import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
 import java.text.SimpleDateFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
 import org.json.JSONArray;
@@ -96,5 +98,25 @@ public class ReminderAlarmsTest {
         sync(alarms(wall(5)));
         assertEquals(0, notifications.size());
         assertEquals(1, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+    }
+
+    @Test
+    public void notificationsTakeTheColourOfTheChosenAppIcon() throws Exception {
+        boolean dev = context.getResources().getBoolean(R.bool.default_dev_icon);
+        ReminderAlarms.test(context);
+        assertEquals(dev ? 0xFF69B3F4 : 0xFFFFC247, notifications.getAllNotifications().get(0).color);
+        notifications.getAllNotifications().clear();
+        context.getSystemService(NotificationManager.class).cancelAll();
+
+        AppIcons.set(context, "preview");
+        sync(alarms(wall(-2)));
+        Notification posted = notifications.getNotification(NOTE.hashCode());
+        assertEquals(0xFF6044CF, posted.color);
+        assertEquals(R.drawable.ic_stat_catch, posted.getSmallIcon().getResId());
+
+        AppIcons.set(context, "stable");
+        ReminderAlarms.test(context);
+        List<Notification> all = notifications.getAllNotifications();
+        assertEquals(0xFFFFC247, all.get(all.size() - 1).color);
     }
 }

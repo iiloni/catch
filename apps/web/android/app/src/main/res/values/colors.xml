@@ -3,6 +3,10 @@
     <color name="colorPrimary">#FFC247</color>
     <color name="colorPrimaryDark">#FFA32B</color>
     <color name="colorAccent">#FFC247</color>
+    <!-- The middle of each app icon's gradient (branding/), which tints its notifications. -->
+    <color name="app_icon_stable">#FFC247</color>
+    <color name="app_icon_preview">#6044CF</color>
+    <color name="app_icon_dev">#69B3F4</color>
     <!-- The page's background token in styles.css, so the launch screen leaves onto the same colour. -->
     <color name="canvas">#F6F3ED</color>
 </resources>

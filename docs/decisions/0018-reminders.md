@@ -61,7 +61,9 @@ locally, so the server sends each one through the browser's push service. The se
 implements the protocol itself (`push/webPush.ts`: RFC 8291 encryption and a VAPID token,
 about a hundred lines on `node:crypto`) rather than taking a dependency that would make its
 own HTTP requests. Payloads are encrypted to the subscribing browser, so the push service
-relays note text it cannot read. The VAPID key pair is made on first use and kept in the
+relays note text it cannot read. The service worker shows it with the app icon the device
+chose; it cannot read local storage, so the page keeps that choice in the Cache API
+(`lib/notificationIcon.ts`). The VAPID key pair is made on first use and kept in the
 database (`push_keys`), so a restored backup still reaches the browsers subscribed under it.
 
 **A subscription's endpoint is an allowlisted push service.** The endpoint is a URL from the

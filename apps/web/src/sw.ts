@@ -8,6 +8,7 @@ import {
 } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { CacheFirst } from 'workbox-strategies';
+import { notificationIconUrl, rememberedNotificationIcon } from './lib/notificationIcon';
 import { captureWebShare } from './lib/shareInbox';
 
 declare const self: ServiceWorkerGlobalScope & {
@@ -21,8 +22,6 @@ clientsClaim();
 cleanupOutdatedCaches();
 const precached = self.__WB_MANIFEST;
 const precachedUrls = precached.map((entry) => (typeof entry === 'string' ? entry : entry.url));
-// Release channels have icons of their own; the precache list names this build's.
-const appIcon = precachedUrls.find((url) => url.endsWith('pwa-192x192.png'));
 // Android's status bar shows this in place of the browser's own icon, drawn from its alpha alone.
 const badge = precachedUrls.find((url) => url.endsWith('notification-badge.png'));
 precacheAndRoute(precached);
@@ -85,11 +84,21 @@ function pushMessage(event: PushEvent) {
 }
 
 self.addEventListener('push', (event) => {
-  const { title, body, noteId, userId } = pushMessage(event);
+  event.waitUntil(showReminder(pushMessage(event)));
+});
+
+async function showReminder({ title, body, noteId, userId }: ReturnType<typeof pushMessage>) {
+  // Every build precaches each channel's icons. Which one the page shows is read at each push,
+  // so a change in Settings applies to the next reminder.
+  const icon = notificationIconUrl(
+    precachedUrls,
+    await rememberedNotificationIcon(),
+    import.meta.env.CATCH_CHANNEL === 'dev',
+  );
   // `renotify` is in browsers but not yet in TypeScript's types.
   const options: NotificationOptions & { renotify: boolean } = {
     body,
-    icon: appIcon,
+    icon,
     badge,
     // A reminder that rings again replaces its last notification instead of stacking.
     tag: noteId ?? 'catch',
@@ -98,8 +107,8 @@ self.addEventListener('push', (event) => {
     // Whose note it is: the browser may be signed in to several accounts (ADR 0019).
     data: { noteId, userId },
   };
-  event.waitUntil(self.registration.showNotification(title, options));
-});
+  await self.registration.showNotification(title, options);
+}
 
 /**
  * The window showing an account, when several are open: tabs can show different accounts
