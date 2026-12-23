@@ -2,14 +2,16 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { z } from 'zod';
+import { APP_ICONS, type AppIcon, appIconBase, defaultAppIcon } from './appIconChannels';
+import { rememberNotificationIcon } from './notificationIcon';
 import { getServerUrl } from './serverUrl';
 import { usePersistentState } from './storage';
 import { useUpdates } from './updates';
 
+export type { AppIcon };
+
 export const APP_ICON_KEY = 'catch-app-icon';
-const iconSchema = z.enum(['stable', 'preview', 'dev']);
-export type AppIcon = z.infer<typeof iconSchema>;
-const preferenceSchema = z.object({ icon: iconSchema, server: z.string() });
+const preferenceSchema = z.object({ icon: z.enum(APP_ICONS), server: z.string() });
 const AppIcons = registerPlugin<{
   setIcon(options: { icon: AppIcon }): Promise<void>;
   getPreview(options: { icon: AppIcon }): Promise<unknown>;
@@ -32,7 +34,7 @@ export function useAppIconOptions() {
 
 export function useAppIconPreference() {
   const { devBuild, serverChannel } = useAppIconOptions();
-  const fallback = devBuild ? 'dev' : 'stable';
+  const fallback = defaultAppIcon(devBuild);
   const server = getServerUrl();
   const [preference, setPreference] = usePersistentState(APP_ICON_KEY, preferenceSchema, {
     icon: fallback,
@@ -56,7 +58,7 @@ export function setNativeAppIcon(icon: AppIcon): Promise<void> {
 }
 
 export function applyBrowserIcon(icon: AppIcon) {
-  const base = icon === 'stable' ? '' : `/${icon}`;
+  const base = appIconBase(icon);
   for (const link of document.querySelectorAll<HTMLLinkElement>(
     'link[rel="icon"], link[rel="apple-touch-icon"]',
   )) {
@@ -68,10 +70,16 @@ export function applyBrowserIcon(icon: AppIcon) {
     ?.setAttribute('href', `/manifest-${icon}.webmanifest`);
 }
 
+/**
+ * Keeps the browser and launcher icons, and the service worker's reminder notifications, on
+ * the device's choice, restoring it at launch.
+ */
 export function useApplyAppIcon() {
   const [icon] = useAppIconPreference();
   useEffect(() => {
     applyBrowserIcon(icon);
+    // The Android app rings its own notifications (ReminderAlarms.java).
+    if (Capacitor.getPlatform() === 'web') void rememberNotificationIcon(icon);
     let stopped = false;
     void setNativeAppIcon(icon).catch(() => {
       if (!stopped) toast.error('Could not change the app icon. Try again.');

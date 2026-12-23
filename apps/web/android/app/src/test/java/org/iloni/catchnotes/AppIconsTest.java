@@ -75,6 +75,29 @@ public class AppIconsTest {
     }
 
     @Test
+    public void theApplicationIconIsStablesExceptOnDev() {
+        // Notification shades that draw app icons show this one, and no choice changes it.
+        int expected = context.getResources().getBoolean(R.bool.default_dev_icon)
+                ? R.mipmap.ic_launcher_dev : R.mipmap.ic_launcher;
+        assertEquals(expected, context.getApplicationInfo().icon);
+        AppIcons.set(context, "preview");
+        assertEquals(expected, context.getApplicationInfo().icon);
+    }
+
+    @Test
+    public void theSelectedIconFollowsThePicker() {
+        boolean dev = context.getResources().getBoolean(R.bool.default_dev_icon);
+        assertEquals(dev ? 2 : 0, AppIcons.selectedIndex(context));
+        String[] icons = dev ? new String[] {"stable", "preview", "dev"} : new String[] {"stable", "preview"};
+        for (int round = 0; round < 2; round++) {
+            for (int i = icons.length - 1; i >= 0; i--) {
+                AppIcons.set(context, icons[i]);
+                assertEquals(i, AppIcons.selectedIndex(context));
+            }
+        }
+    }
+
+    @Test
     public void invalidChoicesLeaveTheLauncherAlone() {
         assertThrows(IllegalArgumentException.class, () -> AppIcons.set(context, "nightly"));
         assertEquals(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, manager.getComponentEnabledSetting(component("StableIcon")));

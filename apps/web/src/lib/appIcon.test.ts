@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { memoryCaches } from '@/test/cacheStorage';
 
 const mocks = vi.hoisted(() => ({
   platform: 'web',
@@ -23,6 +24,7 @@ vi.mock('./updates', () => ({
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
 import { APP_ICON_KEY, setNativeAppIcon, useAppIconPreference, useApplyAppIcon } from './appIcon';
+import { rememberedNotificationIcon } from './notificationIcon';
 
 beforeEach(() => {
   vi.stubEnv('CATCH_CHANNEL', 'stable');
@@ -39,6 +41,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   for (const link of document.head.querySelectorAll('link')) link.remove();
 });
 
@@ -124,6 +127,28 @@ describe('app icon preference', () => {
       'href',
       '/preview/favicon.ico',
     );
+  });
+
+  it('hands the icon to the service worker’s reminder notifications', async () => {
+    vi.stubGlobal('caches', memoryCaches().caches);
+    mocks.channel = 'preview';
+    const preference = renderHook(useAppIconPreference);
+    const applied = renderHook(useApplyAppIcon);
+    await waitFor(async () => expect(await rememberedNotificationIcon()).toBe('stable'));
+    act(() => preference.result.current[1]('preview'));
+    await waitFor(async () => expect(await rememberedNotificationIcon()).toBe('preview'));
+    // The server left the preview channel, and the page went back to Stable's icon.
+    mocks.channel = 'stable';
+    applied.rerender();
+    await waitFor(async () => expect(await rememberedNotificationIcon()).toBe('stable'));
+  });
+
+  it('leaves the Android app its own notifications', async () => {
+    mocks.platform = 'android';
+    vi.stubGlobal('caches', memoryCaches().caches);
+    renderHook(useApplyAppIcon);
+    await waitFor(() => expect(mocks.setIcon).toHaveBeenCalled());
+    expect(await rememberedNotificationIcon()).toBeNull();
   });
 
   it('orders native changes and recovers after a failed change', async () => {

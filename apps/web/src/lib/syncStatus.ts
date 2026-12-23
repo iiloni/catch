@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react';
 export type SyncStatus = {
   /** Writes made on this device that the server does not have yet. */
   pending: number;
-  /** The device has no connection, or the server did not answer the last write. */
+  /** The device has no connection, or the server did not answer the last write or check. */
   offline: boolean;
   /** The server turned the saved token down, so writes wait for the user to sign in again. */
   signedOut: boolean;
@@ -62,6 +62,11 @@ export function settlePendingWrite(id: string) {
 /** Whether the write with this transaction id is waiting for the server. */
 export function isPendingWrite(id: string) {
   return pendingIds.has(id);
+}
+
+/** Whether this page saw the write with this transaction id reach the server, or fail for good. */
+export function isSettledWrite(id: string) {
+  return settledIds.has(id);
 }
 
 export function subscribeToSyncStatus(listener: () => void) {

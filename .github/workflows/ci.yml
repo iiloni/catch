@@ -280,7 +280,7 @@ jobs:
           DESKTOP_RESULT: ${{ needs.e2e-desktop-passed.result }}
           ANDROID_RESULT: ${{ needs.e2e-android-passed.result }}
         run: bash scripts/ci-validation.sh
-      # This marker is evidence for a main push only. Releases require real jobs on the tag SHA.
+      # Evidence for a push to main, and for a release when the recorded scope is full.
       - name: Validated PR ${{ github.event.pull_request.number }} on ${{ needs.reuse.outputs.parent }} with tree ${{ needs.reuse.outputs.tree }} using ${{ needs.reuse.outputs.pr_ci_source && 'full' || needs.reuse.outputs.scope }} at ${{ github.sha }}
         if: github.event_name == 'pull_request' && needs.reuse.outputs.parent != ''
         env:

@@ -61,11 +61,14 @@ commit messages, but choose release versions explicitly.
   `main` can reuse verified PR results for the same parent and tree. Main and manual CI
   requests queue by commit and can reuse a previous full pass on that commit.
   Release requires successful `check`, `e2e (desktop)` and `e2e (android)` jobs in a
-  successful main push or manual CI run for the **exact tagged commit**. It waits up
-  to 30 minutes for CI. A green push with skipped jobs, including a reused PR tree or
-  an [E2E-exempt change](ci.md#e2e-exempt-changes), triggers full CI on the tag if
-  no full pass exists. If no run appears within a minute, release also requests CI on
-  the tag. Failed or canceled CI without a previous pass requires an explicit rerun.
+  successful main push or manual CI run for the **exact tagged commit**, or in the
+  approved run of the PR it was squashed from, when that was a full run of the same parent
+  and Git tree. It waits up to 30 minutes for CI. A green push with skipped jobs is not
+  evidence by itself: after an [E2E-exempt change](ci.md#e2e-exempt-changes) or a
+  [scoped PR](ci.md#what-gets-merged), or if the PR's run cannot be verified, release
+  runs full CI on the tag. It does the same if no run appears within a minute.
+  Failed or canceled CI on the commit without a previous pass requires an explicit rerun,
+  whatever the PR's result.
 - `tag-release.yml`: manual channel and version-bump inputs call `scripts/release.sh`,
   create its annotated tag on GitHub, then dispatch `release.yml` on that tag. Requests
   queue without cancellation and fetch full history and tags before choosing the next version.

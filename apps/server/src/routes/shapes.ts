@@ -143,6 +143,32 @@ const CLIENT_PARAMS = [
   'cache-buster',
 ];
 
+/** What a pooled keep-alive socket that Electric already closed fails with. */
+const STALE_SOCKET_CODES = new Set(['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET']);
+
+function isStaleSocket(error: unknown) {
+  // `fetch failed` keeps the socket's error in its cause, sometimes one level down.
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 4; depth++) {
+    if ('code' in cause && STALE_SOCKET_CODES.has(String(cause.code))) return true;
+    cause = cause.cause;
+  }
+  return false;
+}
+
+/**
+ * Reads a shape from Electric, once more if the pooled connection it went out on had been
+ * closed: Electric closes idle ones on its own schedule, and a read sent as it does fails at
+ * once. A shape read only reads, so it is safe to send again.
+ */
+export async function fetchShape(url: URL, fetcher: typeof fetch = fetch) {
+  try {
+    return await fetcher(url);
+  } catch (error) {
+    if (!isStaleSocket(error)) throw error;
+    return fetcher(url);
+  }
+}
+
 /**
  * Auth proxy in front of Electric. Clients never talk to Electric directly;
  * the server decides which table and rows each user can sync.
@@ -163,7 +189,7 @@ export const shapeRoutes = new Hono<AppEnv>().use(requireUser).get('/:shape', as
   upstream.searchParams.set('params[1]', user.id);
   if (env.ELECTRIC_SECRET) upstream.searchParams.set('secret', env.ELECTRIC_SECRET);
 
-  const response = await fetch(upstream);
+  const response = await fetchShape(upstream);
   const headers = new Headers(response.headers);
   // fetch already decoded the body, so these no longer describe it.
   headers.delete('content-encoding');

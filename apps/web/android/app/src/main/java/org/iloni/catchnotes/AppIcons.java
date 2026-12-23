@@ -8,6 +8,7 @@ import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.util.Base64;
+import androidx.core.content.ContextCompat;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,6 +21,23 @@ final class AppIcons {
         if ("preview".equals(icon)) return 1;
         if ("dev".equals(icon) && context.getResources().getBoolean(R.bool.default_dev_icon)) return 2;
         throw new IllegalArgumentException("Unknown app icon.");
+    }
+
+    /** The icon the picker chose: the launcher alias it left enabled, else the build's own. */
+    static int selectedIndex(Context context) {
+        int fallback = context.getResources().getBoolean(R.bool.default_dev_icon) ? 2 : 0;
+        PackageManager manager = context.getPackageManager();
+        for (int i = 0; i < ALIASES.length; i++) {
+            ComponentName alias = new ComponentName(context.getPackageName(), "org.iloni.catchnotes." + ALIASES[i]);
+            if (enabled(manager.getComponentEnabledSetting(alias), i == fallback)) return i;
+        }
+        return fallback;
+    }
+
+    /** The colour of the chosen icon, for a notification to carry. */
+    static int accentColor(Context context) {
+        int[] colors = {R.color.app_icon_stable, R.color.app_icon_preview, R.color.app_icon_dev};
+        return ContextCompat.getColor(context, colors[selectedIndex(context)]);
     }
 
     static String preview(Context context, String icon) throws PackageManager.NameNotFoundException {

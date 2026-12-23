@@ -24,6 +24,12 @@ again. `lib/localStore.ts` opens the right database; `lib/collections.ts` wraps 
 collections. If the database cannot open (no OPFS, for example), collections fall back to
 memory and the app works online as before.
 
+Tabs open their databases one at a time, whichever accounts they show. The SQLite worker
+starts by deleting the temporary directories closed tabs left in the origin's file system,
+and two workers deleting the same one made the slower tab fall back to memory. A Web Lock
+(`catch-open-database`) covers the worker's start only, and no tab waits more than three
+seconds for it.
+
 The browser coordinator routes leader operations to the adapter registered for each
 collection. Collections may have different schema versions; the persistence package's
 default coordinator wiring selects the last-created adapter for every collection, which
@@ -96,7 +102,10 @@ the dates it was made with on the device (ADR 0008), unless they are later than 
 clock.
 
 **Status.** `lib/syncStatus.ts` tracks pending writes, whether the device is offline (or the
-server did not answer), and whether the session was refused. The page headers show a cloud
+server did not answer), and whether the session was refused. Writes alone cannot tell that the
+server is gone: the outbox sends one at a time and holds the next until the last one streams
+back. So a shape request that fails makes the device ask `/api/compatibility`, and no answer
+there means offline (`lib/compatibility.ts`). The page headers show a cloud
 button while changes cannot reach the server, with the number waiting; the editor says
 "Saved on this device" instead of spinning. Pages that waited for collections to be ready
 stop waiting once the device's copy has something to show, or when offline
@@ -106,7 +115,11 @@ stop waiting once the device's copy has something to show, or when offline
 
 - Only one tab per user keeps the outbox (a Web Lock names the leader). Other tabs send
   their writes directly and need a connection; offline, the indicator says so, and their
-  writes roll back with a toast. When the leader tab closes, another takes over.
+  writes roll back with a toast. When the leader tab closes, the next in line for the lock
+  takes over (`lib/outboxLeader.ts`; the library's own election asks for it only once). It
+  waits 10 seconds first, so a leader that only reloads has its outbox back. It then
+  reads what the closed tab left before it sends anything of its own, so an older edit never
+  replaces a newer one, and refuses writes while that cannot be read.
 - Bump a collection's `schemaVersion` in `collections.ts` when the columns its shape syncs
   change. Devices then drop their copy of that collection and sync it again.
 - The web app needs its service worker to start offline. Preview images are cached by it

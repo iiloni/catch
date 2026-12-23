@@ -44,8 +44,21 @@ export async function openLocalDatabase(userId: string): Promise<LocalDatabase |
  * Where the outbox of writes that have not reached the server is kept: IndexedDB, per user.
  * Signed out there is nothing to write, so it stays in memory.
  */
-export function createOutboxStorage(userId: string | null): StorageAdapter {
-  return userId ? new IndexedDBAdapter(outboxName(userId), 'transactions') : new MemoryStorage();
+export function createOutboxStorage(userId: string | null): OutboxStorage {
+  return userId ? new IndexedDBOutbox(outboxName(userId), 'transactions') : new MemoryStorage();
+}
+
+type OutboxStorage = StorageAdapter & {
+  /** Rejects when the store cannot be opened. The library's reads then find it empty. */
+  open: () => Promise<void>;
+};
+
+class IndexedDBOutbox extends IndexedDBAdapter {
+  async open() {
+    // Kept open for the reads that follow.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    await this['openDB']();
+  }
 }
 
 export function deleteOutbox(userId: string) {
@@ -54,27 +67,32 @@ export function deleteOutbox(userId: string) {
 }
 
 /**
- * How many writes an account that is not the one in use still has queued. Its outbox only
- * runs while it is in use, so this reads the store directly.
+ * The ids of the writes in an account's outbox, read from its store without starting it: for
+ * an account this page has not opened, or whose outbox another tab keeps. Rejects when the
+ * store cannot be read, which is not the same as having nothing in it.
  */
-export function countQueuedWrites(userId: string): Promise<number> {
-  return new Promise((resolve) => {
+export function queuedWriteIds(userId: string): Promise<string[]> {
+  return new Promise((resolve, reject) => {
     const request = indexedDB.open(outboxName(userId));
+    let missing = false;
     // No outbox yet. Opening must not leave an empty database for the outbox to find.
-    request.onupgradeneeded = () => request.transaction?.abort();
-    request.onerror = () => resolve(0);
+    request.onupgradeneeded = (event) => {
+      missing = event.oldVersion === 0;
+      request.transaction?.abort();
+    };
+    request.onerror = () => (missing ? resolve([]) : reject(request.error));
     request.onsuccess = () => {
       const outbox = request.result;
-      const finish = (count: number) => {
-        outbox.close();
-        resolve(count);
-      };
       try {
-        const count = outbox.transaction('transactions').objectStore('transactions').count();
-        count.onsuccess = () => finish(count.result);
-        count.onerror = () => finish(0);
-      } catch {
-        finish(0);
+        const keys = outbox.transaction('transactions').objectStore('transactions').getAllKeys();
+        // The library keeps each write under `tx:<id>`.
+        keys.onsuccess = () => resolve(keys.result.map((key) => String(key).replace(/^tx:/, '')));
+        keys.onerror = () => reject(keys.error);
+      } catch (error) {
+        reject(error);
+      } finally {
+        // Closing waits for the read, then lets go of the outbox so it can be deleted.
+        outbox.close();
       }
     };
   });
@@ -95,7 +113,8 @@ async function removeBrowserDatabase(name: string) {
   }
 }
 
-class MemoryStorage implements StorageAdapter {
+class MemoryStorage implements OutboxStorage {
+  open = async () => {};
   private readonly entries = new Map<string, string>();
   get = async (key: string) => this.entries.get(key) ?? null;
   set = async (key: string, value: string) => void this.entries.set(key, value);
@@ -104,13 +123,48 @@ class MemoryStorage implements StorageAdapter {
   clear = async () => this.entries.clear();
 }
 
+/** How long a tab that starts waits for others to open their databases. */
+const OPEN_TURN_MS = 3000;
+
+/**
+ * Opens a database while no other tab is opening one. Before it opens any, wa-sqlite deletes
+ * the temporary directories (`.ahp-*`) closed tabs left behind. Two workers can list the same
+ * one, and the second to delete it fails, which would leave its tab without a database. The
+ * directories are shared by every account's database, and so is this lock. It covers only the
+ * worker's start.
+ */
+async function openInTurn<T>(open: () => Promise<T>): Promise<T> {
+  const start = async () => {
+    try {
+      return await open();
+    } catch (error) {
+      // A tab on an older build takes no turns. The worker reports a failure of the file system
+      // as INTERNAL, without the original error's name.
+      if (!(error instanceof Error && 'code' in error && error.code === 'INTERNAL')) throw error;
+      return open();
+    }
+  };
+  if (!navigator.locks) return start();
+  const signal = AbortSignal.timeout(OPEN_TURN_MS);
+  try {
+    return await navigator.locks.request('catch-open-database', { signal }, start);
+  } catch (error) {
+    // A tab that is stuck must not keep the others from starting. Aborting takes this one out
+    // of the line, so it has not opened anything yet.
+    if (signal.aborted && error === signal.reason) return start();
+    throw error;
+  }
+}
+
 async function openBrowserDatabase(name: string): Promise<LocalDatabase> {
   const {
     BrowserCollectionCoordinator,
     createBrowserWASQLitePersistence,
     openBrowserWASQLiteOPFSDatabase,
   } = await import('@tanstack/browser-db-sqlite-persistence');
-  const database = await openBrowserWASQLiteOPFSDatabase({ databaseName: `${name}.sqlite` });
+  const database = await openInTurn(() =>
+    openBrowserWASQLiteOPFSDatabase({ databaseName: `${name}.sqlite` }),
+  );
   const persistence = createBrowserWASQLitePersistence({ database });
   type CoordinatorAdapter = NonNullable<
     ConstructorParameters<typeof BrowserCollectionCoordinator>[0]['adapter']

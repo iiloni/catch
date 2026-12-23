@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { card, seedNotes, settledBox, signUp } from './helpers';
+import { card, createNote, seedNotes, settledBox, signUp } from './helpers';
 
 const avatar = (page: Page, email: string) =>
   page.getByRole('button', { name: `Account: ${email}`, exact: true });
@@ -145,6 +145,32 @@ test('tabs show different accounts side by side, and signing one out leaves the 
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
   await expect(page.getByRole('button', { name: 'Back to your notes' })).toBeHidden();
+});
+
+test('signing out asks first about changes another tab has queued', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
+  const email = await signUp(page);
+  await seedNotes(page, ['Synced note']);
+  // The first tab keeps the outbox. The second has nothing of its own waiting.
+  const tab = await page.context().newPage();
+  await tab.goto('/settings/account');
+  await expect(tab.getByText(email).first()).toBeVisible({ timeout: 30_000 });
+  await page.route('**/api/**', (route) => route.abort());
+  await createNote(page, 'Queued in the first tab');
+  await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
+
+  await tab.getByRole('button', { name: 'Sign out', exact: true }).click();
+  const confirm = tab.getByRole('dialog', { name: 'Sign out?' });
+  await expect(confirm).toContainText(
+    /Signing out deletes (1 unsynced change|\d+ unsynced changes)/,
+  );
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await expect(confirm).toBeHidden();
+  // Nothing was deleted: the change still reaches the server.
+  await page.unroute('**/api/**');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await tab.goto('/');
+  await expect(card(tab, 'Queued in the first tab')).toBeVisible({ timeout: 30_000 });
 });
 
 test('changing a name belongs to the tab’s account while another is active on the device', async ({

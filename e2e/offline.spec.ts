@@ -68,3 +68,120 @@ test('notes and queued changes survive a reload without the server, then sync', 
   await expect(offlineIndicator(page)).toBeHidden();
   await expectOnServer(browser, email, ['First', 'Queued']);
 });
+
+test('says it is offline while a change the server has waits to stream back', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The outbox does not depend on the layout.');
+  const email = await signUp(page);
+  await seedNotes(page, ['Already synced']);
+  await expect(card(page, 'Already synced')).toBeVisible();
+
+  // The server takes a change but its stream does not bring it back, so the outbox, which sends
+  // one at a time, holds the next one and never finds out that the server has gone.
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  const taken = page.waitForResponse(
+    (response) => response.request().method() === 'POST' && response.url().endsWith('/api/notes'),
+  );
+  await createNote(page, 'Reached the server');
+  expect((await taken).ok()).toBe(true);
+  await page.route('**/api/**', (route) => route.abort());
+  await createNote(page, 'Still here');
+  // Well before the 30 seconds that the first change waits for its stream.
+  await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible({
+    timeout: 12_000,
+  });
+
+  await page.unroute('**/api/**');
+  await page.unroute('**/api/shapes/**');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(offlineIndicator(page)).toBeHidden({ timeout: 15_000 });
+  await expectOnServer(browser, email, ['Reached the server', 'Still here']);
+});
+
+test('closing the tab that keeps the queue hands it to another open tab', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
+  const email = await signUp(page);
+  await seedNotes(page, ['Already synced']);
+  const tab = await page.context().newPage();
+  await tab.goto('/');
+  await expect(card(tab, 'Already synced')).toBeVisible({ timeout: 30_000 });
+
+  // Only the first tab loses the server, so what it queues stays on the device.
+  await page.route('**/api/**', (route) => route.abort());
+  await createNote(page, 'Left by the closed tab');
+  await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
+  await expect(card(tab, 'Left by the closed tab')).toBeHidden();
+  await page.close();
+
+  // It first gives the closed tab time to come back, in case that was a reload.
+  await expect(card(tab, 'Left by the closed tab')).toBeVisible({ timeout: 20_000 });
+  await expectOnServer(browser, email, ['Left by the closed tab']);
+  // The tab keeps the queue from here on: its own offline changes wait instead of failing.
+  await tab.route('**/api/**', (route) => route.abort());
+  await createNote(tab, 'Queued after taking over');
+  await expect(tab.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
+  await tab.unroute('**/api/**');
+  await tab.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(offlineIndicator(tab)).toBeHidden({ timeout: 15_000 });
+  await expectOnServer(browser, email, ['Queued after taking over']);
+});
+
+test('the tab that keeps the queue still has it after a reload, with another tab open', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
+  const email = await signUp(page);
+  await seedNotes(page, ['Already synced']);
+  const tab = await page.context().newPage();
+  await tab.goto('/');
+  await expect(card(tab, 'Already synced')).toBeVisible({ timeout: 30_000 });
+
+  await page.route('**/api/**', (route) => route.abort());
+  await createNote(page, 'Queued before the reload');
+  await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
+  await page.reload();
+  await expect(card(page, 'Queued before the reload')).toBeVisible({ timeout: 20_000 });
+  await createNote(page, 'Queued after the reload');
+  await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
+
+  await page.unroute('**/api/**');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(offlineIndicator(page)).toBeHidden({ timeout: 15_000 });
+  // The later one follows once Electric, which waits longer after each failure, tries again.
+  await expectOnServer(browser, email, ['Queued before the reload']);
+});
+
+test('tabs that open together all get a database on the device', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'Opening the database does not depend on the layout.');
+  await signUp(page);
+  // What closed tabs leave behind, which each new tab's SQLite worker clears away as it starts.
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    for (let i = 0; i < 40; i++) {
+      const directory = await root.getDirectoryHandle(`.ahp-left${i}`, { create: true });
+      await directory.getFileHandle('0.tmp', { create: true });
+    }
+  });
+  const warnings: string[] = [];
+  const tabs = await Promise.all(Array.from({ length: 3 }, () => page.context().newPage()));
+  for (const tab of tabs) {
+    tab.on('console', (message) => {
+      if (message.text().startsWith('Local storage is unavailable')) warnings.push(message.text());
+    });
+  }
+  await Promise.all(tabs.map((tab) => tab.goto('/')));
+  // The app only renders once its database has opened, or failed to.
+  for (const tab of tabs) {
+    await expect(tab.getByRole('heading', { name: 'Gallery' })).toBeVisible({ timeout: 30_000 });
+  }
+  expect(warnings).toEqual([]);
+});

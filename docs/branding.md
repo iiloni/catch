@@ -114,7 +114,10 @@ artwork, except Update, which keeps its existing installed-app/server channel se
 Released builds default app icons and favicons to stable artwork; dev builds keep blue
 dev artwork by default and offer all three icon treatments. General settings on a
 preview server can select preview icons for this device; the choice does not change
-other in-app branding or Update’s channel identity. The picker shows one selected icon
+other in-app branding or Update’s channel identity. Reminder notifications follow the choice:
+on the web they show the chosen icon, and on Android they tint Catch's mark with its colour.
+An Android shade that draws app icons shows the application icon instead, which is stable's
+on stable and preview builds and dev's on dev builds. The picker shows one selected icon
 preview above its text-only segmented control. Web previews use the manifest’s 512 px
 PWA PNG; Android previews render the chosen alias’s packaged launcher drawable at 256 px,
 including its adaptive foreground scale and the platform mask. Displaying a preview at

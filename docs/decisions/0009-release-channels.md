@@ -64,8 +64,9 @@ and preview must advance independently, including preview versions ahead of stab
   without a label. PRs and merge groups always test their combined code rather than reusing
   main/tag CI. The tag-push or manually dispatched
   release workflow waits for successful CI at the exact tagged commit and verifies checks
-  and both E2E projects succeeded. If no CI run appears within a minute, it requests CI
-  on the release tag, including for an intermediate commit in a batch push. Main/tag CI runs
+  and both E2E projects succeeded, there or in a full run of the PR the commit was squashed
+  from, on the same parent and tree. Without either, or if no CI run appears within a
+  minute, it requests CI on the release tag, including for an intermediate commit in a batch push. Main/tag CI runs
   for the same commit queue without cancellation and check for a previous pass before running
   tests, so competing push and release requests do not duplicate E2E. A release waits up
   to 30 minutes; without a previous pass, unsuccessful CI blocks release until rerun

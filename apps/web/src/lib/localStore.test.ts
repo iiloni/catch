@@ -1,5 +1,5 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openLocalDatabase } from './localStore';
 
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
@@ -95,4 +95,84 @@ it('resyncs an upgraded collection without resetting other collections during le
   } finally {
     await local.destroy();
   }
+});
+
+describe('opening the database while other tabs do', () => {
+  const failure = Object.assign(new Error('Directory not found'), { code: 'INTERNAL' });
+  const opened = () => ({ execute: async () => [], close: async () => {} });
+
+  beforeEach(() => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.open.mockReset().mockImplementation(async () => opened());
+    const line = new Map<string, Promise<unknown>>();
+    vi.stubGlobal('navigator', {
+      storage: { getDirectory: async () => ({ keys: async function* () {} }) },
+      locks: {
+        request: (name: string, _options: unknown, run: () => Promise<unknown>) => {
+          const turn = (line.get(name) ?? Promise.resolve()).then(run, run);
+          line.set(name, turn);
+          return turn;
+        },
+      },
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('starts one worker at a time, whichever accounts the tabs show', async () => {
+    let finish = () => {};
+    mocks.open.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve(opened());
+      }),
+    );
+    const request = vi.spyOn(navigator.locks, 'request');
+    const first = openLocalDatabase('one');
+    const second = openLocalDatabase('two');
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.open).toHaveBeenCalledOnce();
+    finish();
+    const tabs = await Promise.all([first, second]);
+    expect(tabs.every(Boolean)).toBe(true);
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    await Promise.all(tabs.map((tab) => tab?.destroy()));
+  });
+
+  it('tries once more when a tab on an older build got in the way', async () => {
+    mocks.open.mockRejectedValueOnce(failure);
+    const tab = await openLocalDatabase('one');
+    expect(tab).not.toBeNull();
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    expect(console.warn).not.toHaveBeenCalled();
+    await tab?.destroy();
+  });
+
+  it('works from memory when it cannot open at all', async () => {
+    mocks.open.mockRejectedValue(failure);
+    expect(await openLocalDatabase('one')).toBeNull();
+    expect(mocks.open).toHaveBeenCalledTimes(2);
+    mocks.open.mockClear().mockRejectedValue(new Error('No OPFS'));
+    expect(await openLocalDatabase('one')).toBeNull();
+    expect(mocks.open).toHaveBeenCalledOnce();
+  });
+
+  it('does not wait for a tab that is stuck', async () => {
+    const waited = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(waited.signal);
+    vi.spyOn(navigator.locks, 'request').mockImplementationOnce(async () => {
+      waited.abort();
+      throw waited.signal.reason;
+    });
+    const tab = await openLocalDatabase('one');
+    expect(tab).not.toBeNull();
+    expect(mocks.open).toHaveBeenCalledOnce();
+    await tab?.destroy();
+  });
+
+  it('opens without Web Locks', async () => {
+    vi.stubGlobal('navigator', { storage: navigator.storage });
+    mocks.open.mockClear();
+    await openLocalDatabase('one');
+    expect(mocks.open).toHaveBeenCalledOnce();
+  });
 });
