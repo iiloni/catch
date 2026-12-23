@@ -112,7 +112,10 @@ stop waiting once the device's copy has something to show, or when offline
 
 - Only one tab per user keeps the outbox (a Web Lock names the leader). Other tabs send
   their writes directly and need a connection; offline, the indicator says so, and their
-  writes roll back with a toast. When the leader tab closes, another takes over.
+  writes roll back with a toast. When the leader tab closes, the next in line for the lock
+  takes over (`lib/outboxLeader.ts`; the library's own election asks for it only once). It
+  reads what the closed tab left before it sends anything of its own, so an older edit never
+  replaces a newer one, and refuses writes while that cannot be read.
 - Bump a collection's `schemaVersion` in `collections.ts` when the columns its shape syncs
   change. Devices then drop their copy of that collection and sync it again.
 - The web app needs its service worker to start offline. Preview images are cached by it

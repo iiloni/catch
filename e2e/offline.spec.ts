@@ -69,6 +69,37 @@ test('notes and queued changes survive a reload without the server, then sync', 
   await expectOnServer(browser, email, ['First', 'Queued']);
 });
 
+test('closing the tab that keeps the queue hands it to another open tab', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
+  const email = await signUp(page);
+  await seedNotes(page, ['Already synced']);
+  const tab = await page.context().newPage();
+  await tab.goto('/');
+  await expect(card(tab, 'Already synced')).toBeVisible({ timeout: 30_000 });
+
+  // Only the first tab loses the server, so what it queues stays on the device.
+  await page.route('**/api/**', (route) => route.abort());
+  await createNote(page, 'Left by the closed tab');
+  await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
+  await expect(card(tab, 'Left by the closed tab')).toBeHidden();
+  await page.close();
+
+  await expect(card(tab, 'Left by the closed tab')).toBeVisible();
+  await expectOnServer(browser, email, ['Left by the closed tab']);
+  // The tab keeps the queue from here on: its own offline changes wait instead of failing.
+  await tab.route('**/api/**', (route) => route.abort());
+  await createNote(tab, 'Queued after taking over');
+  await expect(tab.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
+  await tab.unroute('**/api/**');
+  await tab.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(offlineIndicator(tab)).toBeHidden({ timeout: 15_000 });
+  await expectOnServer(browser, email, ['Queued after taking over']);
+});
+
 test('tabs that open together all get a database on the device', async ({ page, isMobile }) => {
   test.skip(isMobile, 'Opening the database does not depend on the layout.');
   await signUp(page);
