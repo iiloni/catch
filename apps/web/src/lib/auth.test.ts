@@ -306,9 +306,18 @@ describe('several accounts on one device', () => {
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
     // Answers on their way when that tab marked it, before it has forgotten it.
     respond('get-session', null, { user: other });
-    respond('change-password', 'changed-token', {});
+    respond('get-session', 'second-token', { user: other });
     expect(setItem).not.toHaveBeenCalled();
     setItem.mockRestore();
+  });
+
+  it('keeps a new token although a sign-out in another tab was cut short', async () => {
+    await signInBoth();
+    // That tab closed after marking the account, which is still signed in.
+    localStorage.setItem('catch-account-removed:second-user', 'true');
+    // The change ended the session the old token was for.
+    respond('change-password', 'changed-token', {});
+    expect(auth.getAuthToken()).toBe('changed-token');
   });
 
   it('saves the answers of an account that signs in again after it was removed', async () => {

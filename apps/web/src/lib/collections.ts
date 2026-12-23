@@ -675,6 +675,8 @@ function classifyWriteError(error: unknown): Error {
       updateSyncStatus({ offline: true });
       return new Error('Server unavailable');
     }
+    // Refused, so the server is there, and no later success of this write will say so.
+    updateSyncStatus({ offline: false });
     // A 404 is an edit to a note or column deleted on another device before it arrived.
     if (error.status === 404) return reject('It was deleted on another device.');
     // A 413 is the server's limit on one request or on an account's attachment storage, or

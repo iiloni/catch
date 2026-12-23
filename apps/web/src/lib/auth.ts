@@ -436,7 +436,10 @@ export const authClient = createAuthClient({
       if (pageUserId && user.id !== pageUserId) return;
       // Signing out, in a tab that may not have forgotten it yet. What this page read of the
       // accounts can be older than that tab's change, and saving it would put the account back.
-      if (localStorage.getItem(removedKey(user.id)) === 'true') return;
+      // A new token is kept: the old one has ended with it, and that sign-out may have been cut
+      // short with its tab. One that goes on forgets the account, new token and all.
+      const renewed = token !== null && token !== current;
+      if (!renewed && localStorage.getItem(removedKey(user.id)) === 'true') return;
       saveAccount({ user, token: token ?? current }, pageUserId === null);
       pageUserId = user.id;
     },
