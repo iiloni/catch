@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { openGalleryPage, settledBox, signUp, waitForPageTransition } from './helpers';
 
 test('the dock stays visible while page navigation prepares its incoming snapshot', async ({

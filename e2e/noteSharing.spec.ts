@@ -1,8 +1,8 @@
-import { type APIRequestContext, expect, test } from '@playwright/test';
 import { z } from 'zod';
 import { noteContentSchema } from '../packages/shared/src/notes';
 import { API_PROTOCOL_HEADER } from '../packages/shared/src/protocol';
 import { sharedNoteViewSchema } from '../packages/shared/src/sharing';
+import { type APIRequestContext, expect, test } from './fixtures';
 import { bearerToken, card, noteAction, seedNotes, settledBox, signUp } from './helpers';
 
 const shapeRows = z.array(

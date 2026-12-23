@@ -1,4 +1,4 @@
-import { type CDPSession, expect, test } from '@playwright/test';
+import { type CDPSession, expect, test } from './fixtures';
 import { card, settledBox, signUp } from './helpers';
 
 async function swipe(touch: CDPSession, x: number, y: number, delta: number) {

@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 import {
   type HistoryCapture,
   type HistoryState,
@@ -15,6 +14,7 @@ import {
 } from '../packages/shared/src/historyCodec';
 import { historyReading } from '../packages/shared/src/historyReading';
 import { API_PROTOCOL_HEADER, API_PROTOCOL_VERSION } from '../packages/shared/src/protocol';
+import { type APIRequestContext, expect, type Locator, type Page, test } from './fixtures';
 import {
   bearerToken,
   card,

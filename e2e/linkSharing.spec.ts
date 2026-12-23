@@ -1,5 +1,5 @@
-import { expect, type Page, test } from '@playwright/test';
 import type { IncomingLinkCapture } from '../apps/web/src/lib/linkCapture';
+import { expect, type Page, test } from './fixtures';
 import { openDeck, openNote, seedNotes, signUp } from './helpers';
 
 const metadata = {

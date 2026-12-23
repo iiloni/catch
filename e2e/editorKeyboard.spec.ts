@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page, test } from './fixtures';
 import { openNote, signUp } from './helpers';
 
 async function setKeyboardHeight(page: Page, height: number, animated = false) {
