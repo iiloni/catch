@@ -147,4 +147,85 @@ describe('client compatibility transport', () => {
       await expect(ensureCompatible()).resolves.toBeUndefined();
     },
   );
+
+  describe('when the stream fails', () => {
+    const shape = 'https://catch.example/api/shapes/notes';
+    const start = async () => {
+      const { compatibleShapeFetch } = await import('./compatibility');
+      const status = await import('./syncStatus');
+      return { compatibleShapeFetch, ...status };
+    };
+
+    it('says the server is unreachable, although no write has been tried', async () => {
+      fetcher
+        .mockResolvedValueOnce(json(compatible))
+        .mockRejectedValue(new TypeError('Failed to fetch'));
+      const { compatibleShapeFetch, addPendingWrite, getSyncStatus } = await start();
+      // It waits for the write ahead of it, which waits for this stream.
+      addPendingWrite('queued');
+      await expect(compatibleShapeFetch(shape)).rejects.toThrow('Failed to fetch');
+      await vi.waitFor(() => expect(getSyncStatus().offline).toBe(true));
+      expect(getSyncStatus().pending).toBe(1);
+    });
+
+    it('says so for a proxy that answers in place of a server that is down', async () => {
+      fetcher.mockResolvedValueOnce(json(compatible)).mockImplementation(async () => json({}, 502));
+      const { compatibleShapeFetch, getSyncStatus } = await start();
+      // Left to Electric, which tries again.
+      expect((await compatibleShapeFetch(shape)).status).toBe(502);
+      await vi.waitFor(() => expect(getSyncStatus().offline).toBe(true));
+    });
+
+    it('is not offline over one lost request, or while only Electric is down', async () => {
+      const lost = [Promise.reject(new TypeError('Lost')), json({}, 500)];
+      fetcher.mockImplementation(async (url: string) =>
+        String(url).endsWith('/compatibility') ? json(compatible) : lost.shift(),
+      );
+      const { compatibleShapeFetch, getSyncStatus, subscribeToSyncStatus } = await start();
+      const wasOffline = vi.fn();
+      subscribeToSyncStatus(() => getSyncStatus().offline && wasOffline());
+      await expect(compatibleShapeFetch(shape)).rejects.toThrow('Lost');
+      await compatibleShapeFetch(shape);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(wasOffline).not.toHaveBeenCalled();
+    });
+
+    it('is back online before a live request is answered', async () => {
+      fetcher
+        .mockResolvedValueOnce(json(compatible))
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+        .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      const { compatibleShapeFetch, getSyncStatus } = await start();
+      await expect(compatibleShapeFetch(shape)).rejects.toThrow();
+      await vi.waitFor(() => expect(getSyncStatus().offline).toBe(true));
+      // Electric tries again, and the server holds a live request until something changes.
+      fetcher.mockResolvedValueOnce(json(compatible)).mockReturnValueOnce(new Promise(() => {}));
+      void compatibleShapeFetch(shape);
+      await vi.waitFor(() => expect(getSyncStatus().offline).toBe(false));
+    });
+
+    it('leaves a write that has not got through to say when it has', async () => {
+      const { addPendingWrite, getSyncStatus, updateSyncStatus } = await start();
+      const { checkCompatibility } = await import('./compatibility');
+      addPendingWrite('queued');
+      updateSyncStatus({ offline: true });
+      fetcher.mockResolvedValueOnce(json(compatible));
+      await checkCompatibility(true);
+      expect(getSyncStatus().offline).toBe(true);
+    });
+
+    it('is not offline over a request Electric called off', async () => {
+      const controller = new AbortController();
+      fetcher.mockResolvedValueOnce(json(compatible)).mockImplementationOnce(async () => {
+        controller.abort();
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      });
+      const { compatibleShapeFetch, getSyncStatus } = await start();
+      await expect(
+        compatibleShapeFetch(shape, { signal: controller.signal }),
+      ).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(getSyncStatus().offline).toBe(false);
+    });
+  });
 });

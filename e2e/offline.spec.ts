@@ -69,6 +69,38 @@ test('notes and queued changes survive a reload without the server, then sync', 
   await expectOnServer(browser, email, ['First', 'Queued']);
 });
 
+test('says it is offline while a change the server has waits to stream back', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The outbox does not depend on the layout.');
+  const email = await signUp(page);
+  await seedNotes(page, ['Already synced']);
+  await expect(card(page, 'Already synced')).toBeVisible();
+
+  // The server takes a change but its stream does not bring it back, so the outbox, which sends
+  // one at a time, holds the next one and never finds out that the server has gone.
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  const taken = page.waitForResponse(
+    (response) => response.request().method() === 'POST' && response.url().endsWith('/api/notes'),
+  );
+  await createNote(page, 'Reached the server');
+  expect((await taken).ok()).toBe(true);
+  await page.route('**/api/**', (route) => route.abort());
+  await createNote(page, 'Still here');
+  // Well before the 30 seconds that the first change waits for its stream.
+  await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible({
+    timeout: 12_000,
+  });
+
+  await page.unroute('**/api/**');
+  await page.unroute('**/api/shapes/**');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(offlineIndicator(page)).toBeHidden({ timeout: 15_000 });
+  await expectOnServer(browser, email, ['Reached the server', 'Still here']);
+});
+
 test('closing the tab that keeps the queue hands it to another open tab', async ({
   page,
   browser,

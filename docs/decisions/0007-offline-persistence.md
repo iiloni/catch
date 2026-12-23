@@ -102,7 +102,10 @@ the dates it was made with on the device (ADR 0008), unless they are later than 
 clock.
 
 **Status.** `lib/syncStatus.ts` tracks pending writes, whether the device is offline (or the
-server did not answer), and whether the session was refused. The page headers show a cloud
+server did not answer), and whether the session was refused. Writes alone cannot tell that the
+server is gone: the outbox sends one at a time and holds the next until the last one streams
+back. So a shape request that fails makes the device ask `/api/compatibility`, and no answer
+there means offline (`lib/compatibility.ts`). The page headers show a cloud
 button while changes cannot reach the server, with the number waiting; the editor says
 "Saved on this device" instead of spinning. Pages that waited for collections to be ready
 stop waiting once the device's copy has something to show, or when offline

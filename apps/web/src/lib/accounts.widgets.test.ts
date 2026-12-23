@@ -11,6 +11,7 @@ vi.mock('./auth', () => ({
   getSignedInUser: () => ({ id: 'alice' }),
   getAccounts: () => [],
   authClient: { signOut: mocks.signOut },
+  removedKey: (userId: string) => `catch-account-removed:${userId}`,
 }));
 vi.mock('sonner', () => ({ toast: { error: mocks.toast } }));
 vi.mock('./nativeWidgets', () => ({ nativeWidgets: { clear: mocks.clearWidgets } }));

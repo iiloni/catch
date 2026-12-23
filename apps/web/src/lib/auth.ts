@@ -28,6 +28,13 @@ export type SignedInUser = z.infer<typeof signedInUserSchema>;
 /** An account signed in on this device, with the bearer token of its session. */
 export type Account = z.infer<typeof accountSchema>;
 
+/**
+ * Marks an account that is being signed out, for a tab that still has its database open and
+ * could not have it deleted: that tab deletes it on its way out (`followAccountChanges`). Not
+ * set by "sign in again", which keeps the device's notes for the session that follows.
+ */
+export const removedKey = (userId: string) => `catch-account-removed:${userId}`;
+
 function read<T extends z.ZodType>(key: string, schema: T): z.infer<T> | null {
   try {
     const parsed = schema.safeParse(JSON.parse(localStorage.getItem(sessionKey(key)) ?? ''));
@@ -396,6 +403,8 @@ export const authClient = createAuthClient({
         // outbox are still that account's, and must not send with the new one's token.
         const user = userOf(context.data);
         if (user) {
+          // Signed out here before: from now on the answers of its new session count.
+          localStorage.removeItem(removedKey(user.id));
           saveAccount({ user, token }, true);
           // The load that follows is this tab's, as the account that just signed in.
           sessionStorage.setItem(sessionKey(TAB_KEY), user.id);
@@ -412,15 +421,22 @@ export const authClient = createAuthClient({
       // user, and a changed password a new token.
       const session = /\/get-session(\?|$)/.test(url);
       if (!token && !session) return;
+      const sessionUser = session ? userOf(context.data) : null;
+      // The session has ended, as when another tab has just signed this account out and Better
+      // Auth asks every tab again. Nothing is left to save; requests that it refuses say so.
+      if (session && !sessionUser) return;
       const current = getAuthToken();
       // The account was removed in another tab; a late response must not sign it back in.
       if (!current) return;
-      const user = (session && userOf(context.data)) || getSignedInUser();
+      const user = sessionUser ?? getSignedInUser();
       if (!user) {
         if (token) localStorage.setItem(sessionKey(TOKEN_KEY), token);
         return;
       }
       if (pageUserId && user.id !== pageUserId) return;
+      // Signing out, in a tab that may not have forgotten it yet. What this page read of the
+      // accounts can be older than that tab's change, and saving it would put the account back.
+      if (localStorage.getItem(removedKey(user.id)) === 'true') return;
       saveAccount({ user, token: token ?? current }, pageUserId === null);
       pageUserId = user.id;
     },

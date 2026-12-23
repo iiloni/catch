@@ -1,7 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({ queuedWriteIds: vi.fn() }));
-vi.mock('./auth', () => ({ getSignedInUser: () => ({ id: 'ada' }) }));
+vi.mock('./auth', () => ({
+  getSignedInUser: () => ({ id: 'ada' }),
+  removedKey: (userId: string) => `catch-account-removed:${userId}`,
+}));
 vi.mock('./localStore', () => ({ queuedWriteIds: mocks.queuedWriteIds }));
 vi.mock('./collections', () => ({}));
 vi.mock('./nativeWidgets', () => ({}));

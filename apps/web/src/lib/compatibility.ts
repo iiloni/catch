@@ -39,10 +39,31 @@ export function checkCompatibility(force = false): Promise<void> {
       });
     }
     checkedUntil = Date.now() + 60_000;
-  })().finally(() => {
-    checking = null;
-  });
+    // The server answers. A change still waiting says so itself once it has been tried.
+    if (getSyncStatus().pending === 0) updateSyncStatus({ offline: false });
+  })()
+    .catch((error: unknown) => {
+      checkedUntil = 0;
+      updateSyncStatus({ offline: true });
+      throw error;
+    })
+    .finally(() => {
+      checking = null;
+    });
   return checking;
+}
+
+/**
+ * Asks whether the server still answers after a shape request failed. Writes cannot tell while
+ * the one ahead of them waits for this stream to bring it back (`pushWrites`), and the stream's
+ * next request cannot either: a live one is only answered once something changes.
+ */
+function recheckServer() {
+  // Otherwise a check has just failed or is on its way, or the next request makes one.
+  if (Date.now() < checkedUntil) {
+    checkedUntil = 0;
+    checkCompatibility().catch(() => {});
+  }
 }
 
 export async function ensureCompatible() {
@@ -117,9 +138,14 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
       const response = await compatibleFetch(input, init);
       // Electric makes a 401 terminal. Keep its local collection alive until reauthentication.
       if (response.status === 401) continue;
+      // A proxy in front of a server that is down, or only Electric being down.
+      if (response.status >= 500) recheckServer();
       return response;
     } catch (error) {
-      if (!(error instanceof CompatibilityError)) throw error;
+      if (!(error instanceof CompatibilityError)) {
+        if (!signal?.aborted) recheckServer();
+        throw error;
+      }
       await waitForSync(() => !getSyncStatus().incompatibility, signal);
     }
   }

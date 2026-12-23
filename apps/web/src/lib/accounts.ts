@@ -11,6 +11,7 @@ import {
   getAccounts,
   getSignedInUser,
   pageAccountGone,
+  removedKey,
   SWITCHED_KEY,
 } from './auth';
 import { clearLocalData } from './collections';
@@ -35,10 +36,7 @@ import { forgetVault } from './vaultKeyStore';
  * notes until it is switched to. Every account's reminders ring.
  */
 
-// Left for a tab that still has a signed-out account's database open, where the tab that
-// signed it out could not delete it: that tab deletes it on its way out. Not set by "sign in
-// again", which keeps the device's notes for the session that follows.
-const removedKey = (userId: string) => `catch-account-removed:${userId}`;
+// A sign-out this page's load has outlived: the account is signed in.
 {
   const user = getSignedInUser();
   if (user) localStorage.removeItem(removedKey(user.id));
