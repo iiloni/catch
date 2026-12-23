@@ -111,6 +111,11 @@ export default defineConfig(({ command }) => ({
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   optimizeDeps: {
+    // Scan the source on every start. The cache outlives the container in its volume, and
+    // Vite trusts it while the lockfile is unchanged, so a branch that newly imports an
+    // installed package is only caught as pages load: Vite then rebuilds the dependencies and
+    // reloads every page. A fresh scan finds them before any page does.
+    force: true,
     // Worker imports escape the initial scan; discovering these during capture reloads
     // the page before the edit and its checkpoint finish reaching durable storage.
     include: [
