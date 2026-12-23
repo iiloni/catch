@@ -1,0 +1,20 @@
+{
+  "source": "iiloni/foundation",
+  "commit": "8d3d5160c29d34d14a19b1a1f32eaa6e17c843b5",
+  "app": {
+    "slug": "catch",
+    "name": "Catch",
+    "env": "CATCH",
+    "javaPackage": "org.iloni.catchnotes",
+    "records": "notes"
+  },
+  "files": {
+    "e2e/fixtures.ts": "4b4e08f2aa64567ddde1fa00d12520b756954e4c2b3b788fe035b7081ae66950",
+    "scripts/changelog.ts": "993542437e82125a09d3468f03e6a8eec90edcaeb185fc961511fb45c232802a",
+    "scripts/foundation.ts": "c656ed5845dfc73b4a6e4bbd12f4b4ab5d9855595f895fb2b28e880354aadc8a",
+    "scripts/turn-queue.sh": "60b262922cf5db09b94704cdc16754a75e01caa7a8707eaca74e10af7f84fa1a",
+    "scripts/turn-queue.test.ts": "81b8fe125c8a98c6ff39b4306ffff00f363e4052946d238d0b6f0f87ba0d0bb0",
+    "scripts/worktree-processes.sh": "f5e175dab5d0352d811573f91a8d8325f4e8ca4fec2affa45c05eb7ae91ee396"
+  },
+  "forks": {}
+}

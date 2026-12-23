@@ -1,6 +1,6 @@
-import { type APIRequestContext, type APIResponse, expect, test } from '@playwright/test';
 import { z } from 'zod';
 import { resetUserPasswordResponseSchema, usersResponseSchema } from '../packages/shared/src/users';
+import { type APIRequestContext, type APIResponse, expect, test } from './fixtures';
 import { bearerToken, signIn, signUp } from './helpers';
 
 const authResponse = z.object({ user: z.object({ id: z.string() }) });

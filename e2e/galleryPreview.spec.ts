@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
 import { z } from 'zod';
+import { expect, test } from './fixtures';
 import { card, openNote, seedNotes, signUp } from './helpers';
 
 const first = 'https://example.com/first';

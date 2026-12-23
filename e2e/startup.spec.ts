@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { card, createNote, seedNotes, signUp, waitForPageTransition } from './helpers';
 
 test('cold startup stays usable during sync and arriving notes enter progressively', async ({

@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test';
 import { makeZip } from '../apps/web/src/test/zip';
+import { expect, test } from './fixtures';
 import { card, openGalleryPage, signUp } from './helpers';
 
 // The first test opens this page and imports on both layouts. What the import then does

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { card, openNote, seedNotes, signIn, signUp, waitForPageTransition } from './helpers';
 
 test.use({

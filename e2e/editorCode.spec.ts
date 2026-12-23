@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { expect, type Locator, type Page, test } from '@playwright/test';
+import { expect, type Locator, type Page, test } from './fixtures';
 import { openNote, signUp } from './helpers';
 
 async function revealCodeActions(page: Page, block: Locator) {

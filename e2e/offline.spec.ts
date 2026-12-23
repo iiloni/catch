@@ -1,4 +1,4 @@
-import { type Browser, expect, type Page, test } from '@playwright/test';
+import { type Browser, expect, type Page, test } from './fixtures';
 import { card, createNote, openNote, seedNotes, signIn, signUp } from './helpers';
 
 // The dev server has no service worker, so these tests keep the page's own code reachable

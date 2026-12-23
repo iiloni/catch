@@ -314,6 +314,23 @@ If clients write to it, add it to `writableCollections` and `send()` in `collect
 - Every Postgres query that touches user data filters by `userId`.
 - Keep comments for the *why*; do not narrate the code.
 
+### Shared files
+
+`foundation.json` lists the files kept the same in Catch, Throw, Bounce and Dial through
+[foundation](https://github.com/iiloni/foundation). `check` and CI fail when one was edited only
+here. To change one:
+
+1. Edit and test it here as usual.
+2. Carry the edit into a worktree of the `foundation` checkout beside this repo, on a new branch:
+   `node scripts/foundation.ts propose <worktree>`. Open a draft PR there that names every app it
+   affects. The owner approves it like any other PR.
+3. Once it has merged, run `node scripts/foundation.ts sync` here and commit the result with the
+   change that needed it. The other apps get their own sync PRs.
+
+If this app has to go first or needs a lasting difference, add the file to `forks` in
+`foundation.json` with the reason. Foundation's sync PRs (`foundation/sync`) merge when CI passes,
+without another approval; leave them alone unless one fails.
+
 ### The public site
 
 - `apps/site` is a separate product from the app: do not import from `apps/web/src` or
@@ -464,6 +481,9 @@ If clients write to it, add it to `writableCollections` and `send()` in `collect
   (`importedNoteId`, ADR 0008). Read archives with `lib/zip.ts`, which never loads a whole file.
 - The dev server has no service worker, so a page cannot load code offline in development.
   E2E tests for offline behavior block `/api` instead, or warm lazy chunks before going offline.
+- Import `test`, `expect` and Playwright types from `./fixtures` in E2E specs. Its browser
+  fixture restarts app loads that Chromium drops with `net::ERR_NETWORK_CHANGED` when
+  another stack changes the host's networks. The app retries its own data requests.
 - E2E setup goes through `e2e/helpers.ts`: `signUp` makes the account through the API, and
   `seedNotes` adds the notes a test is not about writing. An element is visible before its
   animation ends, so a raw pointer gesture (`page.mouse`, CDP touch) first waits for its target

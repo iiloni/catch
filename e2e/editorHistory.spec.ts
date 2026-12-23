@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { caretToEnd, noteToolbar, openNote, seedNotes, settledBox, signUp } from './helpers';
 
 test('history buttons follow edits and shortcuts, preserve focus, and reset on reopen', async ({

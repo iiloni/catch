@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { card, createNote, openNote, settledBox, signUp } from './helpers';
 
 test('a note’s links show under its card, in an overlay and in the open note', async ({ page }) => {

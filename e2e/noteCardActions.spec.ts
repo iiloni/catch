@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { settledBox, signUp } from './helpers';
 
 for (const preview of [false, true]) {

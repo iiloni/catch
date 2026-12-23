@@ -1,5 +1,5 @@
-import { expect, type Page, test } from '@playwright/test';
 import { z } from 'zod';
+import { expect, type Page, test } from './fixtures';
 import {
   backToGallery,
   bearerToken,

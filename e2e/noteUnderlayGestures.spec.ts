@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { card, seedNotes, settledBox, signUp } from './helpers';
 
 for (const colorScheme of ['light', 'dark'] as const) {
