@@ -71,6 +71,17 @@ for (const colorScheme of ['light', 'dark'] as const) {
           { x: x + dx, y },
         );
       }
+      // The press starts on a frame of the paused clock, but React commits it in real time.
+      // Step until the card shrinks, or the clock can run out before the animation begins.
+      await expect
+        .poll(
+          async () => {
+            await page.clock.runFor(16);
+            return (await note.boundingBox())?.width ?? before.width;
+          },
+          { intervals: [50] },
+        )
+        .toBeLessThan(before.width);
       await page.clock.runFor(240);
       const face = await note.boundingBox();
       const tab = await underlay.boundingBox();
