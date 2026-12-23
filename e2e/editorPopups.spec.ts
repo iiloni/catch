@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { openNote, signUp } from './helpers';
+import { caretToEnd, openNote, signUp } from './helpers';
 
 test.beforeEach(async ({ page }) => {
   await signUp(page);
@@ -233,8 +233,7 @@ test('a colon in prose ends its hidden emoji suggestions, and the picker still o
     }
   });
   const dialog = await openNote(page, 'Popup focus');
-  await dialog.getByText('Last paragraph', { exact: true }).click();
-  await page.keyboard.press('End');
+  await caretToEnd(dialog.getByText('Last paragraph', { exact: true }));
   // Typed one key at a time, as a person does: each keystroke used to update the hidden menu.
   const sentence = ' Note: the picker hides after a space, so this whole line is ordinary prose.';
   await page.keyboard.type(sentence);

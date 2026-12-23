@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { card, createNote, openNote, signIn, signUp } from './helpers';
+import { card, caretToEnd, createNote, openNote, signIn, signUp } from './helpers';
 
 test('a refused session keeps cached notes editable and queued writes survive signing in', async ({
   page,
@@ -21,8 +21,7 @@ test('a refused session keeps cached notes editable and queued writes survive si
   await expect(card(page, 'Queued note')).toBeVisible();
 
   const dialog = await openNote(page, 'Saved note');
-  await dialog.getByText('Saved note', { exact: true }).click();
-  await page.keyboard.press('End');
+  await caretToEnd(dialog.getByText('Saved note', { exact: true }));
   await page.keyboard.type(' edited');
   await expect(dialog.getByText('Saved on this device')).toBeVisible();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();

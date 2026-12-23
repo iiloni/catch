@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, type Locator, type Page, test } from './fixtures';
-import { openNote, signUp } from './helpers';
+import { caretToEnd, openNote, signUp } from './helpers';
 
 async function revealCodeActions(page: Page, block: Locator) {
   const pill = block.locator('.note-code-toolbar');
@@ -144,8 +144,7 @@ test('a code block highlights its language and can be set to another', async ({ 
 
 test('typing a fence with an alias starts a block in that language', async ({ page }) => {
   const dialog = await codeNote(page, 'text');
-  await dialog.getByText('After the code').click();
-  await page.keyboard.press('End');
+  await caretToEnd(dialog.getByText('After the code'));
   await page.keyboard.press('Enter');
   await page.keyboard.type('```ts ');
   await page.keyboard.type('const answer: number = 42;');

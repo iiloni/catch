@@ -218,11 +218,14 @@ export async function settledBox(locator: Locator) {
  * from its own about 20 ms later unless it has read the newest one. On a busy machine that
  * undoes an End sent at once, and typing lands where the click was; it happens once per focus,
  * so End is sent again until ProseMirror reports the caret at the end.
+ *
+ * End stops at the end of a visual line. For a note's last block when its text wraps, pass
+ * `Control+End`, which goes to the end of the note.
  */
-export async function caretToEnd(text: Locator) {
+export async function caretToEnd(text: Locator, key: 'End' | 'Control+End' = 'End') {
   await text.click();
   await expect(async () => {
-    await text.page().keyboard.press('End');
+    await text.page().keyboard.press(key);
     const atEnd = await text.evaluate((element) => {
       type View = {
         state: {

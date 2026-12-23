@@ -4,6 +4,7 @@ import {
   backToGallery,
   bearerToken,
   card,
+  caretToEnd,
   createNote,
   longPress,
   noteAction,
@@ -28,8 +29,7 @@ test('notes are created, edited, and synced across tabs', async ({ page, context
   await expect(card(otherTab, 'Groceries')).toContainText('Oat milk', crossTab);
 
   const dialog = await openNote(otherTab, 'Groceries');
-  await dialog.getByText('Oat milk').click();
-  await otherTab.keyboard.press('End');
+  await caretToEnd(dialog.getByText('Oat milk'));
   await otherTab.keyboard.type(' and eggs');
   await expect(dialog.getByText('Synced', { exact: true })).toBeVisible(crossTab);
   await dialog.getByRole('button', { name: 'Close' }).click();
