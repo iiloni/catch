@@ -24,6 +24,12 @@ again. `lib/localStore.ts` opens the right database; `lib/collections.ts` wraps 
 collections. If the database cannot open (no OPFS, for example), collections fall back to
 memory and the app works online as before.
 
+Tabs open their databases one at a time, whichever accounts they show. The SQLite worker
+starts by deleting the temporary directories closed tabs left in the origin's file system,
+and two workers deleting the same one made the slower tab fall back to memory. A Web Lock
+(`catch-open-database`) covers the worker's start only, and no tab waits more than three
+seconds for it.
+
 The browser coordinator routes leader operations to the adapter registered for each
 collection. Collections may have different schema versions; the persistence package's
 default coordinator wiring selects the last-created adapter for every collection, which

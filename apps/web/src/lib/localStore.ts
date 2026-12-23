@@ -109,13 +109,48 @@ class MemoryStorage implements StorageAdapter {
   clear = async () => this.entries.clear();
 }
 
+/** How long a tab that starts waits for others to open their databases. */
+const OPEN_TURN_MS = 3000;
+
+/**
+ * Opens a database while no other tab is opening one. Before it opens any, wa-sqlite deletes
+ * the temporary directories (`.ahp-*`) closed tabs left behind. Two workers can list the same
+ * one, and the second to delete it fails, which would leave its tab without a database. The
+ * directories are shared by every account's database, and so is this lock. It covers only the
+ * worker's start.
+ */
+async function openInTurn<T>(open: () => Promise<T>): Promise<T> {
+  const start = async () => {
+    try {
+      return await open();
+    } catch (error) {
+      // A tab on an older build takes no turns. The worker reports a failure of the file system
+      // as INTERNAL, without the original error's name.
+      if (!(error instanceof Error && 'code' in error && error.code === 'INTERNAL')) throw error;
+      return open();
+    }
+  };
+  if (!navigator.locks) return start();
+  const signal = AbortSignal.timeout(OPEN_TURN_MS);
+  try {
+    return await navigator.locks.request('catch-open-database', { signal }, start);
+  } catch (error) {
+    // A tab that is stuck must not keep the others from starting. Aborting takes this one out
+    // of the line, so it has not opened anything yet.
+    if (signal.aborted && error === signal.reason) return start();
+    throw error;
+  }
+}
+
 async function openBrowserDatabase(name: string): Promise<LocalDatabase> {
   const {
     BrowserCollectionCoordinator,
     createBrowserWASQLitePersistence,
     openBrowserWASQLiteOPFSDatabase,
   } = await import('@tanstack/browser-db-sqlite-persistence');
-  const database = await openBrowserWASQLiteOPFSDatabase({ databaseName: `${name}.sqlite` });
+  const database = await openInTurn(() =>
+    openBrowserWASQLiteOPFSDatabase({ databaseName: `${name}.sqlite` }),
+  );
   const persistence = createBrowserWASQLitePersistence({ database });
   type CoordinatorAdapter = NonNullable<
     ConstructorParameters<typeof BrowserCollectionCoordinator>[0]['adapter']

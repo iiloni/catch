@@ -68,3 +68,29 @@ test('notes and queued changes survive a reload without the server, then sync', 
   await expect(offlineIndicator(page)).toBeHidden();
   await expectOnServer(browser, email, ['First', 'Queued']);
 });
+
+test('tabs that open together all get a database on the device', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'Opening the database does not depend on the layout.');
+  await signUp(page);
+  // What closed tabs leave behind, which each new tab's SQLite worker clears away as it starts.
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    for (let i = 0; i < 40; i++) {
+      const directory = await root.getDirectoryHandle(`.ahp-left${i}`, { create: true });
+      await directory.getFileHandle('0.tmp', { create: true });
+    }
+  });
+  const warnings: string[] = [];
+  const tabs = await Promise.all(Array.from({ length: 3 }, () => page.context().newPage()));
+  for (const tab of tabs) {
+    tab.on('console', (message) => {
+      if (message.text().startsWith('Local storage is unavailable')) warnings.push(message.text());
+    });
+  }
+  await Promise.all(tabs.map((tab) => tab.goto('/')));
+  // The app only renders once its database has opened, or failed to.
+  for (const tab of tabs) {
+    await expect(tab.getByRole('heading', { name: 'Gallery' })).toBeVisible({ timeout: 30_000 });
+  }
+  expect(warnings).toEqual([]);
+});
