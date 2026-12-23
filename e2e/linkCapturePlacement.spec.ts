@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { expect, type Page, type Route, test } from '@playwright/test';
+import { expect, type Page, type Route, test } from './fixtures';
 import { openDeck, signUp } from './helpers';
 
 const id = () => {

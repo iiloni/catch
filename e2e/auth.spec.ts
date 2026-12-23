@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { openNote, seedNotes, signUp } from './helpers';
 
 test('signing in returns to the linked note, including after a failed attempt and reload', async ({

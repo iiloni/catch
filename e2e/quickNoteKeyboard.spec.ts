@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { card, settledBox, signUp } from './helpers';
 
 for (const dismissal of ['dock', 'outside', 'Escape'] as const) {

@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from '@playwright/test';
+import { expect, type Locator, type Page, test } from './fixtures';
 import { caretToEnd, openNote, settledBox, signUp } from './helpers';
 
 async function listNote(page: Page, kind = 'checkListItem', count = 3) {

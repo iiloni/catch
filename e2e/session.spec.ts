@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { card, createNote, openNote, signIn, signUp } from './helpers';
 
 test('a refused session keeps cached notes editable and queued writes survive signing in', async ({

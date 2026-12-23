@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { APP_LOAD_TIMEOUT, card, seedNotes, signUp, waitForPageTransition } from './helpers';
 
 test('installed apps reopen the last Deck or Gallery without overriding navigation or note links', async ({

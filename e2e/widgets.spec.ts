@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page, test } from './fixtures';
 import { card, caretToEnd, seedNotes, signUp } from './helpers';
 
 // Exercise the real routing, editor, autosave and outbox with the native bridge boundary mocked.

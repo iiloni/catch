@@ -1,5 +1,5 @@
-import { expect, type Page, test } from '@playwright/test';
 import { blocksToPlainText } from '../packages/shared/src/plainText';
+import { expect, type Page, test } from './fixtures';
 import { card, noteToolbar, openDeck, openNote, signUp } from './helpers';
 
 async function seed(page: Page, vault: boolean) {

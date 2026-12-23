@@ -1,9 +1,9 @@
-import { expect, type Page, test } from '@playwright/test';
 import {
   API_PROTOCOL_HEADER,
   API_PROTOCOL_VERSION,
   SUPPORTED_API_PROTOCOLS,
 } from '../packages/shared/src/protocol';
+import { expect, type Page, test } from './fixtures';
 import { card, createNote, signIn, signUp } from './helpers';
 
 test('the server refuses unsupported writes and shapes while recovery stays reachable', {

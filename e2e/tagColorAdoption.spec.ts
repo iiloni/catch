@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { expect, test } from '@playwright/test';
 import { z } from 'zod';
 import { MAX_NOTES_PER_REQUEST } from '../packages/shared/src/notes';
+import { expect, test } from './fixtures';
 import { bearerToken } from './helpers';
 
 const id = () => {

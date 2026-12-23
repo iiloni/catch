@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { card, settledBox, signUp } from './helpers';
 
 test('the new-note window grows into link capture and preserves its draft', async ({ page }) => {

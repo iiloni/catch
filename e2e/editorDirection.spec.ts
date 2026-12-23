@@ -1,4 +1,4 @@
-import { expect, type Locator, test } from '@playwright/test';
+import { expect, type Locator, test } from './fixtures';
 import { card, caretToEnd, openNote, signUp } from './helpers';
 
 /** How far the painted text sits from each side of the line it is set in. */

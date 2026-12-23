@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page, test } from './fixtures';
 import { card, openNote, seedNotes, settledBox, signUp, waitForPageTransition } from './helpers';
 
 async function scrollTo(page: Page, y: number) {

@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page, test } from './fixtures';
 
 // Restoring is not driven from here: it would put back the database under every other test.
 // It is covered against a database of its own in apps/server/src/backups.

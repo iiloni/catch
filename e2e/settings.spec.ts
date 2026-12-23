@@ -1,4 +1,4 @@
-import { type CDPSession, expect, type Locator, type Page, test } from '@playwright/test';
+import { type CDPSession, expect, type Locator, type Page, test } from './fixtures';
 import { createNote, openNote, settledBox, signUp, waitForPageTransition } from './helpers';
 
 test('users change their account name in settings and keep it after reload', async ({ page }) => {

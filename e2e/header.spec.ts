@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { beginSwipe, card, openNote, seedNotes, settledBox, signUp } from './helpers';
 
 const SAFE_TOP = 32;

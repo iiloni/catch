@@ -1,6 +1,6 @@
 import { crc32, deflateSync } from 'node:zlib';
-import { expect, type Page, type Request, test } from '@playwright/test';
 import { z } from 'zod';
+import { expect, type Page, type Request, test } from './fixtures';
 import {
   beginSwipe,
   card,

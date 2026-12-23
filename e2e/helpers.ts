@@ -1,5 +1,5 @@
-import { type APIResponse, expect, type Locator, type Page, test } from '@playwright/test';
 import { z } from 'zod';
+import { type APIResponse, expect, type Locator, type Page, test } from './fixtures';
 
 // Signing in reloads the page to open that user's local database. The dev server sends the
 // app unbundled, so on a busy machine that load far outlasts the default five seconds.

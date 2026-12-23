@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { openNote, seedNotes, settledBox, signUp } from './helpers';
 
 test('mobile notes scroll behind the controls and keep their timestamp below the content', async ({

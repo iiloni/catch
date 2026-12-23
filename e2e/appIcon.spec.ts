@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { signUp } from './helpers';
 
 test('dev builds offer all icon choices on preview servers and leave Update branding alone', async ({

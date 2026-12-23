@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Page, test } from './fixtures';
 import { card, seedNotes, settledBox, signUp } from './helpers';
 
 const avatar = (page: Page, email: string) =>
