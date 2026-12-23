@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { reusableMainRun, reusablePrRun } from './pr-ci-reuse.ts';
-import { e2eJobs, requiredJobs } from './wait-for-ci.ts';
+import { e2eJobs, requiredJobs, reusableMainRun, reusablePrRun } from './pr-ci-reuse.ts';
 
 const mergeSha = 'a'.repeat(40);
 const head = 'd'.repeat(40);

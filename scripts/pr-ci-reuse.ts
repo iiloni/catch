@@ -3,7 +3,9 @@ import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { e2eJobs, requiredJobs } from './wait-for-ci.ts';
+
+export const e2eJobs = ['e2e (desktop)', 'e2e (android)'];
+export const requiredJobs = ['check', ...e2eJobs];
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const id = z.coerce.number().int().positive();
@@ -160,6 +162,16 @@ export async function reusableMainRun(
   return required.every((name) => passed(jobs.find((job) => job.name === name))) ? run.id : null;
 }
 
+/** Reads GitHub's API. Verification must leave time for fresh CI when it gets no answer. */
+export function prReader(repo: string) {
+  const signal = AbortSignal.timeout(12_000);
+  const exec = promisify(execFile);
+  return async (endpoint: string): Promise<unknown> => {
+    const { stdout } = await exec('gh', ['api', `repos/${repo}/${endpoint}`], { signal });
+    return JSON.parse(stdout);
+  };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const output = z.string().min(1).parse(process.env.GITHUB_OUTPUT);
   let source: number | null = null;
@@ -169,12 +181,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       .string()
       .regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)
       .parse(GITHUB_REPOSITORY);
-    const signal = AbortSignal.timeout(12_000);
-    const exec = promisify(execFile);
-    const read = async (endpoint: string): Promise<unknown> => {
-      const { stdout } = await exec('gh', ['api', `repos/${repo}/${endpoint}`], { signal });
-      return JSON.parse(stdout);
-    };
+    const read = prReader(repo);
     if (process.env.GITHUB_EVENT_NAME === 'push') {
       source = await reusableMainRun(
         sha.parse(GITHUB_SHA),

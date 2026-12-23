@@ -4,6 +4,7 @@ import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { prReader, requiredJobs, reusableMainRun } from './pr-ci-reuse.ts';
 
 const runsSchema = z.object({
   workflow_runs: z.array(
@@ -24,8 +25,6 @@ const jobsSchema = z.object({
     z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() }),
   ),
 });
-export const e2eJobs = ['e2e (desktop)', 'e2e (android)'];
-export const requiredJobs = ['check', ...e2eJobs];
 
 type ReadJobs = (runId: number) => Promise<unknown>;
 
@@ -85,6 +84,8 @@ export async function waitForCi(
   options: {
     runs: () => Promise<unknown>;
     jobs: ReadJobs;
+    /** The PR run that passed full CI on this commit's base and tree, if there is one. */
+    verifyPr?: () => Promise<string | null>;
     start?: () => Promise<unknown>;
     now?: () => number;
     sleep?: (ms: number) => Promise<unknown>;
@@ -106,17 +107,28 @@ export async function waitForCi(
     if (passed) return passed;
     const runs = matchingRuns(sha, input);
     const finished = runs.length > 0 && runs.every((run) => run.status === 'completed');
-    // Both exempt pushes and verified PR trees can be green with skipped jobs.
-    // Neither proves full CI on the tagged commit.
-    const untested = finished && runs.every((run) => run.conclusion === 'success');
-    if (finished && !(untested && options.start)) {
-      throw new Error(`CI did not pass for ${sha}. Fix or rerun CI: ${runs[0].html_url}`);
+    // Neither a PR's result nor a new request may stand in for CI that failed on the commit.
+    const failed = finished && runs.find((run) => run.conclusion !== 'success');
+    if (failed) {
+      throw new Error(`CI did not pass for ${sha}. Fix or rerun CI: ${failed.html_url}`);
     }
-    // Allow the push event to create its CI run before requesting one on the release tag.
+    // Allow the push event to create its CI run before looking elsewhere.
     const unseen = !runs.length && now() - startedAt >= 60_000;
-    if ((untested || unseen) && !requested && options.start) {
-      await options.start();
-      requested = true;
+    // Exempt pushes and verified PR trees are green with skipped jobs. That proves nothing by
+    // itself: the PR's own full run must be verified, or the commit tested on the release tag.
+    if (!requested && (finished || unseen)) {
+      const verified = await options.verifyPr?.().catch((error: unknown) => {
+        const reason = error instanceof Error ? error.message : String(error);
+        console.log(`Could not verify the PR's CI: ${reason.replace(/\s+/g, ' ')}`);
+        return null;
+      });
+      if (verified) return verified;
+      if (options.start) {
+        await options.start();
+        requested = true;
+      } else if (finished) {
+        throw new Error(`CI did not pass for ${sha}. Fix or rerun CI: ${runs[0].html_url}`);
+      }
     }
     await sleep(Math.max(0, Math.min(15_000, deadline - now())));
   }
@@ -178,8 +190,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(`Waiting for CI on ${sha}.`);
       url = await waitForCi(sha, {
         ...options,
+        verifyPr: async () => {
+          const git = async (...args: string[]) => (await run('git', args)).stdout.trim();
+          // A tag names no base. Only a commit with one parent, as a squash has, gives it.
+          const [head, parent, other] = (await git('rev-list', '--parents', '-1', 'HEAD')).split(
+            ' ',
+          );
+          if (head !== sha || !parent || other) return null;
+          const tree = await git('rev-parse', 'HEAD^{tree}');
+          // A scoped PR left some tests out because its diff could not affect them. Nothing
+          // says they pass on its base, so a release accepts only a full run.
+          const source = await reusableMainRun(sha, parent, tree, 'full', prReader(repository));
+          return source === null ? null : `https://github.com/${repository}/actions/runs/${source}`;
+        },
         start: async () => {
-          console.log(`No existing CI; requesting it on ${tag}.`);
+          console.log(`No full CI for this code; requesting it on ${tag}.`);
           await run(
             'gh',
             [

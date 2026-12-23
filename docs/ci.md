@@ -39,7 +39,8 @@ retain their 60-second timeout. Playwright logs each test's result and duration 
 interrupted runs still show their progress.
 
 See [What gets merged](#what-gets-merged) for reuse after approval and squash
-merges. [Releases](releases.md) require full CI on the exact tagged commit.
+merges. [Releases](releases.md) require full CI on the exact tagged commit, or a full PR run
+of the same parent and tree.
 
 Optional [AI code review](ai-reviews.md) is requested separately with the `ai review`
 label. It can run while a PR is a draft, is advisory, and does not authorize merging.
@@ -336,9 +337,12 @@ It requires successful jobs for the same scope or for a full suite. If approval 
 a draft run, it verifies the recorded source run and its full results again.
 
 A different parent or tree, a failed latest run, incomplete evidence or an explicit
-rerun sends the change through full CI. A push that reused a PR tree has skipped jobs
-and cannot satisfy the release gate. Manual requests and merge groups never use PR
-tree evidence.
+rerun sends the change through full CI. A push that reused a PR tree has skipped jobs,
+which prove nothing to the release gate by themselves: it repeats this verification for
+the tagged commit and accepts the PR's run only if that was a full one. A scoped PR left
+out the tests its diff could not affect, and nothing shows that they pass on its base, so
+its release still runs full CI. Manual requests and merge groups never use PR tree
+evidence.
 
 A red `main` only blocks releasing that commit. Agents finish with their own PR merged
 and do not watch `main` afterwards; when `main` needs to be green again, the maintainer

@@ -142,7 +142,7 @@ Seeded logins: `admin@example.com` / `adminadmin` and `user@example.com` / `user
   other PRs land. Do not update the branch just because `main` advanced, since every
   update reruns the selected tests. After a squash, `main` can reuse the PR results only
   for the same tested parent and tree with proof of the required jobs. Releases still
-  need full CI on the exact tagged commit.
+  need full CI on the exact tagged commit, or from its PR on the same parent and tree.
 - When validation passes, look at what reached `main` since the branch last included it
   (`git fetch origin main`, then `git diff --stat HEAD...origin/main`) before merging. If
   none of it touches the files or the behavior your PR changes, squash-merge as it is (`gh pr merge <number> --squash`;
