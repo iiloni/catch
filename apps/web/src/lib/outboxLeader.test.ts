@@ -1,7 +1,9 @@
 import { type StorageAdapter, startOfflineExecutor } from '@tanstack/offline-transactions';
 import { createCollection } from '@tanstack/react-db';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { OutboxLeader, readOutboxFirst } from './outboxLeader';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createOutboxStorage } from './localStore';
+import { OutboxLeader, RELOAD_MS, readOutboxFirst } from './outboxLeader';
 
 type Request = { signal?: AbortSignal; grant: () => void };
 
@@ -43,10 +45,33 @@ function fakeLocks() {
 }
 
 beforeEach(() => {
+  // Only the wait for a tab that reloads is faked; it is far longer than a test's own waits.
+  const { setTimeout: wait } = globalThis;
+  vi.stubGlobal('setTimeout', ((run: () => void, ms?: number) =>
+    wait(run, ms === RELOAD_MS ? 30 : ms)) as typeof setTimeout);
   Object.defineProperty(navigator, 'locks', { configurable: true, value: fakeLocks() });
 });
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe('the tab that keeps the outbox', () => {
+  it('has it back after it reloads, though others are in line', async () => {
+    const [before, second, third] = [1, 2, 3].map(() => new OutboxLeader('outbox'));
+    if (!before || !second || !third) throw new Error('Missing leaders');
+    await before.requestLeadership();
+    await second.requestLeadership();
+    await third.requestLeadership();
+    before.releaseLeadership();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const reloaded = new OutboxLeader('outbox');
+    expect(await reloaded.requestLeadership()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect([second, third].map((tab) => tab.isLeader())).toEqual([false, false]);
+    // They are still in line for when it closes.
+    reloaded.releaseLeadership();
+    await vi.waitFor(() => expect([second, third].some((tab) => tab.isLeader())).toBe(true));
+  });
+
   it('is the next in line when the one before it closes', async () => {
     const [first, second, third] = [1, 2, 3].map(() => new OutboxLeader('outbox'));
     if (!first || !second || !third) throw new Error('Missing leaders');
@@ -116,7 +141,13 @@ describe('taking the outbox over', () => {
         dispose: () => {},
       },
     });
-    readOutboxFirst(executor);
+    let readable = true;
+    readOutboxFirst(executor, async () => {
+      if (!readable) throw new Error('Unopened');
+    });
+    const setReadable = (value: boolean) => {
+      readable = value;
+    };
     const write = (id: string) => {
       const transaction = executor.createOfflineTransaction({
         mutationFnName: 'push',
@@ -125,7 +156,7 @@ describe('taking the outbox over', () => {
       transaction.mutate(() => void rows.insert({ id }));
       return transaction.commit();
     };
-    return { executor, leader, rows, sent, storage, write };
+    return { executor, leader, rows, sent, setReadable, storage, write };
   }
 
   async function twoTabs() {
@@ -180,6 +211,41 @@ describe('taking the outbox over', () => {
     await vi.waitFor(() => expect(next.storage.keys).toHaveBeenCalledOnce());
     await next.write('newer');
     expect(next.sent).toEqual(['older', 'newer']);
+  });
+
+  it('holds writes back when the outbox could not be opened, and reads it once', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { closing, next } = await twoTabs();
+    // The library would take this for an empty outbox.
+    next.setReadable(false);
+    closing.executor.dispose();
+    await vi.waitFor(() => expect(next.leader.isLeader()).toBe(true));
+    await expect(next.write('refused')).rejects.toThrow('Unopened');
+    expect(next.sent).toEqual([]);
+    next.setReadable(true);
+    await Promise.all([next.write('newer'), next.write('newest')]);
+    expect(next.sent).toEqual(['older', 'newer', 'newest']);
+  });
+
+  it('starts although the outbox cannot be opened', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const tab = openTab(new Map(), true);
+    tab.setReadable(false);
+    await expect(tab.executor.waitForInit()).resolves.toBeUndefined();
+  });
+
+  it('is told when the device’s storage cannot be opened', async () => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    const failure = new DOMException('Internal error opening backing store', 'UnknownError');
+    const open = vi.spyOn(indexedDB, 'open').mockImplementation(() => {
+      const request = { error: failure } as unknown as IDBOpenDBRequest;
+      queueMicrotask(() => request.onerror?.(new Event('error')));
+      return request;
+    });
+    const storage = createOutboxStorage('ada');
+    await expect(storage.open()).rejects.toBe(failure);
+    open.mockRestore();
+    await expect(storage.open()).resolves.toBeUndefined();
   });
 
   it('refuses a write it could only send ahead of those it cannot read', async () => {

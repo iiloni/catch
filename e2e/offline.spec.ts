@@ -120,7 +120,8 @@ test('closing the tab that keeps the queue hands it to another open tab', async 
   await expect(card(tab, 'Left by the closed tab')).toBeHidden();
   await page.close();
 
-  await expect(card(tab, 'Left by the closed tab')).toBeVisible();
+  // It first gives the closed tab time to come back, in case that was a reload.
+  await expect(card(tab, 'Left by the closed tab')).toBeVisible({ timeout: 20_000 });
   await expectOnServer(browser, email, ['Left by the closed tab']);
   // The tab keeps the queue from here on: its own offline changes wait instead of failing.
   await tab.route('**/api/**', (route) => route.abort());
@@ -130,6 +131,33 @@ test('closing the tab that keeps the queue hands it to another open tab', async 
   await tab.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(offlineIndicator(tab)).toBeHidden({ timeout: 15_000 });
   await expectOnServer(browser, email, ['Queued after taking over']);
+});
+
+test('the tab that keeps the queue still has it after a reload, with another tab open', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
+  const email = await signUp(page);
+  await seedNotes(page, ['Already synced']);
+  const tab = await page.context().newPage();
+  await tab.goto('/');
+  await expect(card(tab, 'Already synced')).toBeVisible({ timeout: 30_000 });
+
+  await page.route('**/api/**', (route) => route.abort());
+  await createNote(page, 'Queued before the reload');
+  await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
+  await page.reload();
+  await expect(card(page, 'Queued before the reload')).toBeVisible({ timeout: 20_000 });
+  await createNote(page, 'Queued after the reload');
+  await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
+
+  await page.unroute('**/api/**');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(offlineIndicator(page)).toBeHidden({ timeout: 15_000 });
+  // The later one follows once Electric, which waits longer after each failure, tries again.
+  await expectOnServer(browser, email, ['Queued before the reload']);
 });
 
 test('tabs that open together all get a database on the device', async ({ page, isMobile }) => {

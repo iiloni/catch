@@ -413,8 +413,9 @@ without another approval; leave them alone unless one fails.
   previews with `useNoteLinks` (`lib/linkPreviews.ts`), which shares one subscription across
   every card. Server-side page fetches must go through `safeFetch`, which blocks private
   addresses.
-- TanStack DB is pre-1.0. Keep its usage inside `src/lib/collections.ts`, `src/lib/localStore.ts`
-  and route files so upgrades stay contained.
+- TanStack DB is pre-1.0. Keep its usage inside `src/lib/collections.ts`, `src/lib/localStore.ts`,
+  `src/lib/outboxLeader.ts` (which wraps two private methods of the outbox library) and route
+  files so upgrades stay contained.
 - Bump a collection's `schemaVersion` in `collections.ts` whenever the columns its shape syncs
   change, or devices keep reading rows of the old shape from their local database.
 - Collections open the signed-in user's local database when the module loads (top-level

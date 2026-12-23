@@ -716,10 +716,11 @@ const onlineDetector = createOnlineDetector();
  * send their writes straight away and need a connection, until that tab closes and the next
  * in line takes the outbox over.
  */
+const outboxStorage = createOutboxStorage(user?.id ?? null);
 const executor = startOfflineExecutor({
   collections: writableCollections,
   mutationFns: { push: pushWrites },
-  storage: createOutboxStorage(user?.id ?? null),
+  storage: outboxStorage,
   // Without Web Locks the executor falls back to electing a leader over a BroadcastChannel.
   leaderElection: OutboxLeader.isSupported()
     ? new OutboxLeader(`catch-outbox-${user?.id ?? ''}`)
@@ -734,7 +735,7 @@ const executor = startOfflineExecutor({
   },
   onLeadershipChange: (isLeader) => updateSyncStatus({ sharedTab: !isLeader }),
 });
-readOutboxFirst(executor);
+readOutboxFirst(executor, () => outboxStorage.open());
 
 const updateConnection = () => updateSyncStatus({ offline: !onlineDetector.isConnected() });
 updateConnection();

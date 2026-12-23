@@ -44,8 +44,21 @@ export async function openLocalDatabase(userId: string): Promise<LocalDatabase |
  * Where the outbox of writes that have not reached the server is kept: IndexedDB, per user.
  * Signed out there is nothing to write, so it stays in memory.
  */
-export function createOutboxStorage(userId: string | null): StorageAdapter {
-  return userId ? new IndexedDBAdapter(outboxName(userId), 'transactions') : new MemoryStorage();
+export function createOutboxStorage(userId: string | null): OutboxStorage {
+  return userId ? new IndexedDBOutbox(outboxName(userId), 'transactions') : new MemoryStorage();
+}
+
+type OutboxStorage = StorageAdapter & {
+  /** Rejects when the store cannot be opened. The library's reads then find it empty. */
+  open: () => Promise<void>;
+};
+
+class IndexedDBOutbox extends IndexedDBAdapter {
+  async open() {
+    // Kept open for the reads that follow.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    await this['openDB']();
+  }
 }
 
 export function deleteOutbox(userId: string) {
@@ -100,7 +113,8 @@ async function removeBrowserDatabase(name: string) {
   }
 }
 
-class MemoryStorage implements StorageAdapter {
+class MemoryStorage implements OutboxStorage {
+  open = async () => {};
   private readonly entries = new Map<string, string>();
   get = async (key: string) => this.entries.get(key) ?? null;
   set = async (key: string, value: string) => void this.entries.set(key, value);

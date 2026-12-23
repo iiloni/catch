@@ -117,6 +117,7 @@ stop waiting once the device's copy has something to show, or when offline
   their writes directly and need a connection; offline, the indicator says so, and their
   writes roll back with a toast. When the leader tab closes, the next in line for the lock
   takes over (`lib/outboxLeader.ts`; the library's own election asks for it only once). It
+  waits 10 seconds first, so a leader that only reloads has its outbox back. It then
   reads what the closed tab left before it sends anything of its own, so an older edit never
   replaces a newer one, and refuses writes while that cannot be read.
 - Bump a collection's `schemaVersion` in `collections.ts` when the columns its shape syncs
