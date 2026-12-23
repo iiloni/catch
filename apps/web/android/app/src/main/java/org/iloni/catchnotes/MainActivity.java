@@ -76,6 +76,12 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (resumeRepaint != null) resumeRepaint.trimmed(level);
+    }
+
+    @Override
     public void onDestroy() {
         if (resumeRepaint != null) resumeRepaint.destroyed();
         super.onDestroy();
