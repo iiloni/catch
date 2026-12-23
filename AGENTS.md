@@ -375,6 +375,8 @@ without another approval; leave them alone unless one fails.
 - Android WebView can drop the page's tiles while the app is in the background and then show
   only its background on return until the first touch. `MainActivity` asks for a fresh frame on
   every warm resume (`ResumeRepaint.java`); keep that in place when changing its lifecycle.
+  A background memory trim handled once the window is shown again blanks it the same way, so
+  `onTrimMemory` redraws the WebView then.
 - The on-screen keyboard overlays the page instead of resizing it (see ADR 0003). Keep fixed
   bottom UI above it with `var(--keyboard)`, and keep focus in editors by calling
   `preventDefault()` on `pointerdown` in buttons that act on them.
