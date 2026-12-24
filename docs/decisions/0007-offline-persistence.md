@@ -40,26 +40,27 @@ We patch the SQLite core's schema reset to delete that collection's sync metadat
 same transaction as its cached rows. Otherwise Electric resumes after the removed rows
 instead of fetching a new snapshot. Other collections and the outbox stay intact.
 
-**A saved position never passes a change the device lacks.** Every tab runs its own Electric
+**A tab never resumes past a change the device lacks.** Every tab runs its own Electric
 stream but they share one database, and a tab that loads resumes from the position saved there.
 Version 0.2.23 of the package numbers writes per tab and silently drops the second of two with
 the same number. That could be an edit, and the next write then moved the position past it, so
 the device kept the old text for good, and typing in it replaced the newer text on the server.
 Our patch to the SQLite core gives each stream write the position it continues from:
 
-- A write is saved only on top of rows that already hold everything before it. An older one is
-  skipped, and so is one that would leave a gap (updates carry just the changed columns). A tab
-  that loads later resumes from the older position and fetches the rest.
+- A write that continues from what the rows already hold is saved with its position. One older
+  than the rows is skipped.
+- A write that would leave a gap still saves its rows, for reading offline, but its position is
+  marked as one not to resume from. That happens after the database refused a write, and after
+  another tab's stream failed or started over. Refusing such a write instead would refuse every
+  later one too, and an open tab would show edits its device does not keep.
 - A number that is taken is replaced by the next free one. The same transaction still counts once.
-- A write the database refuses is tried again with the next one, in order, and holds the
-  position back until then.
-- A tab shows a change it hears of from another tab only when it follows from what it has.
-  Otherwise an older edit could replace a newer one on screen.
-- Positions saved this way carry a mark (`gapless`), and one without it is not resumed from. The
-  rows stay readable, offline too, until a new snapshot replaces them. This repairs databases
-  that lost edits before the patch: each collection is downloaded once more, including on
-  Android, which has a single writer and never had the fault. It also repairs what a tab still
-  running an older build writes. The outbox is separate and keeps its writes.
+- A tab shows a change only when it follows from what it has, whether another tab or its own
+  stream brings it. Otherwise an older edit could replace a newer one on screen.
+- A position with nothing missing before it carries a mark (`gapless`), and one without it is not
+  resumed from. The rows stay readable, offline too, until a new snapshot replaces them. This
+  repairs databases that lost edits before the patch: each collection is downloaded once more,
+  including on Android, which has a single writer and never had the fault. It also repairs what
+  a tab still running an older build writes. The outbox is separate and keeps its writes.
 
 An edit already queued from old text is still sent and wins (last write wins, below); version
 history (ADR 0022) keeps the text it replaced. Later versions of the package send stream writes

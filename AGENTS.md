@@ -418,8 +418,8 @@ without another approval; leave them alone unless one fails.
 - TanStack DB is pre-1.0. Keep its usage inside `src/lib/collections.ts`, `src/lib/localStore.ts`,
   `src/lib/outboxLeader.ts` (which wraps two private methods of the outbox library) and route
   files so upgrades stay contained.
-- `patches/` changes how tabs share the device database (ADR 0007): a saved Electric position
-  never passes a change the database lacks. Keep the package's `src`, `dist/esm` and `dist/cjs`
+- `patches/` changes how tabs share the device database (ADR 0007): a tab never resumes from a
+  position past a change the database lacks. Keep the package's `src`, `dist/esm` and `dist/cjs`
   in step when editing it (`pnpm patch`), and run `sharedDatabase.test.ts`.
 - Bump a collection's `schemaVersion` in `collections.ts` whenever the columns its shape syncs
   change, or devices keep reading rows of the old shape from their local database.

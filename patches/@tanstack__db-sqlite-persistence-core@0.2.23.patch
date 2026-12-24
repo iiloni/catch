@@ -1,5 +1,20 @@
+diff --git a/dist/cjs/index.cjs b/dist/cjs/index.cjs
+index 2a296afd3597fc832f2233e122c48efcc2be76dd..e26569b81333cf1fbcea3922ccece9ed9f6cf634 100644
+--- a/dist/cjs/index.cjs
++++ b/dist/cjs/index.cjs
+@@ -4,6 +4,10 @@ const persisted = require("./persisted.cjs");
+ const errors = require("./errors.cjs");
+ const sqliteCoreAdapter = require("./sqlite-core-adapter.cjs");
+ const db = require("@tanstack/db");
++exports.STREAM_POSITION_KEY = persisted.STREAM_POSITION_KEY;
++exports.compareStreamPoints = persisted.compareStreamPoints;
++exports.findStreamPositionWrite = persisted.findStreamPositionWrite;
++exports.toStreamPoint = persisted.toStreamPoint;
+ exports.SingleProcessCoordinator = persisted.SingleProcessCoordinator;
+ exports.createPersistedTableName = persisted.createPersistedTableName;
+ exports.decodePersistedStorageKey = persisted.decodePersistedStorageKey;
 diff --git a/dist/cjs/persisted.cjs b/dist/cjs/persisted.cjs
-index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852f40ad919 100644
+index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..872a81422d93f89374b040a2cc3b83b55acf47ae 100644
 --- a/dist/cjs/persisted.cjs
 +++ b/dist/cjs/persisted.cjs
 @@ -88,6 +88,24 @@ function resolvePersistenceForCollection(persistence, options) {
@@ -8,7 +23,7 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
  }
 +const STREAM_POSITION_KEY = `electric:resume`;
 +function toStreamPoint(value) {
-+  return isRecord(value) && value.kind === `resume` && typeof value.handle === `string` && typeof value.offset === `string` ? { handle: value.handle, offset: value.offset, updatedAt: Number(value.updatedAt ?? 0) } : void 0;
++  return isRecord(value) && value.kind === `resume` && typeof value.handle === `string` && typeof value.offset === `string` ? { handle: value.handle, offset: value.offset } : void 0;
 +}
 +function compareStreamPoints(a, b) {
 +  if (a.handle !== b.handle) return NaN;
@@ -27,26 +42,23 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
  function isRecord(value) {
    return typeof value === `object` && value !== null;
  }
-@@ -240,6 +258,8 @@ class PersistedCollectionRuntime {
+@@ -240,6 +258,7 @@ class PersistedCollectionRuntime {
      this.localTerm = 1;
      this.localSeq = 0;
      this.localRowVersion = 0;
 +    this.memoryPoint = null;
-+    this.unsavedTransactions = [];
    }
    setSyncControls(syncControls) {
      this.advanceLifecycle();
-@@ -369,6 +389,33 @@ class PersistedCollectionRuntime {
+@@ -369,6 +388,32 @@ class PersistedCollectionRuntime {
      const collectionMetadata = await this.loadCollectionMetadataSnapshot();
      if (lifecycleGeneration !== this.lifecycleGeneration) return;
      this.replaceCollectionMetadataSnapshot(collectionMetadata);
 +    const saved = toStreamPoint(
 +      collectionMetadata.find(({ key }) => key === STREAM_POSITION_KEY)?.value
 +    );
-+    if (saved && (!this.streamPoint || saved.updatedAt >= this.streamPoint.updatedAt)) {
-+      this.streamPoint = saved;
-+    }
-+    this.memoryPoint = this.streamPoint ?? null;
++    if (saved || this.streamPoint) this.streamPoint = saved ?? null;
++    this.memoryPoint = saved ?? null;
 +  }
 +  /** Notes where a change of this tab's stream starts and ends, in the stream's order. */
 +  trackStreamTransaction(transaction) {
@@ -56,29 +68,30 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
 +    this.streamPoint = toStreamPoint(write.type === `set` ? write.value : void 0) ?? null;
 +  }
 +  /**
-+   * Call it as a change of this tab's stream reaches memory, so that nothing older from
-+   * another tab is applied after it.
++   * Whether a change of this tab's stream may go to memory. False when another tab already
++   * brought the rows further, which it would put back.
 +   */
 +  advanceMemoryPoint(transaction) {
 +    const write = transaction.collectionMetadataWrites.get(STREAM_POSITION_KEY);
-+    if (!write || transaction.internal) return;
++    if (!write || transaction.internal) return true;
 +    const point = toStreamPoint(write.type === `set` ? write.value : void 0);
 +    if (!transaction.truncate && point && this.memoryPoint && compareStreamPoints(point, this.memoryPoint) < 0) {
-+      return;
++      return false;
 +    }
 +    this.memoryPoint = point ?? null;
++    return true;
    }
    async loadCollectionMetadataSnapshot() {
      if (!this.persistence.adapter.loadCollectionMetadata) {
-@@ -677,6 +724,7 @@ class PersistedCollectionRuntime {
+@@ -677,6 +722,7 @@ class PersistedCollectionRuntime {
        return;
      }
      const applyToCollection = () => {
-+      this.advanceMemoryPoint(transaction);
++      if (!this.advanceMemoryPoint(transaction)) return true;
        begin();
        if (transaction.truncate) {
          truncate?.();
-@@ -717,7 +765,14 @@ class PersistedCollectionRuntime {
+@@ -717,7 +763,14 @@ class PersistedCollectionRuntime {
          await applied;
        }
        if (!transaction.internal) {
@@ -94,20 +107,7 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
        }
        transaction.resolveApplied?.();
      } catch (error) {
-@@ -745,13 +800,17 @@ class PersistedCollectionRuntime {
-       return;
-     }
-     const tx = this.createPersistedTxFromOperations(transaction, streamPosition);
--    await this.persistence.adapter.applyCommittedTx(this.collectionId, tx);
--    this.publishTxCommittedEvent(
--      this.createTxCommittedPayload({
-+    if (tx.truncate) {
-+      this.unsavedTransactions.length = 0;
-+    }
-+    this.unsavedTransactions.push({
-+      tx,
-+      committed: this.createTxCommittedPayload({
-         term: tx.term,
+@@ -752,6 +805,7 @@ class PersistedCollectionRuntime {
          seq: tx.seq,
          txId: tx.txId,
          latestRowVersion: tx.rowVersion,
@@ -115,24 +115,7 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
          requiresFullReload: transaction.truncate,
          changedRows: transaction.operations.filter((operation) => operation.type === `update`).map((operation) => ({
            key: operation.key,
-@@ -761,7 +820,15 @@ class PersistedCollectionRuntime {
-         rowMetadataMutations: tx.rowMetadataMutations,
-         collectionMetadataMutations: tx.collectionMetadataMutations
-       })
--    );
-+    });
-+    for (let next = this.unsavedTransactions[0]; next; next = this.unsavedTransactions[0]) {
-+      await this.persistence.adapter.applyCommittedTx(
-+        this.collectionId,
-+        next.tx
-+      );
-+      this.unsavedTransactions.shift();
-+      this.publishTxCommittedEvent(next.committed);
-+    }
-   }
-   createPersistedTxFromOperations(transaction, streamPosition) {
-     return {
-@@ -770,6 +837,7 @@ class PersistedCollectionRuntime {
+@@ -770,6 +824,7 @@ class PersistedCollectionRuntime {
        seq: streamPosition.seq,
        rowVersion: streamPosition.rowVersion,
        truncate: transaction.truncate,
@@ -140,7 +123,7 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
        mutations: transaction.operations.map(
          (operation) => operation.type === `update` ? {
            type: `update`,
-@@ -925,6 +993,7 @@ class PersistedCollectionRuntime {
+@@ -925,6 +980,7 @@ class PersistedCollectionRuntime {
          seq: args.seq,
          txId: args.txId,
          latestRowVersion: args.latestRowVersion,
@@ -148,7 +131,7 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
          requiresFullReload: true
        };
      }
-@@ -934,6 +1003,7 @@ class PersistedCollectionRuntime {
+@@ -934,6 +990,7 @@ class PersistedCollectionRuntime {
        seq: args.seq,
        txId: args.txId,
        latestRowVersion: args.latestRowVersion,
@@ -156,18 +139,23 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
        requiresFullReload: false,
        changedRows: args.changedRows,
        deletedKeys: args.deletedKeys,
-@@ -1079,6 +1149,10 @@ class PersistedCollectionRuntime {
+@@ -1079,6 +1136,15 @@ class PersistedCollectionRuntime {
      }
    }
    async processCommittedTxUnsafe(txCommitted) {
 +    if (this.streamPoint !== void 0 || txCommitted.resumeFrom !== void 0) {
++      this.observeStreamPosition(
++        txCommitted.term,
++        txCommitted.seq,
++        txCommitted.latestRowVersion
++      );
 +      await this.followOtherStreamUnsafe(txCommitted);
 +      return;
 +    }
      if (txCommitted.term < this.latestTerm) {
        return;
      }
-@@ -1101,6 +1175,24 @@ class PersistedCollectionRuntime {
+@@ -1101,6 +1167,24 @@ class PersistedCollectionRuntime {
      );
      await this.invalidateFromCommittedTxUnsafe(txCommitted);
    }
@@ -192,7 +180,7 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
    async recoverFromSeqGapUnsafe() {
      if (this.persistence.coordinator.pullSince && this.latestRowVersion >= 0) {
        try {
-@@ -1550,6 +1642,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+@@ -1550,6 +1634,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
                void aborted.catch(() => void 0);
                return aborted;
              }
@@ -200,7 +188,7 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
              let resolveApplied;
              let rejectApplied;
              const applied2 = new Promise((resolve, reject) => {
-@@ -1562,6 +1655,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+@@ -1562,6 +1647,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
                rowMetadataWrites: openTransaction.rowMetadataWrites,
                collectionMetadataWrites: openTransaction.collectionMetadataWrites,
                truncate: openTransaction.truncate,
@@ -208,16 +196,24 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
                internal: openTransaction.internal,
                signal,
                resolveApplied,
-@@ -1569,6 +1663,8 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+@@ -1569,7 +1655,15 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
              });
              return applied2;
            }
+-          const applied = params.commit(signal);
 +          runtime.trackStreamTransaction(openTransaction);
-+          runtime.advanceMemoryPoint(openTransaction);
-           const applied = params.commit(signal);
++          let applied = true;
++          if (runtime.advanceMemoryPoint(openTransaction)) {
++            applied = params.commit(signal);
++          } else {
++            void Promise.resolve(params.commit(AbortSignal.abort())).catch(
++              () => void 0
++            );
++          }
            if (!openTransaction.internal) {
              const persistAfterApplication = async () => {
-@@ -1578,6 +1674,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+               if (applied !== true) await applied;
+@@ -1578,6 +1672,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
                  rowMetadataWrites: openTransaction.rowMetadataWrites,
                  collectionMetadataWrites: openTransaction.collectionMetadataWrites,
                  truncate: openTransaction.truncate,
@@ -225,7 +221,7 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
                  internal: false
                });
              };
-@@ -1849,6 +1946,10 @@ function createPersistedTableName(collectionId, prefix = `c`) {
+@@ -1849,6 +1944,10 @@ function createPersistedTableName(collectionId, prefix = `c`) {
    const lengthPart = collectionId.length.toString(36);
    return `${prefix}_${hashPart}_${lengthPart}`;
  }
@@ -237,7 +233,7 @@ index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852
  exports.createPersistedTableName = createPersistedTableName;
  exports.decodePersistedStorageKey = decodePersistedStorageKey;
 diff --git a/dist/cjs/persisted.d.cts b/dist/cjs/persisted.d.cts
-index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fde017de7f 100644
+index 8e2b1d7732f444d64ef457591d712afc8932f57d..5cffc829c85f15dbeb50df58ab113049838a3030 100644
 --- a/dist/cjs/persisted.d.cts
 +++ b/dist/cjs/persisted.d.cts
 @@ -37,6 +37,7 @@ export type TxCommitted = {
@@ -248,7 +244,7 @@ index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fd
  } & ({
      requiresFullReload: true;
  } | {
-@@ -185,7 +186,19 @@ export type PersistedTx<T extends object = Record<string, unknown>, TKey extends
+@@ -185,7 +186,18 @@ export type PersistedTx<T extends object = Record<string, unknown>, TKey extends
      }>;
      rowMetadataMutations?: Array<PersistedRowMetadataMutation<TKey>>;
      collectionMetadataMutations?: Array<PersistedCollectionMetadataMutation>;
@@ -259,7 +255,6 @@ index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fd
 +export type StreamPoint = {
 +    handle: string;
 +    offset: string;
-+    updatedAt: number;
 +};
 +export declare function toStreamPoint(value: unknown): StreamPoint | undefined;
 +/** Negative when `a` is before `b`. NaN when they are not in the same log. */
@@ -269,7 +264,7 @@ index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fd
      loadSubset: (collectionId: string, options: LoadSubsetOptions, ctx?: {
          requiredIndexSignatures?: ReadonlyArray<string>;
 diff --git a/dist/cjs/sqlite-core-adapter.cjs b/dist/cjs/sqlite-core-adapter.cjs
-index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..29f652706c5b9640c57e029d4d20f80b8a3834df 100644
+index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..c8bb54c414da1a24bae5d20e90a3071de3b4f366 100644
 --- a/dist/cjs/sqlite-core-adapter.cjs
 +++ b/dist/cjs/sqlite-core-adapter.cjs
 @@ -4,6 +4,13 @@ const db = require("@tanstack/db");
@@ -286,20 +281,19 @@ index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..29f652706c5b9640c57e029d4d20f80b
  const DEFAULT_PULL_SINCE_RELOAD_THRESHOLD = 128;
  const DEFAULT_APPLIED_TX_PRUNE_MAX_ROWS = 1e3;
  const DEFAULT_APPLIED_TX_PRUNE_MAX_AGE_SECONDS = 24 * 60 * 60;
-@@ -794,19 +801,63 @@ class SQLiteCorePersistenceAdapter {
+@@ -794,19 +801,60 @@ class SQLiteCorePersistenceAdapter {
        metadata: row.metadata
      }));
    }
 +  /**
 +   * Whether the rows in the database already hold everything before a stream's change. Only
-+   * then may the saved position move with it: a tab that loads later resumes there and never
-+   * asks for what is missing. `unverified` saves rows like a build without this check does,
-+   * and leaves the position marked as one not to resume from.
++   * then may a tab that loads later resume after it, as it never asks for what is missing.
++   * `unverified` still saves the rows, for reading offline, but marks the position as one not
++   * to resume from. `skip` is for a change older than the rows.
 +   */
 +  async judgeStreamWrite(collectionId, tx, driver) {
 +    const write = persisted.findStreamPositionWrite(tx.collectionMetadataMutations);
 +    if (!write) return `apply`;
-+    if (tx.resumeFrom === void 0) return `unverified`;
 +    const rows = await driver.query(
 +      `SELECT value FROM collection_metadata WHERE collection_id = ? AND key = ?`,
 +      [collectionId, persisted.STREAM_POSITION_KEY]
@@ -312,9 +306,7 @@ index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..29f652706c5b9640c57e029d4d20f80b
 +      return goesBack && isVerifiedPosition(stored) ? `skip` : `apply`;
 +    }
 +    if (goesBack) return `skip`;
-+    if (!saved) return tx.resumeFrom === null ? `apply` : `skip`;
-+    if (!isVerifiedPosition(stored)) return `unverified`;
-+    return tx.resumeFrom !== null && persisted.compareStreamPoints(saved, tx.resumeFrom) >= 0 ? `apply` : `skip`;
++    return saved && isVerifiedPosition(stored) && tx.resumeFrom && persisted.compareStreamPoints(saved, tx.resumeFrom) >= 0 ? `apply` : `unverified`;
 +  }
    async applyCommittedTx(collectionId, tx) {
      const tableMapping = await this.ensureCollectionReady(collectionId);
@@ -353,7 +345,7 @@ index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..29f652706c5b9640c57e029d4d20f80b
          return;
        }
        const versionRows = await transactionDriver.query(
-@@ -926,7 +977,9 @@ class SQLiteCorePersistenceAdapter {
+@@ -926,7 +974,9 @@ class SQLiteCorePersistenceAdapter {
              [
                collectionId,
                metadataMutation.key,
@@ -364,7 +356,7 @@ index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..29f652706c5b9640c57e029d4d20f80b
              ]
            );
          }
-@@ -964,7 +1017,7 @@ class SQLiteCorePersistenceAdapter {
+@@ -964,7 +1014,7 @@ class SQLiteCorePersistenceAdapter {
          [
            collectionId,
            tx.term,
@@ -373,7 +365,7 @@ index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..29f652706c5b9640c57e029d4d20f80b
            tx.txId,
            nextRowVersion,
            replayDelta ? stableStringify(replayDelta) : null,
-@@ -984,7 +1037,9 @@ class SQLiteCorePersistenceAdapter {
+@@ -984,7 +1034,9 @@ class SQLiteCorePersistenceAdapter {
      return rows.map((row) => ({
        key: row.key,
        value: deserializePersistedRowValue(row.value)
@@ -384,7 +376,7 @@ index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..29f652706c5b9640c57e029d4d20f80b
    }
    async scanRows(collectionId, options) {
      const tableMapping = await this.ensureCollectionReady(collectionId);
-@@ -1464,6 +1519,11 @@ class SQLiteCorePersistenceAdapter {
+@@ -1464,6 +1516,11 @@ class SQLiteCorePersistenceAdapter {
           WHERE collection_id = ?`,
          [collectionId]
        );
@@ -396,8 +388,26 @@ index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..29f652706c5b9640c57e029d4d20f80b
        await transactionDriver.run(
          `DELETE FROM persisted_index_registry
           WHERE collection_id = ?`,
+diff --git a/dist/esm/index.js b/dist/esm/index.js
+index aad27b6713f1937fd8f61c2652256dbb6825e313..4e3b57daffbfc0f39c0fe79325cac2789e2349f4 100644
+--- a/dist/esm/index.js
++++ b/dist/esm/index.js
+@@ -1,8 +1,12 @@
+-import { SingleProcessCoordinator, createPersistedTableName, decodePersistedStorageKey, encodePersistedStorageKey, persistedCollectionOptions, validatePersistedCollectionCoordinator } from "./persisted.js";
++import { STREAM_POSITION_KEY, compareStreamPoints, findStreamPositionWrite, toStreamPoint, SingleProcessCoordinator, createPersistedTableName, decodePersistedStorageKey, encodePersistedStorageKey, persistedCollectionOptions, validatePersistedCollectionCoordinator } from "./persisted.js";
+ import { InvalidPersistedCollectionConfigError, InvalidPersistedCollectionCoordinatorError, InvalidPersistedStorageKeyEncodingError, InvalidPersistedStorageKeyError, InvalidPersistenceAdapterError, InvalidSyncConfigError, PersistedCollectionCoreError, PersistenceUnavailableError } from "./errors.js";
+ import { DEFAULT_APPLIED_TX_PRUNE_MAX_AGE_SECONDS, DEFAULT_APPLIED_TX_PRUNE_MAX_ROWS, SQLiteCorePersistenceAdapter, createSQLiteCorePersistenceAdapter } from "./sqlite-core-adapter.js";
+ import { safeRandomUUID } from "@tanstack/db";
+ export {
++  STREAM_POSITION_KEY,
++  compareStreamPoints,
++  findStreamPositionWrite,
++  toStreamPoint,
+   DEFAULT_APPLIED_TX_PRUNE_MAX_AGE_SECONDS,
+   DEFAULT_APPLIED_TX_PRUNE_MAX_ROWS,
+   InvalidPersistedCollectionConfigError,
 diff --git a/dist/esm/persisted.d.ts b/dist/esm/persisted.d.ts
-index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fde017de7f 100644
+index 8e2b1d7732f444d64ef457591d712afc8932f57d..5cffc829c85f15dbeb50df58ab113049838a3030 100644
 --- a/dist/esm/persisted.d.ts
 +++ b/dist/esm/persisted.d.ts
 @@ -37,6 +37,7 @@ export type TxCommitted = {
@@ -408,7 +418,7 @@ index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fd
  } & ({
      requiresFullReload: true;
  } | {
-@@ -185,7 +186,19 @@ export type PersistedTx<T extends object = Record<string, unknown>, TKey extends
+@@ -185,7 +186,18 @@ export type PersistedTx<T extends object = Record<string, unknown>, TKey extends
      }>;
      rowMetadataMutations?: Array<PersistedRowMetadataMutation<TKey>>;
      collectionMetadataMutations?: Array<PersistedCollectionMetadataMutation>;
@@ -419,7 +429,6 @@ index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fd
 +export type StreamPoint = {
 +    handle: string;
 +    offset: string;
-+    updatedAt: number;
 +};
 +export declare function toStreamPoint(value: unknown): StreamPoint | undefined;
 +/** Negative when `a` is before `b`. NaN when they are not in the same log. */
@@ -429,7 +438,7 @@ index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fd
      loadSubset: (collectionId: string, options: LoadSubsetOptions, ctx?: {
          requiredIndexSignatures?: ReadonlyArray<string>;
 diff --git a/dist/esm/persisted.js b/dist/esm/persisted.js
-index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9fad0cfed 100644
+index 71f303b47308ef680124e651d1a6318426673325..749bf8a491894aa86c1736683475c5a14dc352a1 100644
 --- a/dist/esm/persisted.js
 +++ b/dist/esm/persisted.js
 @@ -86,6 +86,24 @@ function resolvePersistenceForCollection(persistence, options) {
@@ -438,7 +447,7 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
  }
 +const STREAM_POSITION_KEY = `electric:resume`;
 +function toStreamPoint(value) {
-+  return isRecord(value) && value.kind === `resume` && typeof value.handle === `string` && typeof value.offset === `string` ? { handle: value.handle, offset: value.offset, updatedAt: Number(value.updatedAt ?? 0) } : void 0;
++  return isRecord(value) && value.kind === `resume` && typeof value.handle === `string` && typeof value.offset === `string` ? { handle: value.handle, offset: value.offset } : void 0;
 +}
 +function compareStreamPoints(a, b) {
 +  if (a.handle !== b.handle) return NaN;
@@ -457,26 +466,23 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
  function isRecord(value) {
    return typeof value === `object` && value !== null;
  }
-@@ -238,6 +256,8 @@ class PersistedCollectionRuntime {
+@@ -238,6 +256,7 @@ class PersistedCollectionRuntime {
      this.localTerm = 1;
      this.localSeq = 0;
      this.localRowVersion = 0;
 +    this.memoryPoint = null;
-+    this.unsavedTransactions = [];
    }
    setSyncControls(syncControls) {
      this.advanceLifecycle();
-@@ -367,6 +387,33 @@ class PersistedCollectionRuntime {
+@@ -367,6 +386,32 @@ class PersistedCollectionRuntime {
      const collectionMetadata = await this.loadCollectionMetadataSnapshot();
      if (lifecycleGeneration !== this.lifecycleGeneration) return;
      this.replaceCollectionMetadataSnapshot(collectionMetadata);
 +    const saved = toStreamPoint(
 +      collectionMetadata.find(({ key }) => key === STREAM_POSITION_KEY)?.value
 +    );
-+    if (saved && (!this.streamPoint || saved.updatedAt >= this.streamPoint.updatedAt)) {
-+      this.streamPoint = saved;
-+    }
-+    this.memoryPoint = this.streamPoint ?? null;
++    if (saved || this.streamPoint) this.streamPoint = saved ?? null;
++    this.memoryPoint = saved ?? null;
 +  }
 +  /** Notes where a change of this tab's stream starts and ends, in the stream's order. */
 +  trackStreamTransaction(transaction) {
@@ -486,29 +492,30 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
 +    this.streamPoint = toStreamPoint(write.type === `set` ? write.value : void 0) ?? null;
 +  }
 +  /**
-+   * Call it as a change of this tab's stream reaches memory, so that nothing older from
-+   * another tab is applied after it.
++   * Whether a change of this tab's stream may go to memory. False when another tab already
++   * brought the rows further, which it would put back.
 +   */
 +  advanceMemoryPoint(transaction) {
 +    const write = transaction.collectionMetadataWrites.get(STREAM_POSITION_KEY);
-+    if (!write || transaction.internal) return;
++    if (!write || transaction.internal) return true;
 +    const point = toStreamPoint(write.type === `set` ? write.value : void 0);
 +    if (!transaction.truncate && point && this.memoryPoint && compareStreamPoints(point, this.memoryPoint) < 0) {
-+      return;
++      return false;
 +    }
 +    this.memoryPoint = point ?? null;
++    return true;
    }
    async loadCollectionMetadataSnapshot() {
      if (!this.persistence.adapter.loadCollectionMetadata) {
-@@ -675,6 +722,7 @@ class PersistedCollectionRuntime {
+@@ -675,6 +720,7 @@ class PersistedCollectionRuntime {
        return;
      }
      const applyToCollection = () => {
-+      this.advanceMemoryPoint(transaction);
++      if (!this.advanceMemoryPoint(transaction)) return true;
        begin();
        if (transaction.truncate) {
          truncate?.();
-@@ -715,7 +763,14 @@ class PersistedCollectionRuntime {
+@@ -715,7 +761,14 @@ class PersistedCollectionRuntime {
          await applied;
        }
        if (!transaction.internal) {
@@ -524,20 +531,7 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
        }
        transaction.resolveApplied?.();
      } catch (error) {
-@@ -743,13 +798,17 @@ class PersistedCollectionRuntime {
-       return;
-     }
-     const tx = this.createPersistedTxFromOperations(transaction, streamPosition);
--    await this.persistence.adapter.applyCommittedTx(this.collectionId, tx);
--    this.publishTxCommittedEvent(
--      this.createTxCommittedPayload({
-+    if (tx.truncate) {
-+      this.unsavedTransactions.length = 0;
-+    }
-+    this.unsavedTransactions.push({
-+      tx,
-+      committed: this.createTxCommittedPayload({
-         term: tx.term,
+@@ -750,6 +803,7 @@ class PersistedCollectionRuntime {
          seq: tx.seq,
          txId: tx.txId,
          latestRowVersion: tx.rowVersion,
@@ -545,24 +539,7 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
          requiresFullReload: transaction.truncate,
          changedRows: transaction.operations.filter((operation) => operation.type === `update`).map((operation) => ({
            key: operation.key,
-@@ -759,7 +818,15 @@ class PersistedCollectionRuntime {
-         rowMetadataMutations: tx.rowMetadataMutations,
-         collectionMetadataMutations: tx.collectionMetadataMutations
-       })
--    );
-+    });
-+    for (let next = this.unsavedTransactions[0]; next; next = this.unsavedTransactions[0]) {
-+      await this.persistence.adapter.applyCommittedTx(
-+        this.collectionId,
-+        next.tx
-+      );
-+      this.unsavedTransactions.shift();
-+      this.publishTxCommittedEvent(next.committed);
-+    }
-   }
-   createPersistedTxFromOperations(transaction, streamPosition) {
-     return {
-@@ -768,6 +835,7 @@ class PersistedCollectionRuntime {
+@@ -768,6 +822,7 @@ class PersistedCollectionRuntime {
        seq: streamPosition.seq,
        rowVersion: streamPosition.rowVersion,
        truncate: transaction.truncate,
@@ -570,7 +547,7 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
        mutations: transaction.operations.map(
          (operation) => operation.type === `update` ? {
            type: `update`,
-@@ -923,6 +991,7 @@ class PersistedCollectionRuntime {
+@@ -923,6 +978,7 @@ class PersistedCollectionRuntime {
          seq: args.seq,
          txId: args.txId,
          latestRowVersion: args.latestRowVersion,
@@ -578,7 +555,7 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
          requiresFullReload: true
        };
      }
-@@ -932,6 +1001,7 @@ class PersistedCollectionRuntime {
+@@ -932,6 +988,7 @@ class PersistedCollectionRuntime {
        seq: args.seq,
        txId: args.txId,
        latestRowVersion: args.latestRowVersion,
@@ -586,18 +563,23 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
        requiresFullReload: false,
        changedRows: args.changedRows,
        deletedKeys: args.deletedKeys,
-@@ -1077,6 +1147,10 @@ class PersistedCollectionRuntime {
+@@ -1077,6 +1134,15 @@ class PersistedCollectionRuntime {
      }
    }
    async processCommittedTxUnsafe(txCommitted) {
 +    if (this.streamPoint !== void 0 || txCommitted.resumeFrom !== void 0) {
++      this.observeStreamPosition(
++        txCommitted.term,
++        txCommitted.seq,
++        txCommitted.latestRowVersion
++      );
 +      await this.followOtherStreamUnsafe(txCommitted);
 +      return;
 +    }
      if (txCommitted.term < this.latestTerm) {
        return;
      }
-@@ -1099,6 +1173,24 @@ class PersistedCollectionRuntime {
+@@ -1099,6 +1165,24 @@ class PersistedCollectionRuntime {
      );
      await this.invalidateFromCommittedTxUnsafe(txCommitted);
    }
@@ -622,7 +604,7 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
    async recoverFromSeqGapUnsafe() {
      if (this.persistence.coordinator.pullSince && this.latestRowVersion >= 0) {
        try {
-@@ -1548,6 +1640,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+@@ -1548,6 +1632,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
                void aborted.catch(() => void 0);
                return aborted;
              }
@@ -630,7 +612,7 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
              let resolveApplied;
              let rejectApplied;
              const applied2 = new Promise((resolve, reject) => {
-@@ -1560,6 +1653,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+@@ -1560,6 +1645,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
                rowMetadataWrites: openTransaction.rowMetadataWrites,
                collectionMetadataWrites: openTransaction.collectionMetadataWrites,
                truncate: openTransaction.truncate,
@@ -638,16 +620,24 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
                internal: openTransaction.internal,
                signal,
                resolveApplied,
-@@ -1567,6 +1661,8 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+@@ -1567,7 +1653,15 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
              });
              return applied2;
            }
+-          const applied = params.commit(signal);
 +          runtime.trackStreamTransaction(openTransaction);
-+          runtime.advanceMemoryPoint(openTransaction);
-           const applied = params.commit(signal);
++          let applied = true;
++          if (runtime.advanceMemoryPoint(openTransaction)) {
++            applied = params.commit(signal);
++          } else {
++            void Promise.resolve(params.commit(AbortSignal.abort())).catch(
++              () => void 0
++            );
++          }
            if (!openTransaction.internal) {
              const persistAfterApplication = async () => {
-@@ -1576,6 +1672,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+               if (applied !== true) await applied;
+@@ -1576,6 +1670,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
                  rowMetadataWrites: openTransaction.rowMetadataWrites,
                  collectionMetadataWrites: openTransaction.collectionMetadataWrites,
                  truncate: openTransaction.truncate,
@@ -655,7 +645,7 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
                  internal: false
                });
              };
-@@ -1848,6 +1945,10 @@ function createPersistedTableName(collectionId, prefix = `c`) {
+@@ -1848,6 +1943,10 @@ function createPersistedTableName(collectionId, prefix = `c`) {
    return `${prefix}_${hashPart}_${lengthPart}`;
  }
  export {
@@ -667,7 +657,7 @@ index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9
    createPersistedTableName,
    decodePersistedStorageKey,
 diff --git a/dist/esm/sqlite-core-adapter.js b/dist/esm/sqlite-core-adapter.js
-index 35150d1c77417400fc6a267f4d6076736cfa6aeb..5eae88c1749079c691561f0b70cc6bf3ea2036c6 100644
+index 35150d1c77417400fc6a267f4d6076736cfa6aeb..7ed45260c1dc7b6a79629f31fd190c1b3167f2ea 100644
 --- a/dist/esm/sqlite-core-adapter.js
 +++ b/dist/esm/sqlite-core-adapter.js
 @@ -1,7 +1,14 @@
@@ -686,20 +676,19 @@ index 35150d1c77417400fc6a267f4d6076736cfa6aeb..5eae88c1749079c691561f0b70cc6bf3
  const DEFAULT_PULL_SINCE_RELOAD_THRESHOLD = 128;
  const DEFAULT_APPLIED_TX_PRUNE_MAX_ROWS = 1e3;
  const DEFAULT_APPLIED_TX_PRUNE_MAX_AGE_SECONDS = 24 * 60 * 60;
-@@ -792,19 +799,63 @@ class SQLiteCorePersistenceAdapter {
+@@ -792,19 +799,60 @@ class SQLiteCorePersistenceAdapter {
        metadata: row.metadata
      }));
    }
 +  /**
 +   * Whether the rows in the database already hold everything before a stream's change. Only
-+   * then may the saved position move with it: a tab that loads later resumes there and never
-+   * asks for what is missing. `unverified` saves rows like a build without this check does,
-+   * and leaves the position marked as one not to resume from.
++   * then may a tab that loads later resume after it, as it never asks for what is missing.
++   * `unverified` still saves the rows, for reading offline, but marks the position as one not
++   * to resume from. `skip` is for a change older than the rows.
 +   */
 +  async judgeStreamWrite(collectionId, tx, driver) {
 +    const write = findStreamPositionWrite(tx.collectionMetadataMutations);
 +    if (!write) return `apply`;
-+    if (tx.resumeFrom === void 0) return `unverified`;
 +    const rows = await driver.query(
 +      `SELECT value FROM collection_metadata WHERE collection_id = ? AND key = ?`,
 +      [collectionId, STREAM_POSITION_KEY]
@@ -712,9 +701,7 @@ index 35150d1c77417400fc6a267f4d6076736cfa6aeb..5eae88c1749079c691561f0b70cc6bf3
 +      return goesBack && isVerifiedPosition(stored) ? `skip` : `apply`;
 +    }
 +    if (goesBack) return `skip`;
-+    if (!saved) return tx.resumeFrom === null ? `apply` : `skip`;
-+    if (!isVerifiedPosition(stored)) return `unverified`;
-+    return tx.resumeFrom !== null && compareStreamPoints(saved, tx.resumeFrom) >= 0 ? `apply` : `skip`;
++    return saved && isVerifiedPosition(stored) && tx.resumeFrom && compareStreamPoints(saved, tx.resumeFrom) >= 0 ? `apply` : `unverified`;
 +  }
    async applyCommittedTx(collectionId, tx) {
      const tableMapping = await this.ensureCollectionReady(collectionId);
@@ -753,7 +740,7 @@ index 35150d1c77417400fc6a267f4d6076736cfa6aeb..5eae88c1749079c691561f0b70cc6bf3
          return;
        }
        const versionRows = await transactionDriver.query(
-@@ -924,7 +975,9 @@ class SQLiteCorePersistenceAdapter {
+@@ -924,7 +972,9 @@ class SQLiteCorePersistenceAdapter {
              [
                collectionId,
                metadataMutation.key,
@@ -764,7 +751,7 @@ index 35150d1c77417400fc6a267f4d6076736cfa6aeb..5eae88c1749079c691561f0b70cc6bf3
              ]
            );
          }
-@@ -962,7 +1015,7 @@ class SQLiteCorePersistenceAdapter {
+@@ -962,7 +1012,7 @@ class SQLiteCorePersistenceAdapter {
          [
            collectionId,
            tx.term,
@@ -773,7 +760,7 @@ index 35150d1c77417400fc6a267f4d6076736cfa6aeb..5eae88c1749079c691561f0b70cc6bf3
            tx.txId,
            nextRowVersion,
            replayDelta ? stableStringify(replayDelta) : null,
-@@ -982,7 +1035,9 @@ class SQLiteCorePersistenceAdapter {
+@@ -982,7 +1032,9 @@ class SQLiteCorePersistenceAdapter {
      return rows.map((row) => ({
        key: row.key,
        value: deserializePersistedRowValue(row.value)
@@ -784,7 +771,7 @@ index 35150d1c77417400fc6a267f4d6076736cfa6aeb..5eae88c1749079c691561f0b70cc6bf3
    }
    async scanRows(collectionId, options) {
      const tableMapping = await this.ensureCollectionReady(collectionId);
-@@ -1462,6 +1517,11 @@ class SQLiteCorePersistenceAdapter {
+@@ -1462,6 +1514,11 @@ class SQLiteCorePersistenceAdapter {
           WHERE collection_id = ?`,
          [collectionId]
        );
@@ -797,7 +784,7 @@ index 35150d1c77417400fc6a267f4d6076736cfa6aeb..5eae88c1749079c691561f0b70cc6bf3
          `DELETE FROM persisted_index_registry
           WHERE collection_id = ?`,
 diff --git a/src/persisted.ts b/src/persisted.ts
-index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0e9092e63 100644
+index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..9838d47f890d7d411f41843381bb94f7b8057924 100644
 --- a/src/persisted.ts
 +++ b/src/persisted.ts
 @@ -75,6 +75,7 @@ export type TxCommitted = {
@@ -808,7 +795,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
  } & (
    | {
        requiresFullReload: true
-@@ -247,6 +248,54 @@ export type PersistedTx<
+@@ -247,6 +248,46 @@ export type PersistedTx<
    >
    rowMetadataMutations?: Array<PersistedRowMetadataMutation<TKey>>
    collectionMetadataMutations?: Array<PersistedCollectionMetadataMutation>
@@ -823,22 +810,14 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
 + */
 +export const STREAM_POSITION_KEY = `electric:resume`
 +
-+export type StreamPoint = {
-+  handle: string
-+  offset: string
-+  updatedAt: number
-+}
++export type StreamPoint = { handle: string; offset: string }
 +
 +export function toStreamPoint(value: unknown): StreamPoint | undefined {
 +  return isRecord(value) &&
 +    value.kind === `resume` &&
 +    typeof value.handle === `string` &&
 +    typeof value.offset === `string`
-+    ? {
-+        handle: value.handle,
-+        offset: value.offset,
-+        updatedAt: Number(value.updatedAt ?? 0),
-+      }
++    ? { handle: value.handle, offset: value.offset }
 +    : undefined
 +}
 +
@@ -863,7 +842,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
  }
  
  export interface PersistenceAdapter {
-@@ -590,6 +639,7 @@ type BufferedSyncTransaction<T extends object, TKey extends string | number> = {
+@@ -590,6 +631,7 @@ type BufferedSyncTransaction<T extends object, TKey extends string | number> = {
    >
    truncate: boolean
    internal: boolean
@@ -871,7 +850,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
    signal?: AbortSignal
    resolveApplied?: () => void
    rejectApplied?: (error: unknown) => void
-@@ -824,6 +874,17 @@ class PersistedCollectionRuntime<
+@@ -824,6 +866,12 @@ class PersistedCollectionRuntime<
    private localSeq = 0
    private localRowVersion = 0
  
@@ -880,30 +859,20 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
 +  private streamPoint: StreamPoint | null | undefined
 +  // How far the rows in memory have got, which other tabs can bring further.
 +  private memoryPoint: StreamPoint | null = null
-+  // Changes the database refused, oldest first. The next change tries them again.
-+  private readonly unsavedTransactions: Array<{
-+    tx: PersistedTx
-+    committed: TxCommitted
-+  }> = []
 +
    constructor(
      private readonly mode: PersistedMode,
      private readonly collectionId: string,
-@@ -993,6 +1054,47 @@ class PersistedCollectionRuntime<
+@@ -993,6 +1041,43 @@ class PersistedCollectionRuntime<
      const collectionMetadata = await this.loadCollectionMetadataSnapshot()
      if (lifecycleGeneration !== this.lifecycleGeneration) return
      this.replaceCollectionMetadataSnapshot(collectionMetadata)
 +    const saved = toStreamPoint(
 +      collectionMetadata.find(({ key }) => key === STREAM_POSITION_KEY)?.value,
 +    )
-+    // Electric resumes from the newer of the saved position and the last one it reached.
-+    if (
-+      saved &&
-+      (!this.streamPoint || saved.updatedAt >= this.streamPoint.updatedAt)
-+    ) {
-+      this.streamPoint = saved
-+    }
-+    this.memoryPoint = this.streamPoint ?? null
++    // The stream resumes from the saved position, also when the collection only restarts.
++    if (saved || this.streamPoint) this.streamPoint = saved ?? null
++    this.memoryPoint = saved ?? null
 +  }
 +
 +  /** Notes where a change of this tab's stream starts and ends, in the stream's order. */
@@ -917,12 +886,12 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
 +  }
 +
 +  /**
-+   * Call it as a change of this tab's stream reaches memory, so that nothing older from
-+   * another tab is applied after it.
++   * Whether a change of this tab's stream may go to memory. False when another tab already
++   * brought the rows further, which it would put back.
 +   */
-+  advanceMemoryPoint(transaction: BufferedSyncTransaction<T, TKey>): void {
++  advanceMemoryPoint(transaction: BufferedSyncTransaction<T, TKey>): boolean {
 +    const write = transaction.collectionMetadataWrites.get(STREAM_POSITION_KEY)
-+    if (!write || transaction.internal) return
++    if (!write || transaction.internal) return true
 +
 +    const point = toStreamPoint(write.type === `set` ? write.value : undefined)
 +    if (
@@ -931,21 +900,22 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
 +      this.memoryPoint &&
 +      compareStreamPoints(point, this.memoryPoint) < 0
 +    ) {
-+      return
++      return false
 +    }
 +    this.memoryPoint = point ?? null
++    return true
    }
  
    private async loadCollectionMetadataSnapshot(): Promise<
-@@ -1431,6 +1533,7 @@ class PersistedCollectionRuntime<
+@@ -1431,6 +1516,7 @@ class PersistedCollectionRuntime<
      }
  
      const applyToCollection = (): SyncAppliedReceipt => {
-+      this.advanceMemoryPoint(transaction)
++      if (!this.advanceMemoryPoint(transaction)) return true
        begin()
  
        if (transaction.truncate) {
-@@ -1480,7 +1583,15 @@ class PersistedCollectionRuntime<
+@@ -1480,7 +1566,15 @@ class PersistedCollectionRuntime<
        }
  
        if (!transaction.internal) {
@@ -955,28 +925,14 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
 +            transaction,
 +          )
 +        } catch (error) {
-+          // It is in memory and will be saved again, so the ones queued after it still apply.
++          // It is in memory, so the ones queued after it still apply.
 +          transaction.rejectApplied?.(error)
 +          return
 +        }
        }
        transaction.resolveApplied?.()
      } catch (error) {
-@@ -1519,14 +1630,17 @@ class PersistedCollectionRuntime<
-     }
- 
-     const tx = this.createPersistedTxFromOperations(transaction, streamPosition)
--
--    await this.persistence.adapter.applyCommittedTx(this.collectionId, tx)
--    this.publishTxCommittedEvent(
--      this.createTxCommittedPayload({
-+    if (tx.truncate) {
-+      this.unsavedTransactions.length = 0
-+    }
-+    this.unsavedTransactions.push({
-+      tx,
-+      committed: this.createTxCommittedPayload({
-         term: tx.term,
+@@ -1527,6 +1621,7 @@ class PersistedCollectionRuntime<
          seq: tx.seq,
          txId: tx.txId,
          latestRowVersion: tx.rowVersion,
@@ -984,29 +940,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
          requiresFullReload: transaction.truncate,
          changedRows: transaction.operations
            .filter((operation) => operation.type === `update`)
-@@ -1540,7 +1654,20 @@ class PersistedCollectionRuntime<
-         rowMetadataMutations: tx.rowMetadataMutations,
-         collectionMetadataMutations: tx.collectionMetadataMutations,
-       }),
--    )
-+    })
-+
-+    for (
-+      let next = this.unsavedTransactions[0];
-+      next;
-+      next = this.unsavedTransactions[0]
-+    ) {
-+      await this.persistence.adapter.applyCommittedTx(
-+        this.collectionId,
-+        next.tx,
-+      )
-+      this.unsavedTransactions.shift()
-+      this.publishTxCommittedEvent(next.committed)
-+    }
-   }
- 
-   private createPersistedTxFromOperations(
-@@ -1553,6 +1680,7 @@ class PersistedCollectionRuntime<
+@@ -1553,6 +1648,7 @@ class PersistedCollectionRuntime<
        seq: streamPosition.seq,
        rowVersion: streamPosition.rowVersion,
        truncate: transaction.truncate,
@@ -1014,7 +948,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
        mutations: transaction.operations.map((operation) =>
          operation.type === `update`
            ? {
-@@ -1759,6 +1887,7 @@ class PersistedCollectionRuntime<
+@@ -1759,6 +1855,7 @@ class PersistedCollectionRuntime<
      collectionMetadataMutations?: Array<PersistedCollectionMetadataMutation>
      hasMetadataChanges?: boolean
      requiresFullReload?: boolean
@@ -1022,7 +956,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
    }): TxCommitted {
      const rowMetadataMutations = args.rowMetadataMutations ?? []
      const collectionMetadataMutations = args.collectionMetadataMutations ?? []
-@@ -1777,6 +1906,7 @@ class PersistedCollectionRuntime<
+@@ -1777,6 +1874,7 @@ class PersistedCollectionRuntime<
          seq: args.seq,
          txId: args.txId,
          latestRowVersion: args.latestRowVersion,
@@ -1030,7 +964,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
          requiresFullReload: true,
        }
      }
-@@ -1787,6 +1917,7 @@ class PersistedCollectionRuntime<
+@@ -1787,6 +1885,7 @@ class PersistedCollectionRuntime<
        seq: args.seq,
        txId: args.txId,
        latestRowVersion: args.latestRowVersion,
@@ -1038,7 +972,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
        requiresFullReload: false,
        changedRows: args.changedRows,
        deletedKeys: args.deletedKeys,
-@@ -1995,6 +2126,14 @@ class PersistedCollectionRuntime<
+@@ -1995,6 +2094,19 @@ class PersistedCollectionRuntime<
    private async processCommittedTxUnsafe(
      txCommitted: TxCommitted,
    ): Promise<void> {
@@ -1046,6 +980,11 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
 +      this.streamPoint !== undefined ||
 +      txCommitted.resumeFrom !== undefined
 +    ) {
++      this.observeStreamPosition(
++        txCommitted.term,
++        txCommitted.seq,
++        txCommitted.latestRowVersion,
++      )
 +      await this.followOtherStreamUnsafe(txCommitted)
 +      return
 +    }
@@ -1053,7 +992,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
      if (txCommitted.term < this.latestTerm) {
        return
      }
-@@ -2033,6 +2172,36 @@ class PersistedCollectionRuntime<
+@@ -2033,6 +2145,36 @@ class PersistedCollectionRuntime<
      await this.invalidateFromCommittedTxUnsafe(txCommitted)
    }
  
@@ -1090,7 +1029,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
    private async recoverFromSeqGapUnsafe(): Promise<void> {
      if (this.persistence.coordinator.pullSince && this.latestRowVersion >= 0) {
        try {
-@@ -2586,6 +2755,7 @@ function createWrappedSyncConfig<
+@@ -2586,6 +2728,7 @@ function createWrappedSyncConfig<
                void aborted.catch(() => undefined)
                return aborted
              }
@@ -1098,7 +1037,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
              let resolveApplied!: () => void
              let rejectApplied!: (error: unknown) => void
              const applied = new Promise<void>((resolve, reject) => {
-@@ -2599,6 +2769,7 @@ function createWrappedSyncConfig<
+@@ -2599,6 +2742,7 @@ function createWrappedSyncConfig<
                collectionMetadataWrites:
                  openTransaction.collectionMetadataWrites,
                truncate: openTransaction.truncate,
@@ -1106,16 +1045,25 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
                internal: openTransaction.internal,
                signal,
                resolveApplied,
-@@ -2607,6 +2778,8 @@ function createWrappedSyncConfig<
+@@ -2607,7 +2751,16 @@ function createWrappedSyncConfig<
              return applied
            }
  
+-          const applied = params.commit(signal)
 +          runtime.trackStreamTransaction(openTransaction)
-+          runtime.advanceMemoryPoint(openTransaction)
-           const applied = params.commit(signal)
++          let applied: SyncAppliedReceipt = true
++          if (runtime.advanceMemoryPoint(openTransaction)) {
++            applied = params.commit(signal)
++          } else {
++            // An aborted commit takes back the rows staged above.
++            void Promise.resolve(params.commit(AbortSignal.abort())).catch(
++              () => undefined,
++            )
++          }
            if (!openTransaction.internal) {
              const persistAfterApplication = async () => {
-@@ -2617,6 +2790,7 @@ function createWrappedSyncConfig<
+               if (applied !== true) await applied
+@@ -2617,6 +2770,7 @@ function createWrappedSyncConfig<
                  collectionMetadataWrites:
                    openTransaction.collectionMetadataWrites,
                  truncate: openTransaction.truncate,
@@ -1124,7 +1072,7 @@ index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0
                })
              }
 diff --git a/src/sqlite-core-adapter.ts b/src/sqlite-core-adapter.ts
-index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..5ee987a6ec10965d50c5dbf734fa06eaf169cfa9 100644
+index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..dc9b3c70a54481189ea57b5c882c99308933efdf 100644
 --- a/src/sqlite-core-adapter.ts
 +++ b/src/sqlite-core-adapter.ts
 @@ -8,9 +8,13 @@ import {
@@ -1161,15 +1109,15 @@ index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..5ee987a6ec10965d50c5dbf734fa06ea
  const DEFAULT_PULL_SINCE_RELOAD_THRESHOLD = 128
  
  /**
-@@ -1159,21 +1176,82 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+@@ -1159,21 +1176,81 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
      }))
    }
  
 +  /**
 +   * Whether the rows in the database already hold everything before a stream's change. Only
-+   * then may the saved position move with it: a tab that loads later resumes there and never
-+   * asks for what is missing. `unverified` saves rows like a build without this check does,
-+   * and leaves the position marked as one not to resume from.
++   * then may a tab that loads later resume after it, as it never asks for what is missing.
++   * `unverified` still saves the rows, for reading offline, but marks the position as one not
++   * to resume from. `skip` is for a change older than the rows.
 +   */
 +  private async judgeStreamWrite(
 +    collectionId: string,
@@ -1178,7 +1126,6 @@ index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..5ee987a6ec10965d50c5dbf734fa06ea
 +  ): Promise<`apply` | `skip` | `unverified`> {
 +    const write = findStreamPositionWrite(tx.collectionMetadataMutations)
 +    if (!write) return `apply`
-+    if (tx.resumeFrom === undefined) return `unverified`
 +
 +    const rows = await driver.query<{ value: string }>(
 +      `SELECT value FROM collection_metadata WHERE collection_id = ? AND key = ?`,
@@ -1196,12 +1143,12 @@ index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..5ee987a6ec10965d50c5dbf734fa06ea
 +      return goesBack && isVerifiedPosition(stored) ? `skip` : `apply`
 +    }
 +    if (goesBack) return `skip`
-+    if (!saved) return tx.resumeFrom === null ? `apply` : `skip`
-+    if (!isVerifiedPosition(stored)) return `unverified`
-+    return tx.resumeFrom !== null &&
++    return saved &&
++      isVerifiedPosition(stored) &&
++      tx.resumeFrom &&
 +      compareStreamPoints(saved, tx.resumeFrom) >= 0
 +      ? `apply`
-+      : `skip`
++      : `unverified`
 +  }
 +
    async applyCommittedTx(collectionId: string, tx: PersistedTx): Promise<void> {
@@ -1247,7 +1194,7 @@ index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..5ee987a6ec10965d50c5dbf734fa06ea
          return
        }
  
-@@ -1326,7 +1404,11 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+@@ -1326,7 +1403,11 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
              [
                collectionId,
                metadataMutation.key,
@@ -1260,7 +1207,7 @@ index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..5ee987a6ec10965d50c5dbf734fa06ea
              ],
            )
          }
-@@ -1367,7 +1449,7 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+@@ -1367,7 +1448,7 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
          [
            collectionId,
            tx.term,
@@ -1269,7 +1216,7 @@ index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..5ee987a6ec10965d50c5dbf734fa06ea
            tx.txId,
            nextRowVersion,
            replayDelta ? stableStringify(replayDelta) : null,
-@@ -1389,10 +1471,19 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+@@ -1389,10 +1470,19 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
        [collectionId],
      )
  
@@ -1293,7 +1240,7 @@ index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..5ee987a6ec10965d50c5dbf734fa06ea
    }
  
    async scanRows(
-@@ -2018,6 +2109,11 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+@@ -2018,6 +2108,11 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
           WHERE collection_id = ?`,
          [collectionId],
        )

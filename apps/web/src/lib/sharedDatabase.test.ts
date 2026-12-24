@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { createCollection, type SyncConfig } from '@tanstack/db';
 import { persistedCollectionOptions } from '@tanstack/db-sqlite-persistence-core';
@@ -32,15 +32,14 @@ const order = (offset: string) => {
   const [tx = '', op] = offset.split('_');
   return Number(tx) + (op === 'inf' ? 0.5 : 0);
 };
-const changesAfter = (from: string, to = '30_0') =>
-  log.filter((c) => order(c.offset) > order(from) && order(c.offset) <= order(to));
+const changesAfter = (from: string) => log.filter((c) => order(c.offset) > order(from));
 
 let directory: string;
 let clock: number;
 /** The database refuses rows with this text, as a locked or full one would. */
 let refused: string | null;
 const openTabs: { close: () => Promise<void> }[] = [];
-/** Long enough for tabs to hear of each other's writes and number theirs after them. */
+/** Long enough for tabs to hear of each other's writes. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 async function openTab() {
@@ -64,7 +63,8 @@ async function openTab() {
     },
     close: () => sqlite.close(),
   });
-  const local = await openLocalDatabase('shared');
+  // Tabs talk over a channel named after the account, so each test has its own.
+  const local = await openLocalDatabase(basename(directory));
   if (!local) throw new Error('Database failed to open');
   let sync: Sync | undefined;
   const collection = createCollection(
@@ -82,14 +82,20 @@ async function openTab() {
       },
     }),
   );
-  await vi.waitFor(() => expect(sync).toBeDefined());
-  await new Promise((resolve) => setTimeout(resolve, 5));
+  const started = async () => {
+    await vi.waitFor(() => expect(sync).toBeDefined());
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  await started();
 
   const position = () =>
     sync?.metadata?.collection.get('electric:resume') as
-      | { kind: string; offset?: string }
+      | { kind: string; offset?: string; handle?: string }
       | undefined;
+  const savePosition = (position: object) =>
+    sync?.metadata?.collection.set('electric:resume', { ...position, updatedAt: clock++ });
   const tab = {
+    local,
     collection,
     position,
     text: () => collection.get('note')?.text,
@@ -103,24 +109,42 @@ async function openTab() {
       sync.begin();
       if (truncate) sync.truncate();
       for (const value of rows) sync.write({ type: truncate ? 'insert' : 'update', value });
-      sync.metadata?.collection.set('electric:resume', {
-        kind: 'resume',
-        offset,
-        handle,
-        shapeId: 'notes',
-        updatedAt: clock++,
-      });
+      savePosition({ kind: 'resume', offset, handle, shapeId: 'notes' });
       return Promise.resolve(sync.commit());
     },
     snapshot: () => tab.receive('0_inf', [snapshot], { truncate: true }),
+    /** Electric gives up on a stream it cannot resume, and asks for a snapshot next time. */
+    fail: () => {
+      sync?.begin({ immediate: true });
+      savePosition({ kind: 'reset' });
+      return Promise.resolve(sync?.commit());
+    },
+    /** What happens when nothing used the collection for a while, and then something does. */
+    restart: async () => {
+      await collection.cleanup();
+      sync = undefined;
+      collection.startSyncImmediate();
+      await started();
+    },
     close: async () => {
       openTabs.splice(openTabs.indexOf(tab), 1);
       await collection.cleanup();
-      sqlite.close();
+      await local.destroy();
     },
   };
   openTabs.push(tab);
   return tab;
+}
+
+/** What a stream does when it starts: goes on from the saved position, or takes a snapshot. */
+async function catchUp(tab: Awaited<ReturnType<typeof openTab>>) {
+  const position = tab.position();
+  const resumes = position?.kind === 'resume' && position.offset;
+  if (!resumes) await tab.snapshot();
+  for (const { offset, row } of changesAfter(resumes || '0_inf')) {
+    await tab.receive(offset, [row], { handle: resumes ? position.handle : undefined });
+  }
+  return position;
 }
 
 /** Loads the page again: rows from the database, then what the server has after its position. */
@@ -128,19 +152,7 @@ async function reload() {
   const tab = await openTab();
   await vi.waitFor(() => expect(tab.collection.size).toBe(1));
   const saved = tab.shown();
-  const position = tab.position();
-  if (position?.kind === 'resume' && position.offset) {
-    await tab.receive(
-      '30_0',
-      changesAfter(position.offset).map((change) => change.row),
-    );
-  } else {
-    await tab.snapshot();
-    await tab.receive(
-      '30_0',
-      changesAfter('0_inf').map((change) => change.row),
-    );
-  }
+  const position = await catchUp(tab);
   const shown = tab.shown();
   await tab.close();
   return { saved, position, shown };
@@ -242,6 +254,44 @@ describe('two tabs saving to one database', () => {
     expect(b.text()).toBe('newest');
   });
 
+  it('does not put back an older edit when its own stream is the slower one', async () => {
+    const { a, b } = await twoTabs();
+    await a.receive('20_0', [...edit('10_0'), ...edit('20_0')]);
+    await vi.waitFor(() => expect(b.text()).toBe('newest'));
+    await b.receive('10_0', edit('10_0'));
+    expect(b.text()).toBe('newest');
+    await b.receive('30_0', [...edit('20_0'), ...edit('30_0')]);
+    expect(b.shown()).toEqual(newest);
+  });
+
+  it('keeps saving after another tab’s stream failed', async () => {
+    const { a, b } = await twoTabs();
+    await b.fail();
+    await settle();
+    for (const { offset, row } of log) await a.receive(offset, [row]);
+    await a.close();
+    const { saved, position, shown } = await reload();
+    expect({ saved, position }).toEqual({ saved: newest, position: undefined });
+    expect(shown).toEqual(newest);
+  });
+
+  it('keeps saving after its collection restarts from an earlier position', async () => {
+    const a = await openTab();
+    const b = await openTab();
+    await a.snapshot();
+    await a.receive('20_0', [...edit('10_0'), ...edit('20_0')]);
+    await settle();
+    await b.receive('0_inf', [snapshot], { truncate: true, handle: 'other' });
+    await settle();
+    await a.receive('30_0', edit('30_0'));
+    await b.close();
+    await a.restart();
+    await catchUp(a);
+    await a.close();
+    const { saved, position } = await reload();
+    expect({ saved, offset: position?.offset }).toEqual({ saved: newest, offset: '30_0' });
+  });
+
   it('shows another tab’s edit when it follows from what the tab has', async () => {
     const { a, b } = await twoTabs();
     await a.receive('10_0', edit('10_0'));
@@ -252,36 +302,37 @@ describe('two tabs saving to one database', () => {
 });
 
 describe('a write the database refuses', () => {
-  it('holds the saved position back', async () => {
-    const { a, b } = await twoTabs();
-    await b.close();
-    refused = 'middle';
-    await expect(a.receive('10_0', edit('10_0'))).rejects.toThrow('disk is full');
-    await expect(a.receive('30_0', edit('30_0'))).rejects.toThrow('disk is full');
-    await a.close();
-    refused = null;
-    const { position, shown } = await reload();
-    expect(position?.offset).toBe('0_inf');
-    expect(shown).toEqual(newest);
-  });
-
-  it('is saved with the next change', async () => {
+  it('is fetched again by the next visit', async () => {
     const { a, b } = await twoTabs();
     await b.close();
     refused = 'middle';
     await expect(a.receive('10_0', edit('10_0'))).rejects.toThrow('disk is full');
     refused = null;
     await a.receive('30_0', edit('30_0'));
-    const { saved, position } = await reload();
-    expect(saved).toEqual({ id: 'note', text: 'middle', pinned: true });
-    expect(position?.offset).toBe('30_0');
+    await a.close();
+    const { saved, position, shown } = await reload();
+    // What came after it was saved, but the stream may not resume past it.
+    expect(saved).toEqual({ id: 'note', text: 'old', pinned: true });
+    expect(position).toBeUndefined();
+    expect(shown).toEqual(newest);
+  });
+
+  it('does not keep other notes from being saved', async () => {
+    const { a, b } = await twoTabs();
+    await b.close();
+    refused = 'middle';
+    await expect(a.receive('10_0', edit('10_0'))).rejects.toThrow('disk is full');
+    await a.receive('15_0', [{ id: 'other', text: 'kept' }]);
+    await a.receive('15_0', []);
+    await a.close();
+    const tab = await openTab();
+    await vi.waitFor(() => expect(tab.collection.get('other')?.text).toBe('kept'));
   });
 });
 
 it('applies a transaction that arrives twice once', async () => {
   const { a } = await twoTabs();
-  const local = await openLocalDatabase('shared');
-  const adapter = local?.persistence.resolvePersistenceForCollection?.({
+  const adapter = a.local.persistence.resolvePersistenceForCollection?.({
     collectionId: 'notes',
     mode: 'sync-present',
     schemaVersion: 1,
@@ -298,7 +349,6 @@ it('applies a transaction that arrives twice once', async () => {
   await write('second', 'second');
   await write('first', 'first');
   expect(await adapter?.loadSubset('notes', {})).toMatchObject([{ value: { text: 'second' } }]);
-  await a.close();
 });
 
 describe('a database an older build wrote to', () => {
