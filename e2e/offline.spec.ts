@@ -1,5 +1,5 @@
 import { type Browser, expect, type Page, test } from './fixtures';
-import { card, createNote, openNote, seedNotes, signIn, signUp } from './helpers';
+import { card, createNote, openNote, seedNotes, signIn, signUp, waitForSyncedRow } from './helpers';
 
 // The dev server has no service worker, so these tests keep the page's own code reachable
 // and cut off the API instead of the whole network. A full offline reload of a production
@@ -53,6 +53,7 @@ test('notes and queued changes survive a reload without the server, then sync', 
   // and that write would be cut off below and counted with the queued one.
   await seedNotes(page, [{ title: 'First', body: 'Readable without the server' }]);
   await expect(card(page, 'First')).toBeVisible();
+  await waitForSyncedRow(page, 'First');
 
   await page.route('**/api/**', (route) => route.abort());
   await createNote(page, 'Queued');
