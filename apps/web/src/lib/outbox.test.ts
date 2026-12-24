@@ -1,5 +1,5 @@
 import { IDBFactory } from 'fake-indexeddb';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const USER = 'user-1';
 const mocks = vi.hoisted(() => ({ createColumn: vi.fn(), createNote: vi.fn() }));
@@ -57,6 +57,8 @@ function addColumn(name: string) {
 
 const stored = () => localStore.queuedWriteIds(USER);
 const sent = () => mocks.createColumn.mock.calls.map(([name]) => name);
+
+afterEach(() => vi.restoreAllMocks());
 
 beforeEach(async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
@@ -131,4 +133,20 @@ it('restores a version only once the note’s own changes have streamed back', a
   expect(synced).not.toHaveBeenCalled();
   stream(true);
   await waiting;
+});
+
+it('signs out although the outbox cannot be read', async () => {
+  const { IDBDatabase } = await import('fake-indexeddb');
+  const { transaction } = IDBDatabase.prototype;
+  vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (
+    this: IDBDatabase,
+    ...args
+  ) {
+    if (this.name.startsWith('catch-outbox-'))
+      throw new DOMException('The database connection is closing', 'InvalidStateError');
+    return transaction.apply(this, args);
+  });
+  const deleted = vi.spyOn(indexedDB, 'deleteDatabase');
+  await collections.clearLocalData();
+  expect(deleted).toHaveBeenCalledWith(`catch-outbox-${USER}`);
 });

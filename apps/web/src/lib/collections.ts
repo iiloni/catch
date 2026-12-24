@@ -815,11 +815,15 @@ export async function waitForWriteStored(transaction: Transaction): Promise<void
   await waitForQueuedWrite(transaction.id, transaction.isPersisted.promise);
 }
 
+/** The ids of the writes in the outbox. One that cannot be read vouches for none of them. */
+const storedWriteIds = async () =>
+  new Set((await executor.peekOutbox().catch(() => [])).map((queued) => queued.id));
+
 /** A reload must wait for in-flight writes to reach durable storage or the server. */
 export async function waitForPendingWritesStored(): Promise<void> {
   const deadline = Date.now() + 10_000;
   while (getPendingWriteIds().length) {
-    const queued = new Set((await executor.peekOutbox()).map((write) => write.id));
+    const queued = await storedWriteIds();
     if (getPendingWriteIds().every((id) => queued.has(id))) return;
     if (Date.now() >= deadline) {
       throw new Error('Changes are still being saved. Wait a moment and try reloading again.');
@@ -838,7 +842,7 @@ export async function waitForQueuedWrite(id: string, completion: Promise<unknown
     while (!finished && Date.now() < deadline) {
       // The server can have it, and the outbox be done with it, between two looks.
       if (takenWrites.has(id)) return;
-      if ((await executor.peekOutbox()).some((queued) => queued.id === id)) return;
+      if ((await storedWriteIds()).has(id)) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     if (!finished)
@@ -879,7 +883,8 @@ async function hydrateLocalCollections(
  * copy of the user's data. The page must reload afterwards.
  */
 export async function clearLocalData() {
-  await executor.clearOutbox();
+  // One that cannot be read is still deleted below.
+  await executor.clearOutbox().catch(() => {});
   executor.dispose();
   await clearAttachmentFiles();
   if (user) await clearIncomingShares(user.id);
