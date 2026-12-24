@@ -132,6 +132,27 @@ export async function seedNotes(
   );
 }
 
+/**
+ * Waits until the note titled `title` has synced into the device's database. That happens a
+ * moment after its write is confirmed, and a page that loses the server and reloads before then
+ * finds the note in neither the outbox nor the database.
+ */
+export async function waitForSyncedRow(page: Page, title: string) {
+  await expect
+    .poll(() =>
+      page.evaluate(async (title) => {
+        const { notesCollection } = await import('/src/lib/collections.ts');
+        const ids = [...notesCollection.values()]
+          .filter((note) => JSON.stringify(note.content).includes(title))
+          .map((note) => note.id);
+        // Only synced rows are written there; optimistic ones live in the outbox.
+        const rows = (await notesCollection.config.persistence.adapter.scanRows?.('notes')) ?? [];
+        return rows.some((row) => ids.includes(String(row.key)));
+      }, title),
+    )
+    .toBe(true);
+}
+
 /** Opens Reminders, Archive or Trash from the switcher floating above the dock. */
 export async function openGalleryPage(page: Page, name: 'Reminders' | 'Archive' | 'Trash') {
   await page.getByRole('link', { name: 'Gallery' }).click();

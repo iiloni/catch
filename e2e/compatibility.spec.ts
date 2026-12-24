@@ -4,7 +4,7 @@ import {
   SUPPORTED_API_PROTOCOLS,
 } from '../packages/shared/src/protocol';
 import { expect, type Page, test } from './fixtures';
-import { card, createNote, signIn, signUp } from './helpers';
+import { card, createNote, signIn, signUp, waitForSyncedRow } from './helpers';
 
 test('the server refuses unsupported writes and shapes while recovery stays reachable', {
   tag: '@api',
@@ -119,23 +119,6 @@ test('an incompatible server pauses sync, retains queued edits through reload, a
     await device.close();
   }
 });
-
-/** Waits until the note titled `title` has synced into the device's database. */
-async function waitForSyncedRow(page: Page, title: string) {
-  await expect
-    .poll(() =>
-      page.evaluate(async (title) => {
-        const { notesCollection } = await import('/src/lib/collections.ts');
-        const ids = [...notesCollection.values()]
-          .filter((note) => JSON.stringify(note.content).includes(title))
-          .map((note) => note.id);
-        // Only synced rows are written there; optimistic ones live in the outbox.
-        const rows = (await notesCollection.config.persistence.adapter.scanRows?.('notes')) ?? [];
-        return rows.some((row) => ids.includes(String(row.key)));
-      }, title),
-    )
-    .toBe(true);
-}
 
 /** Queued writes must reach the outbox on the device before the page goes away. */
 async function waitForPendingWritesStored(page: Page) {
