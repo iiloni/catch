@@ -425,6 +425,11 @@ const writableCollections = {
 /** How long to wait for Electric to stream a write back before letting it settle anyway. */
 const SYNC_WAIT_MS = 30_000;
 
+/** The ids of this page's writes that the server has. They are no longer in the outbox. */
+const takenWrites = new Set<string>();
+/** Those of them that have yet to stream back, with the keys of the rows they change. */
+const streamingWrites = new Map<string, string[]>();
+
 /**
  * Sends one queued transaction to the API, then waits until Electric streams it back so the
  * optimistic state hands over to synced rows without flicker. The outbox retries whatever
@@ -452,6 +457,14 @@ async function pushWrites({
   }
   updateSyncStatus({ offline: false, signedOut: false });
   settlePendingWrite(transaction.id);
+  takenWrites.add(transaction.id);
+  streamingWrites.set(
+    transaction.id,
+    transaction.mutations.map((mutation) => String(mutation.key)),
+  );
+  // Now rather than once it streams back: if this tab closed in between, the next one to take
+  // the outbox over would send it again, over anything newer. The outbox removes it once more.
+  await executor.removeFromOutbox(transaction.id).catch(() => {});
   await Promise.all(
     sent.flatMap(({ collectionId, txid }) => {
       if (txid === null) return [];
@@ -462,6 +475,7 @@ async function pushWrites({
       return [collection.utils.awaitTxId(txid, SYNC_WAIT_MS).catch(() => false)];
     }),
   );
+  streamingWrites.delete(transaction.id);
 }
 
 /**
@@ -714,9 +728,9 @@ const onlineDetector = createOnlineDetector();
 
 /**
  * The outbox: writes are stored on the device before they are sent, and sent in order,
- * retrying until the server has them. Only one tab per user keeps the outbox; the others
- * send their writes straight away and need a connection, until that tab closes and the next
- * in line takes the outbox over.
+ * retrying until the server has them, which is when they leave it. Only one tab per user keeps
+ * the outbox; the others send their writes straight away and need a connection, until that tab
+ * closes and the next in line takes the outbox over.
  */
 const outboxStorage = createOutboxStorage(user?.id ?? null);
 const executor = startOfflineExecutor({
@@ -822,6 +836,8 @@ export async function waitForQueuedWrite(id: string, completion: Promise<unknown
   const queued = (async () => {
     const deadline = Date.now() + 10_000;
     while (!finished && Date.now() < deadline) {
+      // The server can have it, and the outbox be done with it, between two looks.
+      if (takenWrites.has(id)) return;
       if ((await executor.peekOutbox()).some((queued) => queued.id === id)) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
@@ -1305,7 +1321,8 @@ export async function waitForNoteWritesSynced(noteId: string) {
   while (
     (await executor.peekOutbox()).some((tx) =>
       tx.mutations.some((mutation) => String(mutation.key) === noteId),
-    )
+    ) ||
+    [...streamingWrites.values()].some((keys) => keys.includes(noteId))
   ) {
     if (!onlineDetector.isConnected()) throw new Error('Connect to restore the original note.');
     if (Date.now() >= deadline)

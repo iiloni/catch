@@ -10,6 +10,7 @@ import {
   settledBox,
   signIn,
   signUp,
+  waitForSyncedRow,
 } from './helpers';
 
 test.setTimeout(90_000);
@@ -870,6 +871,7 @@ test('offline primary and secondary assignments survive reload and sync after re
   await addTag(request, headers, 'Work', null, 'blue');
   await addTag(request, headers, 'Ideas');
   await createNote(page, 'Offline tags', 'Keep my assignments');
+  await waitForSyncedRow(page, 'Offline tags');
   let dialog = await openNote(page, 'Offline tags');
   await noteToolbar(page).getByRole('button', { name: 'Background color' }).click();
   await expect(page.getByRole('button', { name: 'Blue: Work', exact: true })).toBeVisible();
