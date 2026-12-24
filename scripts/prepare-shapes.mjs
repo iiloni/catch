@@ -10,6 +10,7 @@
  * proxy would need an account, which tests could see. The empty shapes stay, and with them the
  * tables' place in the publication.
  */
+import { setTimeout } from 'node:timers/promises';
 import { sql } from '../apps/server/src/db/client.ts';
 import { env } from '../apps/server/src/env.ts';
 import { SHAPES } from '../apps/server/src/routes/shapes.ts';
@@ -30,7 +31,7 @@ async function unprepared() {
   );
 }
 
-async function openShape(name, { table, columns }) {
+async function openShape(name, { table, columns }, signal) {
   const url = new URL('/v1/shape', env.ELECTRIC_URL);
   url.searchParams.set('offset', '-1');
   url.searchParams.set('table', table);
@@ -38,9 +39,19 @@ async function openShape(name, { table, columns }) {
   url.searchParams.set('where', 'user_id = $1');
   url.searchParams.set('params[1]', 'prepare-shapes');
   if (env.ELECTRIC_SECRET) url.searchParams.set('secret', env.ELECTRIC_SECRET);
-  const response = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-  const body = await response.text();
-  if (!response.ok) throw new Error(`Shape ${name}: ${response.status} ${body.slice(0, 500)}`);
+  for (;;) {
+    // Electric can still be starting: Compose does not wait until it is ready.
+    const response = await fetch(url, { signal }).catch((error) => {
+      if (signal.aborted) throw error;
+      return null;
+    });
+    if (response?.ok) return void (await response.text());
+    if (response && response.status !== 503) {
+      const body = await response.text();
+      throw new Error(`Shape ${name}: ${response.status} ${body.slice(0, 500)}`);
+    }
+    await setTimeout(500, undefined, { signal });
+  }
 }
 
 try {
@@ -49,7 +60,8 @@ try {
   const before = await unprepared();
   if (before.length > 0) {
     // Electric answers a shape once its table is set up.
-    await Promise.all(shapes.map(([name, shape]) => openShape(name, shape)));
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    await Promise.all(shapes.map(([name, shape]) => openShape(name, shape, signal)));
     const missing = await unprepared();
     if (missing.length > 0) {
       throw new Error(`Electric answered but has not set up: ${missing.join(', ')}`);
