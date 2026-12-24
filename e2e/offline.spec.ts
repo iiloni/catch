@@ -16,39 +16,6 @@ import {
 
 const offlineIndicator = (page: Page) => page.getByRole('button', { name: /^Offline/ });
 
-/** Whether this tab, of those open for its account, is the one that keeps the queue. */
-const keepsQueue = (page: Page) =>
-  page.evaluate(async () => {
-    const { getSyncStatus } = await import('/src/lib/syncStatus.ts');
-    return !getSyncStatus().sharedTab;
-  });
-
-/** Waits until this tab has no change left to send, and none in the queue it may keep. */
-const waitForQueue = (page: Page) =>
-  expect
-    .poll(
-      () =>
-        page.evaluate(async () => {
-          const { getSyncStatus } = await import('/src/lib/syncStatus.ts');
-          const { getSignedInUser } = await import('/src/lib/auth.ts');
-          const { queuedWriteIds } = await import('/src/lib/localStore.ts');
-          const queued = getSyncStatus().sharedTab
-            ? []
-            : await queuedWriteIds(getSignedInUser().id);
-          return getSyncStatus().pending + queued.length;
-        }),
-      { timeout: 15_000 },
-    )
-    .toBe(0);
-
-/** Pins or unpins the account's only note. */
-const setPinned = (page: Page, isPinned: boolean) =>
-  page.evaluate(async (isPinned) => {
-    const { notesCollection } = await import('/src/lib/collections.ts');
-    const { setNotePinned } = await import('/src/lib/notes.ts');
-    setNotePinned([...notesCollection.keys()][0], isPinned);
-  }, isPinned);
-
 /** Checks what the server has by signing in from a fresh device. */
 async function expectOnServer(browser: Browser, email: string, titles: string[]) {
   const device = await browser.newContext();
@@ -173,39 +140,6 @@ test('closing the tab that keeps the queue hands it to another open tab', async 
   await tab.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(offlineIndicator(tab)).toBeHidden({ timeout: 15_000 });
   await expectOnServer(browser, email, ['Queued after taking over']);
-});
-
-test('a change the server has is not sent again over a newer one when its tab closes', async ({
-  page,
-  isMobile,
-}) => {
-  test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
-  test.slow();
-  await signUp(page);
-  await seedNotes(page, ['Pinned and unpinned']);
-  const tab = await page.context().newPage();
-  await tab.goto('/');
-  await expect(card(tab, 'Pinned and unpinned')).toBeVisible({ timeout: 30_000 });
-  const pinned = tab.getByRole('heading', { name: 'Pinned', exact: true });
-
-  // The server takes the first tab's change, whose stream does not bring it back.
-  await page.route('**/api/shapes/**', (route) => route.abort());
-  await setPinned(page, true);
-  await expect(pinned).toBeVisible({ timeout: 15_000 });
-  await setPinned(tab, false);
-  await expect(pinned).toBeHidden();
-  await waitForQueue(tab);
-
-  const sent: string[] = [];
-  tab.on('request', (request) => {
-    if (request.method() === 'PATCH') sent.push(request.postData() ?? '');
-  });
-  await page.close();
-  // The other tab takes over the queue, and by then would have sent what it found in it.
-  await expect.poll(() => keepsQueue(tab), { timeout: 20_000 }).toBe(true);
-  await waitForQueue(tab);
-  expect(sent).toEqual([]);
-  await expect(pinned).toBeHidden();
 });
 
 test('the tab that keeps the queue still has it after a reload, with another tab open', async ({

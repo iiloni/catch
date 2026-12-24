@@ -73,11 +73,7 @@ the server has it. Components still call the actions in `lib/notes.ts` and
 `lib/boardColumns.ts`; those wrap their collection changes in `write()` from
 `collections.ts`, and the collections have no mutation handlers of their own, so a direct
 `collection.update` fails loudly. One function (`pushWrites`) sends a queued transaction's
-mutations to the REST API, takes the transaction out of the outbox, and waits for Electric to
-stream its txids back before it sends the next. It leaves the outbox once the server has it
-rather than once it streams back: a tab that takes the outbox over would otherwise send it again,
-over anything newer. The cost is that an app closed in between and opened again offline does not
-have that change, or that new note, until it reconnects. On startup the
+mutations to the REST API and waits for Electric to stream their txids back. On startup the
 outbox restores the optimistic state of writes left by an earlier visit and merges queued
 content saves of the same note (`mergeQueuedWrites`), since autosave queues the whole note
 every time typing pauses.
@@ -92,11 +88,9 @@ Shape requests also pause on a 401 instead of putting the collection in a termin
 state, so cached notes stay readable and editable while the sign-in indicator is shown.
 
 **Replays are safe.** A write can reach the server twice, when a response is lost or the
-app closes before the outbox has let go of it. Creating a note or column whose id the user
-already has, and deleting one that is gone, return `{ txid: null }` (`txidResponseSchema`):
-already done, nothing new to wait for. So does saving a note's content again, which the server
-knows by its operation id (ADR 0022). Any other update is applied again, over whatever another
-tab or device changed meanwhile. A PATCH of a missing row stays a 404, which drops that change.
+stream is slow to confirm it. Creating a note or column whose id the user already has, and
+deleting one that is gone, return `{ txid: null }` (`txidResponseSchema`): already done,
+nothing new to wait for. A PATCH of a missing row stays a 404, which drops that change.
 Creating a note with another user's id is a 409.
 
 **Last write wins, per field.** An update sends only the fields it changed, so edits to

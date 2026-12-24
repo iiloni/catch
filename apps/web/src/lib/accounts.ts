@@ -159,7 +159,7 @@ export async function unsyncedChanges({ user }: Pick<Account, 'user'>) {
   const queued = await queuedWriteIds(user.id);
   if (user.id !== getSignedInUser()?.id) return queued.length;
   // Another tab may keep this account's outbox, and this page's own writes may not be in it.
-  // One the server has just taken can still be in it for a moment, which is not a loss.
+  // One the server has taken stays there until it streams back, which is not a loss.
   return new Set([...queued.filter((id) => !isSettledWrite(id)), ...getPendingWriteIds()]).size;
 }
 

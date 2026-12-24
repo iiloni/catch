@@ -43,9 +43,9 @@ test('an incompatible server pauses sync, retains queued edits through reload, a
   );
   await createNote(page, 'Before upgrade');
   await firstSave;
-  // The server answering is not enough: the outbox lets go of the write then, and the row reaches
-  // the device's database once Electric streams it back. Sync pauses below, so a reload before
-  // then would find the note in neither place.
+  // The server answering is not enough: the outbox lets go of the write once Electric streams
+  // it back, and the row reaches the device's database a moment later. Sync pauses below, so
+  // a reload before then would find the note in neither place.
   await waitForSyncedRow(page, 'Before upgrade');
 
   const protocol = { min: API_PROTOCOL_VERSION + 1, max: API_PROTOCOL_VERSION + 1 };

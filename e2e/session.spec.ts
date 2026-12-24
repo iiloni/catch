@@ -1,13 +1,5 @@
 import { expect, test } from './fixtures';
-import {
-  card,
-  caretToEnd,
-  createNote,
-  openNote,
-  signIn,
-  signUp,
-  waitForSyncedRow,
-} from './helpers';
+import { card, caretToEnd, createNote, openNote, signIn, signUp } from './helpers';
 
 test('a refused session keeps cached notes editable and queued writes survive signing in', async ({
   page,
@@ -15,8 +7,6 @@ test('a refused session keeps cached notes editable and queued writes survive si
 }) => {
   const email = await signUp(page);
   await createNote(page, 'Saved note');
-  // The outbox lets go of it before the stream, refused below, brings it to the device.
-  await waitForSyncedRow(page, 'Saved note');
   await page.route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.startsWith('/api/shapes/') || path.startsWith('/api/notes')) {
