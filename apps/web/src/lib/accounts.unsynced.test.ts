@@ -62,7 +62,7 @@ it('counts a write of this page once, and not after the server has it', async ()
   expect(await unsyncedChanges(account('ada'))).toBe(2);
   settlePendingWrite('1');
   settlePendingWrite('not-stored-yet');
-  // The outbox keeps it until Electric streams it back.
+  // It can still be in the outbox for a moment.
   expect(await unsyncedChanges(account('ada'))).toBe(0);
 });
 
