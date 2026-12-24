@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./serverUrl', () => ({ getServerUrl: () => 'https://catch.example' }));
 const fetcher = vi.fn();
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+/** Rows as Electric answers with them. */
+const rows = () => new Response('[]', { headers: { 'electric-handle': '1' } });
 const compatible = { min: API_PROTOCOL_VERSION, max: API_PROTOCOL_VERSION };
 const newer = { min: API_PROTOCOL_VERSION + 1, max: API_PROTOCOL_VERSION + 1 };
 beforeEach(() => {
@@ -36,7 +38,7 @@ describe('client compatibility transport', () => {
     await vi.waitFor(() => expect(getSyncStatus().signedOut).toBe(true));
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(getSyncStatus().pending).toBe(1);
-    fetcher.mockResolvedValueOnce(json([]));
+    fetcher.mockResolvedValueOnce(rows());
     updateSyncStatus({ signedOut: false });
     expect((await pending).status).toBe(200);
     expect(getSyncStatus().pending).toBe(1);
@@ -115,7 +117,7 @@ describe('client compatibility transport', () => {
     await vi.waitFor(() => expect(getSyncStatus().incompatibility).toBe('client-too-old'));
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(getSyncStatus().pending).toBe(1);
-    fetcher.mockResolvedValueOnce(json(compatible)).mockResolvedValueOnce(json([]));
+    fetcher.mockResolvedValueOnce(json(compatible)).mockResolvedValueOnce(rows());
     await checkCompatibility(true);
     expect((await pending).status).toBe(200);
     expect(getSyncStatus().incompatibility).toBeNull();
@@ -212,6 +214,52 @@ describe('client compatibility transport', () => {
       fetcher.mockResolvedValueOnce(json(compatible));
       await checkCompatibility(true);
       expect(getSyncStatus().offline).toBe(true);
+    });
+
+    it('goes on once a captive portal stops answering in its place', async () => {
+      const { ShapeStream } = await import('@electric-sql/client');
+      const portal = () => new Response('<h1>Sign in to the Wi-Fi</h1>');
+      let through = false;
+      fetcher.mockImplementation(async (url: string | URL) => {
+        if (!through) return String(url).endsWith('/compatibility') ? json(compatible) : portal();
+        if (String(url).endsWith('/compatibility')) return json(compatible);
+        if (String(url).includes('live=true')) return new Promise<Response>(() => {});
+        return new Response('[{"headers":{"control":"up-to-date"}}]', {
+          headers: {
+            'electric-handle': '1',
+            'electric-offset': '0_0',
+            'electric-schema': '{}',
+            'electric-up-to-date': '',
+          },
+        });
+      });
+      const { compatibleShapeFetch } = await start();
+      const controller = new AbortController();
+      const ended = vi.fn();
+      const stream = new ShapeStream({
+        url: shape,
+        fetchClient: compatibleShapeFetch,
+        signal: controller.signal,
+        backoffOptions: { initialDelay: 5, maxDelay: 5, multiplier: 1 },
+        onError: ended,
+      });
+      const synced = vi.fn();
+      stream.subscribe(synced, () => {});
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(synced).not.toHaveBeenCalled();
+      through = true;
+      await vi.waitFor(() => expect(synced).toHaveBeenCalled());
+      expect(ended).not.toHaveBeenCalled();
+      controller.abort();
+    });
+
+    it('is offline while a captive portal answers for the server', async () => {
+      fetcher
+        .mockResolvedValueOnce(json(compatible))
+        .mockImplementation(async () => new Response('<h1>Sign in to the Wi-Fi</h1>'));
+      const { compatibleShapeFetch, getSyncStatus } = await start();
+      await expect(compatibleShapeFetch(shape)).rejects.toThrow('Not an answer from Electric');
+      await vi.waitFor(() => expect(getSyncStatus().offline).toBe(true));
     });
 
     it('is not offline over a request Electric called off', async () => {
