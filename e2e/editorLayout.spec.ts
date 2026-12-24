@@ -1,5 +1,37 @@
-import { expect, test } from './fixtures';
+import { expect, type Page, test } from './fixtures';
 import { openNote, seedNotes, settledBox, signUp } from './helpers';
+
+/**
+ * Records the sync pill in every frame until it shows only `label` and its `moving` side has
+ * changed and come to rest. How soon a write starts or settles depends on the machine, so a
+ * recording of a fixed length can end before the animation it is meant to catch.
+ */
+function recordPill(page: Page, label: string, moving: 'top' | 'width') {
+  return page.evaluate(
+    ({ label, moving }) =>
+      new Promise<{ top: number; width: number; center: number }[]>((resolve, reject) => {
+        const frames: { top: number; width: number; center: number }[] = [];
+        const start = performance.now();
+        let still = 0;
+        function sample() {
+          const pill = document.querySelector('[data-sync-pill]');
+          if (pill) {
+            const { top, width, left } = pill.getBoundingClientRect();
+            const frame = { top, width, center: left + width / 2 };
+            still = frame[moving] === frames.at(-1)?.[moving] ? still + 1 : 0;
+            frames.push(frame);
+            const moved = frame[moving] !== frames[0]?.[moving];
+            if (pill.textContent === label && moved && still >= 5) return resolve(frames);
+          }
+          if (performance.now() - start > 10_000)
+            return reject(new Error(`The pill's ${moving} did not settle on "${label}"`));
+          requestAnimationFrame(sample);
+        }
+        sample();
+      }),
+    { label, moving },
+  );
+}
 
 test('mobile notes scroll behind the controls and keep their timestamp below the content', async ({
   page,
@@ -109,22 +141,7 @@ test('the sync pill slides from above and changes width without moving the heade
   });
   await dialog.getByText('Read a few pages').click();
   await page.keyboard.press('End');
-  const entrance = page.evaluate(() => {
-    return new Promise<{ top: number; center: number }[]>((resolve) => {
-      const positions: { top: number; center: number }[] = [];
-      const start = performance.now();
-      function sample() {
-        const pill = document.querySelector('[data-sync-pill]');
-        if (pill) {
-          const rect = pill.getBoundingClientRect();
-          positions.push({ top: rect.y, center: rect.x + rect.width / 2 });
-        }
-        if (performance.now() - start >= 1500) return resolve(positions);
-        requestAnimationFrame(sample);
-      }
-      sample();
-    });
-  });
+  const entrance = recordPill(page, 'Syncing…', 'top');
   await page.keyboard.type(' and take some notes');
   await expect(status.getByText('Syncing…')).toBeVisible();
   const positions = await entrance;
@@ -155,26 +172,11 @@ test('the sync pill slides from above and changes width without moving the heade
   const syncingWidth = (await pill.boundingBox())?.width ?? 0;
 
   // Sample the rendered widths while the real write reaches the server and settles.
-  const resizing = page.evaluate(() => {
-    return new Promise<{ width: number; center: number }[]>((resolve) => {
-      const sizes: { width: number; center: number }[] = [];
-      const start = performance.now();
-      function sample() {
-        const pill = document.querySelector('[data-sync-pill]');
-        if (pill) {
-          const rect = pill.getBoundingClientRect();
-          sizes.push({ width: rect.width, center: rect.x + rect.width / 2 });
-        }
-        if (performance.now() - start >= 1500) return resolve(sizes);
-        requestAnimationFrame(sample);
-      }
-      sample();
-    });
-  });
+  const resizing = recordPill(page, 'Synced', 'width');
   releaseWrite();
   await expect(status.getByText('Synced', { exact: true })).toBeVisible();
   const sizes = await resizing;
-  const syncedWidth = (await pill.boundingBox())?.width ?? 0;
+  const syncedWidth = sizes.at(-1)?.width ?? 0;
   expect(syncedWidth).toBeLessThan(syncingWidth);
   expect(sizes.some(({ width }) => width > syncedWidth + 1 && width < syncingWidth - 1)).toBe(true);
   const center = sizes[0]?.center ?? 0;
