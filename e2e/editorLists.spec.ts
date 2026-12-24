@@ -218,9 +218,8 @@ test('an empty checklist item can be edited after dismissing the keyboard', asyn
   const dialog = await listNote(page);
   const editor = dialog.locator('[contenteditable="true"]');
   const lastItem = dialog.locator('.bn-editor [data-id="item-2"] p');
-  await lastItem.click();
+  await caretToEnd(lastItem);
   await expect(editor).toBeFocused();
-  await page.keyboard.press('End');
   await page.keyboard.type('!');
   await expect(lastItem).toHaveText('Item 2!');
   await page.keyboard.press('Enter');

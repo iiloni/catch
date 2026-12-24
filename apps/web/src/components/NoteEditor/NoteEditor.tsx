@@ -40,6 +40,7 @@ import { keyboardHeight } from '@/lib/keyboard';
 import { useResolvedTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import { noteEditorSchema } from './checkListItem';
+import { keepClickedCaret } from './clickFocus';
 import { syntaxHighlighting } from './codeBlock';
 import { cancelCodeDetection, detectBlockLanguage, pasteCode } from './codePaste';
 import type { EditorControls, FormattingState, TextStyle } from './editorControls';
@@ -167,7 +168,7 @@ export function NoteEditor({
   noteOwner.current = { noteId, ensureNote };
   const editor = useCreateBlockNote({
     schema: noteEditorSchema,
-    extensions: [syntaxHighlighting],
+    extensions: [syntaxHighlighting, keepClickedCaret()],
     pasteHandler: pasteCode,
     // Stored content is BlockNote JSON validated as plain records by the schema.
     initialContent: initialContent?.length ? (initialContent as PartialBlock[]) : EMPTY_NOTE,

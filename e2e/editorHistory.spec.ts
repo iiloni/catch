@@ -143,9 +143,8 @@ test('a narrow split pane floats history above the dock and keeps the sync pill 
   const status = dialog.getByRole('status');
   const before = await status.boundingBox();
   if (!before) throw new Error('Missing sync status area');
-  await dialog.getByRole('textbox').locator('p').last().click();
   // The narrow pane wraps the paragraph, so End would stop at a visual line boundary.
-  await page.keyboard.press('Control+End');
+  await caretToEnd(dialog.getByRole('textbox').locator('p').last(), 'Control+End');
   await page.keyboard.insertText('!');
   await expect(dialog.getByRole('textbox').locator('p').last()).toHaveText(
     'Keep the header steady!',

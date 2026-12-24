@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { openNote, signUp } from './helpers';
+import { caretToEnd, openNote, signUp } from './helpers';
 
 async function setKeyboardHeight(page: Page, height: number, animated = false) {
   // Replay the inset reported by Android without resizing the browser viewport.
@@ -85,8 +85,7 @@ for (const [layout, viewport] of [
     const dialog = await openNote(page, 'Keyboard scrolling');
     const editor = dialog.getByRole('textbox');
     const area = dialog.locator('[data-note-scroll]');
-    await editor.locator('[data-id="wrapped"] p').click();
-    await page.keyboard.press('Control+End');
+    await caretToEnd(editor.locator('[data-id="wrapped"] p'), 'Control+End');
     await expect(editor).toBeFocused();
     await area.evaluate((area) => {
       const selection = window.getSelection();

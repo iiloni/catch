@@ -235,15 +235,18 @@ export async function settledBox(locator: Locator) {
 
 /**
  * Clicks an editor block's text and moves the caret to its end, returning once the editor has
- * taken that caret. When a click focuses the editor, ProseMirror rewrites the page's selection
- * from its own about 20 ms later unless it has read the newest one. On a busy machine that
- * undoes an End sent at once, and typing lands where the click was; it happens once per focus,
- * so End is sent again until ProseMirror reports the caret at the end.
+ * taken that caret. When a click focuses the editor, ProseMirror settles its selection about
+ * 20 ms later (see `clickFocus.ts`), and on a busy machine it can still hold the clicked
+ * position when an End sent at once has moved the page's. It happens once per focus, so End is
+ * sent again until ProseMirror reports the caret at the end.
+ *
+ * End stops at the end of a visual line. For a note's last block when its text wraps, pass
+ * `Control+End`, which goes to the end of the note.
  */
-export async function caretToEnd(text: Locator) {
+export async function caretToEnd(text: Locator, key: 'End' | 'Control+End' = 'End') {
   await text.click();
   await expect(async () => {
-    await text.page().keyboard.press('End');
+    await text.page().keyboard.press(key);
     const atEnd = await text.evaluate((element) => {
       type View = {
         state: {

@@ -1,5 +1,14 @@
 import { type Browser, expect, type Page, test } from './fixtures';
-import { card, createNote, openNote, seedNotes, signIn, signUp, waitForSyncedRow } from './helpers';
+import {
+  card,
+  caretToEnd,
+  createNote,
+  openNote,
+  seedNotes,
+  signIn,
+  signUp,
+  waitForSyncedRow,
+} from './helpers';
 
 // The dev server has no service worker, so these tests keep the page's own code reachable
 // and cut off the API instead of the whole network. A full offline reload of a production
@@ -30,8 +39,7 @@ test('changes made offline are queued and sync when back online', async ({
   await expect(offlineIndicator(page)).toBeVisible();
   await createNote(page, 'Written offline');
   const dialog = await openNote(page, 'Written online');
-  await dialog.getByText('Written online').click();
-  await page.keyboard.press('End');
+  await caretToEnd(dialog.getByText('Written online'));
   await page.keyboard.type(' and edited offline');
   await expect(dialog.getByText('Saved on this device')).toBeVisible();
   await dialog.getByRole('button', { name: 'Close' }).click();
