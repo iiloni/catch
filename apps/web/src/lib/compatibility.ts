@@ -140,6 +140,10 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
       if (response.status === 401) continue;
       // A proxy in front of a server that is down, or only Electric being down.
       if (response.status >= 500) recheckServer();
+      // Electric's client ends the stream for good over a page that is not Electric's, such as a
+      // captive portal's. After an error it tries again.
+      if (response.ok && !response.headers.has('electric-handle'))
+        throw new Error('Not an answer from Electric');
       return response;
     } catch (error) {
       if (!(error instanceof CompatibilityError)) {

@@ -49,15 +49,72 @@ export function createOutboxStorage(userId: string | null): OutboxStorage {
 }
 
 type OutboxStorage = StorageAdapter & {
-  /** Rejects when the store cannot be opened. The library's reads then find it empty. */
+  /** Rejects when the store cannot be opened. */
   open: () => Promise<void>;
 };
 
+/**
+ * The library's store keeps a connection the browser has closed, as it can under storage
+ * pressure, and answers a read that fails with nothing. Changes that wait in the outbox must not
+ * pass for sent, so this one opens it again, and rejects when it still cannot be read.
+ */
 class IndexedDBOutbox extends IndexedDBAdapter {
+  constructor(dbName: string, storeName: string) {
+    super(dbName, storeName);
+    // Calls that overlap share one connection: one nobody kept could never be closed, and would
+    // hold up deleting the outbox.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const openDB = this['openDB'].bind(this);
+    let opening: Promise<IDBDatabase> | null = null;
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    this['openDB'] = () => {
+      opening ??= openDB().finally(() => {
+        opening = null;
+      });
+      return opening;
+    };
+    // Private, but every read and write goes through it.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const getStore = this['getStore'].bind(this);
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    this['getStore'] = async (mode?: IDBTransactionMode) => {
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      const connection = await this['openDB']();
+      try {
+        return await getStore(mode);
+      } catch {
+        // biome-ignore lint/complexity/useLiteralKeys: private.
+        if (this['db'] === connection) this['db'] = null;
+        return getStore(mode);
+      }
+    };
+  }
+
   async open() {
     // Kept open for the reads that follow.
     // biome-ignore lint/complexity/useLiteralKeys: private.
-    await this['openDB']();
+    await this['getStore']('readonly');
+  }
+
+  override async get(key: string) {
+    return (await this.read<string | undefined>((store) => store.get(key))) ?? null;
+  }
+
+  override keys() {
+    return this.read((store) => store.getAllKeys() as IDBRequest<string[]>);
+  }
+
+  private read<T>(ask: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+    const attempt = async () => {
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      const request = ask(await this['getStore']('readonly'));
+      return new Promise<T>((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    };
+    // Once more for a connection that closes while it answers.
+    return attempt().catch(attempt);
   }
 }
 
