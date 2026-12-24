@@ -61,6 +61,18 @@ type OutboxStorage = StorageAdapter & {
 class IndexedDBOutbox extends IndexedDBAdapter {
   constructor(dbName: string, storeName: string) {
     super(dbName, storeName);
+    // Calls that overlap share one connection: one nobody kept could never be closed, and would
+    // hold up deleting the outbox.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const openDB = this['openDB'].bind(this);
+    let opening: Promise<IDBDatabase> | null = null;
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    this['openDB'] = () => {
+      opening ??= openDB().finally(() => {
+        opening = null;
+      });
+      return opening;
+    };
     // Private, but every read and write goes through it.
     // biome-ignore lint/complexity/useLiteralKeys: private.
     const getStore = this['getStore'].bind(this);

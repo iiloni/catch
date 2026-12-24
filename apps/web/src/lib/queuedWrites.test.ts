@@ -69,6 +69,15 @@ describe('an outbox whose connection the browser has closed', () => {
     expect(await outbox.keys()).toEqual(['tx:1']);
   });
 
+  it('is opened again once for calls that overlap', async () => {
+    const outbox = createOutboxStorage('ada');
+    await outbox.set('tx:1', 'write');
+    closeConnections();
+    await Promise.all([outbox.keys(), outbox.get('tx:1'), outbox.set('tx:2', 'write')]);
+    // The one the browser closed, and the one that replaced it.
+    expect(connections).toHaveLength(2);
+  });
+
   it('is opened again to store and to remove a write', async () => {
     const outbox = createOutboxStorage('ada');
     await outbox.set('tx:1', 'write');
