@@ -39,11 +39,9 @@ let directory: string;
 let clock: number;
 /** The database refuses rows with this text, as a locked or full one would. */
 let refused: string | null;
-const openTabs: Tab[] = [];
+const openTabs: { close: () => Promise<void> }[] = [];
 /** Long enough for tabs to hear of each other's writes and number theirs after them. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
-
-type Tab = Awaited<ReturnType<typeof openTab>>;
 
 async function openTab() {
   const sqlite = new DatabaseSync(join(directory, 'shared.sqlite'));
