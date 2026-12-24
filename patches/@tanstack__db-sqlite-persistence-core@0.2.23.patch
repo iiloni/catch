@@ -1,8 +1,390 @@
+diff --git a/dist/cjs/persisted.cjs b/dist/cjs/persisted.cjs
+index 9bd0e70a7d5321dfb35950433c32cbaf7de355b2..13f98e5693faad5d18346709d0790852f40ad919 100644
+--- a/dist/cjs/persisted.cjs
++++ b/dist/cjs/persisted.cjs
+@@ -88,6 +88,24 @@ function resolvePersistenceForCollection(persistence, options) {
+ function hasOwnSyncKey(options) {
+   return Object.prototype.hasOwnProperty.call(options, `sync`);
+ }
++const STREAM_POSITION_KEY = `electric:resume`;
++function toStreamPoint(value) {
++  return isRecord(value) && value.kind === `resume` && typeof value.handle === `string` && typeof value.offset === `string` ? { handle: value.handle, offset: value.offset, updatedAt: Number(value.updatedAt ?? 0) } : void 0;
++}
++function compareStreamPoints(a, b) {
++  if (a.handle !== b.handle) return NaN;
++  if (a.offset === b.offset) return 0;
++  const [aTx, aOp] = parseStreamOffset(a.offset);
++  const [bTx, bOp] = parseStreamOffset(b.offset);
++  return aTx === bTx ? aOp - bOp : aTx - bTx;
++}
++function parseStreamOffset(offset) {
++  const [tx, op] = offset.split(`_`);
++  return [Number(tx), op === `inf` ? Infinity : Number(op)];
++}
++function findStreamPositionWrite(mutations) {
++  return mutations?.find((mutation) => mutation.key === STREAM_POSITION_KEY);
++}
+ function isRecord(value) {
+   return typeof value === `object` && value !== null;
+ }
+@@ -240,6 +258,8 @@ class PersistedCollectionRuntime {
+     this.localTerm = 1;
+     this.localSeq = 0;
+     this.localRowVersion = 0;
++    this.memoryPoint = null;
++    this.unsavedTransactions = [];
+   }
+   setSyncControls(syncControls) {
+     this.advanceLifecycle();
+@@ -369,6 +389,33 @@ class PersistedCollectionRuntime {
+     const collectionMetadata = await this.loadCollectionMetadataSnapshot();
+     if (lifecycleGeneration !== this.lifecycleGeneration) return;
+     this.replaceCollectionMetadataSnapshot(collectionMetadata);
++    const saved = toStreamPoint(
++      collectionMetadata.find(({ key }) => key === STREAM_POSITION_KEY)?.value
++    );
++    if (saved && (!this.streamPoint || saved.updatedAt >= this.streamPoint.updatedAt)) {
++      this.streamPoint = saved;
++    }
++    this.memoryPoint = this.streamPoint ?? null;
++  }
++  /** Notes where a change of this tab's stream starts and ends, in the stream's order. */
++  trackStreamTransaction(transaction) {
++    const write = transaction.collectionMetadataWrites.get(STREAM_POSITION_KEY);
++    if (!write || transaction.internal) return;
++    transaction.resumeFrom = this.streamPoint ?? null;
++    this.streamPoint = toStreamPoint(write.type === `set` ? write.value : void 0) ?? null;
++  }
++  /**
++   * Call it as a change of this tab's stream reaches memory, so that nothing older from
++   * another tab is applied after it.
++   */
++  advanceMemoryPoint(transaction) {
++    const write = transaction.collectionMetadataWrites.get(STREAM_POSITION_KEY);
++    if (!write || transaction.internal) return;
++    const point = toStreamPoint(write.type === `set` ? write.value : void 0);
++    if (!transaction.truncate && point && this.memoryPoint && compareStreamPoints(point, this.memoryPoint) < 0) {
++      return;
++    }
++    this.memoryPoint = point ?? null;
+   }
+   async loadCollectionMetadataSnapshot() {
+     if (!this.persistence.adapter.loadCollectionMetadata) {
+@@ -677,6 +724,7 @@ class PersistedCollectionRuntime {
+       return;
+     }
+     const applyToCollection = () => {
++      this.advanceMemoryPoint(transaction);
+       begin();
+       if (transaction.truncate) {
+         truncate?.();
+@@ -717,7 +765,14 @@ class PersistedCollectionRuntime {
+         await applied;
+       }
+       if (!transaction.internal) {
+-        await this.persistAndBroadcastExternalSyncTransactionUnsafe(transaction);
++        try {
++          await this.persistAndBroadcastExternalSyncTransactionUnsafe(
++            transaction
++          );
++        } catch (error) {
++          transaction.rejectApplied?.(error);
++          return;
++        }
+       }
+       transaction.resolveApplied?.();
+     } catch (error) {
+@@ -745,13 +800,17 @@ class PersistedCollectionRuntime {
+       return;
+     }
+     const tx = this.createPersistedTxFromOperations(transaction, streamPosition);
+-    await this.persistence.adapter.applyCommittedTx(this.collectionId, tx);
+-    this.publishTxCommittedEvent(
+-      this.createTxCommittedPayload({
++    if (tx.truncate) {
++      this.unsavedTransactions.length = 0;
++    }
++    this.unsavedTransactions.push({
++      tx,
++      committed: this.createTxCommittedPayload({
+         term: tx.term,
+         seq: tx.seq,
+         txId: tx.txId,
+         latestRowVersion: tx.rowVersion,
++        resumeFrom: tx.resumeFrom,
+         requiresFullReload: transaction.truncate,
+         changedRows: transaction.operations.filter((operation) => operation.type === `update`).map((operation) => ({
+           key: operation.key,
+@@ -761,7 +820,15 @@ class PersistedCollectionRuntime {
+         rowMetadataMutations: tx.rowMetadataMutations,
+         collectionMetadataMutations: tx.collectionMetadataMutations
+       })
+-    );
++    });
++    for (let next = this.unsavedTransactions[0]; next; next = this.unsavedTransactions[0]) {
++      await this.persistence.adapter.applyCommittedTx(
++        this.collectionId,
++        next.tx
++      );
++      this.unsavedTransactions.shift();
++      this.publishTxCommittedEvent(next.committed);
++    }
+   }
+   createPersistedTxFromOperations(transaction, streamPosition) {
+     return {
+@@ -770,6 +837,7 @@ class PersistedCollectionRuntime {
+       seq: streamPosition.seq,
+       rowVersion: streamPosition.rowVersion,
+       truncate: transaction.truncate,
++      resumeFrom: transaction.resumeFrom,
+       mutations: transaction.operations.map(
+         (operation) => operation.type === `update` ? {
+           type: `update`,
+@@ -925,6 +993,7 @@ class PersistedCollectionRuntime {
+         seq: args.seq,
+         txId: args.txId,
+         latestRowVersion: args.latestRowVersion,
++        resumeFrom: args.resumeFrom,
+         requiresFullReload: true
+       };
+     }
+@@ -934,6 +1003,7 @@ class PersistedCollectionRuntime {
+       seq: args.seq,
+       txId: args.txId,
+       latestRowVersion: args.latestRowVersion,
++      resumeFrom: args.resumeFrom,
+       requiresFullReload: false,
+       changedRows: args.changedRows,
+       deletedKeys: args.deletedKeys,
+@@ -1079,6 +1149,10 @@ class PersistedCollectionRuntime {
+     }
+   }
+   async processCommittedTxUnsafe(txCommitted) {
++    if (this.streamPoint !== void 0 || txCommitted.resumeFrom !== void 0) {
++      await this.followOtherStreamUnsafe(txCommitted);
++      return;
++    }
+     if (txCommitted.term < this.latestTerm) {
+       return;
+     }
+@@ -1101,6 +1175,24 @@ class PersistedCollectionRuntime {
+     );
+     await this.invalidateFromCommittedTxUnsafe(txCommitted);
+   }
++  /**
++   * Shows another tab's change when it continues from what this tab has. Anything else is left
++   * out: it is older, or this tab's own stream will bring it.
++   */
++  async followOtherStreamUnsafe(txCommitted) {
++    if (txCommitted.requiresFullReload || !txCommitted.resumeFrom || !this.memoryPoint) {
++      return;
++    }
++    const write = findStreamPositionWrite(
++      txCommitted.collectionMetadataMutations
++    );
++    const point = toStreamPoint(write?.type === `set` ? write.value : void 0);
++    if (!point || !(compareStreamPoints(this.memoryPoint, txCommitted.resumeFrom) >= 0) || !(compareStreamPoints(point, this.memoryPoint) > 0)) {
++      return;
++    }
++    this.memoryPoint = point;
++    await this.invalidateFromCommittedTxUnsafe(txCommitted);
++  }
+   async recoverFromSeqGapUnsafe() {
+     if (this.persistence.coordinator.pullSince && this.latestRowVersion >= 0) {
+       try {
+@@ -1550,6 +1642,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+               void aborted.catch(() => void 0);
+               return aborted;
+             }
++            runtime.trackStreamTransaction(openTransaction);
+             let resolveApplied;
+             let rejectApplied;
+             const applied2 = new Promise((resolve, reject) => {
+@@ -1562,6 +1655,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+               rowMetadataWrites: openTransaction.rowMetadataWrites,
+               collectionMetadataWrites: openTransaction.collectionMetadataWrites,
+               truncate: openTransaction.truncate,
++              resumeFrom: openTransaction.resumeFrom,
+               internal: openTransaction.internal,
+               signal,
+               resolveApplied,
+@@ -1569,6 +1663,8 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+             });
+             return applied2;
+           }
++          runtime.trackStreamTransaction(openTransaction);
++          runtime.advanceMemoryPoint(openTransaction);
+           const applied = params.commit(signal);
+           if (!openTransaction.internal) {
+             const persistAfterApplication = async () => {
+@@ -1578,6 +1674,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+                 rowMetadataWrites: openTransaction.rowMetadataWrites,
+                 collectionMetadataWrites: openTransaction.collectionMetadataWrites,
+                 truncate: openTransaction.truncate,
++                resumeFrom: openTransaction.resumeFrom,
+                 internal: false
+               });
+             };
+@@ -1849,6 +1946,10 @@ function createPersistedTableName(collectionId, prefix = `c`) {
+   const lengthPart = collectionId.length.toString(36);
+   return `${prefix}_${hashPart}_${lengthPart}`;
+ }
++exports.STREAM_POSITION_KEY = STREAM_POSITION_KEY;
++exports.compareStreamPoints = compareStreamPoints;
++exports.findStreamPositionWrite = findStreamPositionWrite;
++exports.toStreamPoint = toStreamPoint;
+ exports.SingleProcessCoordinator = SingleProcessCoordinator;
+ exports.createPersistedTableName = createPersistedTableName;
+ exports.decodePersistedStorageKey = decodePersistedStorageKey;
+diff --git a/dist/cjs/persisted.d.cts b/dist/cjs/persisted.d.cts
+index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fde017de7f 100644
+--- a/dist/cjs/persisted.d.cts
++++ b/dist/cjs/persisted.d.cts
+@@ -37,6 +37,7 @@ export type TxCommitted = {
+     seq: number;
+     txId: string;
+     latestRowVersion: number;
++    resumeFrom?: StreamPoint | null;
+ } & ({
+     requiresFullReload: true;
+ } | {
+@@ -185,7 +186,19 @@ export type PersistedTx<T extends object = Record<string, unknown>, TKey extends
+     }>;
+     rowMetadataMutations?: Array<PersistedRowMetadataMutation<TKey>>;
+     collectionMetadataMutations?: Array<PersistedCollectionMetadataMutation>;
++    /** Where the tab's stream stood before this change; null when it had no position. */
++    resumeFrom?: StreamPoint | null;
+ };
++export declare const STREAM_POSITION_KEY = "electric:resume";
++export type StreamPoint = {
++    handle: string;
++    offset: string;
++    updatedAt: number;
++};
++export declare function toStreamPoint(value: unknown): StreamPoint | undefined;
++/** Negative when `a` is before `b`. NaN when they are not in the same log. */
++export declare function compareStreamPoints(a: StreamPoint, b: StreamPoint): number;
++export declare function findStreamPositionWrite(mutations: Array<PersistedCollectionMetadataMutation> | undefined): PersistedCollectionMetadataMutation | undefined;
+ export interface PersistenceAdapter {
+     loadSubset: (collectionId: string, options: LoadSubsetOptions, ctx?: {
+         requiredIndexSignatures?: ReadonlyArray<string>;
 diff --git a/dist/cjs/sqlite-core-adapter.cjs b/dist/cjs/sqlite-core-adapter.cjs
-index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..8282f8e52434ead685dfdbaf2121c176b849e5c7 100644
+index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..29f652706c5b9640c57e029d4d20f80b8a3834df 100644
 --- a/dist/cjs/sqlite-core-adapter.cjs
 +++ b/dist/cjs/sqlite-core-adapter.cjs
-@@ -1464,6 +1464,11 @@ class SQLiteCorePersistenceAdapter {
+@@ -4,6 +4,13 @@ const db = require("@tanstack/db");
+ const errors = require("./errors.cjs");
+ const persisted = require("./persisted.cjs");
+ const DEFAULT_SCHEMA_VERSION = 1;
++const POSITION_MARK = `gapless`;
++function isVerifiedPosition(value) {
++  return value?.[POSITION_MARK] === true;
++}
++function markPosition(value, verified) {
++  return persisted.toStreamPoint(value) ? { ...value, [POSITION_MARK]: verified } : value;
++}
+ const DEFAULT_PULL_SINCE_RELOAD_THRESHOLD = 128;
+ const DEFAULT_APPLIED_TX_PRUNE_MAX_ROWS = 1e3;
+ const DEFAULT_APPLIED_TX_PRUNE_MAX_AGE_SECONDS = 24 * 60 * 60;
+@@ -794,19 +801,63 @@ class SQLiteCorePersistenceAdapter {
+       metadata: row.metadata
+     }));
+   }
++  /**
++   * Whether the rows in the database already hold everything before a stream's change. Only
++   * then may the saved position move with it: a tab that loads later resumes there and never
++   * asks for what is missing. `unverified` saves rows like a build without this check does,
++   * and leaves the position marked as one not to resume from.
++   */
++  async judgeStreamWrite(collectionId, tx, driver) {
++    const write = persisted.findStreamPositionWrite(tx.collectionMetadataMutations);
++    if (!write) return `apply`;
++    if (tx.resumeFrom === void 0) return `unverified`;
++    const rows = await driver.query(
++      `SELECT value FROM collection_metadata WHERE collection_id = ? AND key = ?`,
++      [collectionId, persisted.STREAM_POSITION_KEY]
++    );
++    const stored = rows[0] && deserializePersistedRowValue(rows[0].value);
++    const saved = persisted.toStreamPoint(stored);
++    const next = persisted.toStreamPoint(write.type === `set` ? write.value : void 0);
++    const goesBack = saved !== void 0 && next !== void 0 && persisted.compareStreamPoints(next, saved) < 0;
++    if (tx.truncate) {
++      return goesBack && isVerifiedPosition(stored) ? `skip` : `apply`;
++    }
++    if (goesBack) return `skip`;
++    if (!saved) return tx.resumeFrom === null ? `apply` : `skip`;
++    if (!isVerifiedPosition(stored)) return `unverified`;
++    return tx.resumeFrom !== null && persisted.compareStreamPoints(saved, tx.resumeFrom) >= 0 ? `apply` : `skip`;
++  }
+   async applyCommittedTx(collectionId, tx) {
+     const tableMapping = await this.ensureCollectionReady(collectionId);
+     const collectionTableSql = quoteIdentifier(tableMapping.tableName);
+     const tombstoneTableSql = quoteIdentifier(tableMapping.tombstoneTableName);
+     await this.runInTransaction(async (transactionDriver) => {
+-      const alreadyApplied = await transactionDriver.query(
+-        `SELECT 1 AS applied
++      let seq = tx.seq;
++      const taken = await transactionDriver.query(
++        `SELECT 1
+          FROM applied_tx
+          WHERE collection_id = ? AND term = ? AND seq = ?
+          LIMIT 1`,
+         [collectionId, tx.term, tx.seq]
+       );
+-      if (alreadyApplied.length > 0) {
++      if (taken.length > 0) {
++        const written = await transactionDriver.query(
++          `SELECT MAX(seq) AS last_seq, MAX(tx_id = ?) AS has_tx
++           FROM applied_tx
++           WHERE collection_id = ? AND term = ?`,
++          [tx.txId, collectionId, tx.term]
++        );
++        if (written[0].has_tx) {
++          return;
++        }
++        seq = written[0].last_seq + 1;
++      }
++      const verdict = await this.judgeStreamWrite(
++        collectionId,
++        tx,
++        transactionDriver
++      );
++      if (verdict === `skip`) {
+         return;
+       }
+       const versionRows = await transactionDriver.query(
+@@ -926,7 +977,9 @@ class SQLiteCorePersistenceAdapter {
+             [
+               collectionId,
+               metadataMutation.key,
+-              serializePersistedRowValue(metadataMutation.value)
++              serializePersistedRowValue(
++                metadataMutation.key === persisted.STREAM_POSITION_KEY ? markPosition(metadataMutation.value, verdict === `apply`) : metadataMutation.value
++              )
+             ]
+           );
+         }
+@@ -964,7 +1017,7 @@ class SQLiteCorePersistenceAdapter {
+         [
+           collectionId,
+           tx.term,
+-          tx.seq,
++          seq,
+           tx.txId,
+           nextRowVersion,
+           replayDelta ? stableStringify(replayDelta) : null,
+@@ -984,7 +1037,9 @@ class SQLiteCorePersistenceAdapter {
+     return rows.map((row) => ({
+       key: row.key,
+       value: deserializePersistedRowValue(row.value)
+-    }));
++    })).filter(
++      ({ key, value }) => key !== persisted.STREAM_POSITION_KEY || !persisted.toStreamPoint(value) || isVerifiedPosition(value)
++    );
+   }
+   async scanRows(collectionId, options) {
+     const tableMapping = await this.ensureCollectionReady(collectionId);
+@@ -1464,6 +1519,11 @@ class SQLiteCorePersistenceAdapter {
           WHERE collection_id = ?`,
          [collectionId]
        );
@@ -14,11 +396,395 @@ index 5717d6a87740a4e6bcde8be73ce6a9c7cb0d4f40..8282f8e52434ead685dfdbaf2121c176
        await transactionDriver.run(
          `DELETE FROM persisted_index_registry
           WHERE collection_id = ?`,
+diff --git a/dist/esm/persisted.d.ts b/dist/esm/persisted.d.ts
+index 8e2b1d7732f444d64ef457591d712afc8932f57d..b51aa61a1a08970047132ba2eaf131fde017de7f 100644
+--- a/dist/esm/persisted.d.ts
++++ b/dist/esm/persisted.d.ts
+@@ -37,6 +37,7 @@ export type TxCommitted = {
+     seq: number;
+     txId: string;
+     latestRowVersion: number;
++    resumeFrom?: StreamPoint | null;
+ } & ({
+     requiresFullReload: true;
+ } | {
+@@ -185,7 +186,19 @@ export type PersistedTx<T extends object = Record<string, unknown>, TKey extends
+     }>;
+     rowMetadataMutations?: Array<PersistedRowMetadataMutation<TKey>>;
+     collectionMetadataMutations?: Array<PersistedCollectionMetadataMutation>;
++    /** Where the tab's stream stood before this change; null when it had no position. */
++    resumeFrom?: StreamPoint | null;
+ };
++export declare const STREAM_POSITION_KEY = "electric:resume";
++export type StreamPoint = {
++    handle: string;
++    offset: string;
++    updatedAt: number;
++};
++export declare function toStreamPoint(value: unknown): StreamPoint | undefined;
++/** Negative when `a` is before `b`. NaN when they are not in the same log. */
++export declare function compareStreamPoints(a: StreamPoint, b: StreamPoint): number;
++export declare function findStreamPositionWrite(mutations: Array<PersistedCollectionMetadataMutation> | undefined): PersistedCollectionMetadataMutation | undefined;
+ export interface PersistenceAdapter {
+     loadSubset: (collectionId: string, options: LoadSubsetOptions, ctx?: {
+         requiredIndexSignatures?: ReadonlyArray<string>;
+diff --git a/dist/esm/persisted.js b/dist/esm/persisted.js
+index 71f303b47308ef680124e651d1a6318426673325..7ab85520cad83db8cfae4e59a0c124c9fad0cfed 100644
+--- a/dist/esm/persisted.js
++++ b/dist/esm/persisted.js
+@@ -86,6 +86,24 @@ function resolvePersistenceForCollection(persistence, options) {
+ function hasOwnSyncKey(options) {
+   return Object.prototype.hasOwnProperty.call(options, `sync`);
+ }
++const STREAM_POSITION_KEY = `electric:resume`;
++function toStreamPoint(value) {
++  return isRecord(value) && value.kind === `resume` && typeof value.handle === `string` && typeof value.offset === `string` ? { handle: value.handle, offset: value.offset, updatedAt: Number(value.updatedAt ?? 0) } : void 0;
++}
++function compareStreamPoints(a, b) {
++  if (a.handle !== b.handle) return NaN;
++  if (a.offset === b.offset) return 0;
++  const [aTx, aOp] = parseStreamOffset(a.offset);
++  const [bTx, bOp] = parseStreamOffset(b.offset);
++  return aTx === bTx ? aOp - bOp : aTx - bTx;
++}
++function parseStreamOffset(offset) {
++  const [tx, op] = offset.split(`_`);
++  return [Number(tx), op === `inf` ? Infinity : Number(op)];
++}
++function findStreamPositionWrite(mutations) {
++  return mutations?.find((mutation) => mutation.key === STREAM_POSITION_KEY);
++}
+ function isRecord(value) {
+   return typeof value === `object` && value !== null;
+ }
+@@ -238,6 +256,8 @@ class PersistedCollectionRuntime {
+     this.localTerm = 1;
+     this.localSeq = 0;
+     this.localRowVersion = 0;
++    this.memoryPoint = null;
++    this.unsavedTransactions = [];
+   }
+   setSyncControls(syncControls) {
+     this.advanceLifecycle();
+@@ -367,6 +387,33 @@ class PersistedCollectionRuntime {
+     const collectionMetadata = await this.loadCollectionMetadataSnapshot();
+     if (lifecycleGeneration !== this.lifecycleGeneration) return;
+     this.replaceCollectionMetadataSnapshot(collectionMetadata);
++    const saved = toStreamPoint(
++      collectionMetadata.find(({ key }) => key === STREAM_POSITION_KEY)?.value
++    );
++    if (saved && (!this.streamPoint || saved.updatedAt >= this.streamPoint.updatedAt)) {
++      this.streamPoint = saved;
++    }
++    this.memoryPoint = this.streamPoint ?? null;
++  }
++  /** Notes where a change of this tab's stream starts and ends, in the stream's order. */
++  trackStreamTransaction(transaction) {
++    const write = transaction.collectionMetadataWrites.get(STREAM_POSITION_KEY);
++    if (!write || transaction.internal) return;
++    transaction.resumeFrom = this.streamPoint ?? null;
++    this.streamPoint = toStreamPoint(write.type === `set` ? write.value : void 0) ?? null;
++  }
++  /**
++   * Call it as a change of this tab's stream reaches memory, so that nothing older from
++   * another tab is applied after it.
++   */
++  advanceMemoryPoint(transaction) {
++    const write = transaction.collectionMetadataWrites.get(STREAM_POSITION_KEY);
++    if (!write || transaction.internal) return;
++    const point = toStreamPoint(write.type === `set` ? write.value : void 0);
++    if (!transaction.truncate && point && this.memoryPoint && compareStreamPoints(point, this.memoryPoint) < 0) {
++      return;
++    }
++    this.memoryPoint = point ?? null;
+   }
+   async loadCollectionMetadataSnapshot() {
+     if (!this.persistence.adapter.loadCollectionMetadata) {
+@@ -675,6 +722,7 @@ class PersistedCollectionRuntime {
+       return;
+     }
+     const applyToCollection = () => {
++      this.advanceMemoryPoint(transaction);
+       begin();
+       if (transaction.truncate) {
+         truncate?.();
+@@ -715,7 +763,14 @@ class PersistedCollectionRuntime {
+         await applied;
+       }
+       if (!transaction.internal) {
+-        await this.persistAndBroadcastExternalSyncTransactionUnsafe(transaction);
++        try {
++          await this.persistAndBroadcastExternalSyncTransactionUnsafe(
++            transaction
++          );
++        } catch (error) {
++          transaction.rejectApplied?.(error);
++          return;
++        }
+       }
+       transaction.resolveApplied?.();
+     } catch (error) {
+@@ -743,13 +798,17 @@ class PersistedCollectionRuntime {
+       return;
+     }
+     const tx = this.createPersistedTxFromOperations(transaction, streamPosition);
+-    await this.persistence.adapter.applyCommittedTx(this.collectionId, tx);
+-    this.publishTxCommittedEvent(
+-      this.createTxCommittedPayload({
++    if (tx.truncate) {
++      this.unsavedTransactions.length = 0;
++    }
++    this.unsavedTransactions.push({
++      tx,
++      committed: this.createTxCommittedPayload({
+         term: tx.term,
+         seq: tx.seq,
+         txId: tx.txId,
+         latestRowVersion: tx.rowVersion,
++        resumeFrom: tx.resumeFrom,
+         requiresFullReload: transaction.truncate,
+         changedRows: transaction.operations.filter((operation) => operation.type === `update`).map((operation) => ({
+           key: operation.key,
+@@ -759,7 +818,15 @@ class PersistedCollectionRuntime {
+         rowMetadataMutations: tx.rowMetadataMutations,
+         collectionMetadataMutations: tx.collectionMetadataMutations
+       })
+-    );
++    });
++    for (let next = this.unsavedTransactions[0]; next; next = this.unsavedTransactions[0]) {
++      await this.persistence.adapter.applyCommittedTx(
++        this.collectionId,
++        next.tx
++      );
++      this.unsavedTransactions.shift();
++      this.publishTxCommittedEvent(next.committed);
++    }
+   }
+   createPersistedTxFromOperations(transaction, streamPosition) {
+     return {
+@@ -768,6 +835,7 @@ class PersistedCollectionRuntime {
+       seq: streamPosition.seq,
+       rowVersion: streamPosition.rowVersion,
+       truncate: transaction.truncate,
++      resumeFrom: transaction.resumeFrom,
+       mutations: transaction.operations.map(
+         (operation) => operation.type === `update` ? {
+           type: `update`,
+@@ -923,6 +991,7 @@ class PersistedCollectionRuntime {
+         seq: args.seq,
+         txId: args.txId,
+         latestRowVersion: args.latestRowVersion,
++        resumeFrom: args.resumeFrom,
+         requiresFullReload: true
+       };
+     }
+@@ -932,6 +1001,7 @@ class PersistedCollectionRuntime {
+       seq: args.seq,
+       txId: args.txId,
+       latestRowVersion: args.latestRowVersion,
++      resumeFrom: args.resumeFrom,
+       requiresFullReload: false,
+       changedRows: args.changedRows,
+       deletedKeys: args.deletedKeys,
+@@ -1077,6 +1147,10 @@ class PersistedCollectionRuntime {
+     }
+   }
+   async processCommittedTxUnsafe(txCommitted) {
++    if (this.streamPoint !== void 0 || txCommitted.resumeFrom !== void 0) {
++      await this.followOtherStreamUnsafe(txCommitted);
++      return;
++    }
+     if (txCommitted.term < this.latestTerm) {
+       return;
+     }
+@@ -1099,6 +1173,24 @@ class PersistedCollectionRuntime {
+     );
+     await this.invalidateFromCommittedTxUnsafe(txCommitted);
+   }
++  /**
++   * Shows another tab's change when it continues from what this tab has. Anything else is left
++   * out: it is older, or this tab's own stream will bring it.
++   */
++  async followOtherStreamUnsafe(txCommitted) {
++    if (txCommitted.requiresFullReload || !txCommitted.resumeFrom || !this.memoryPoint) {
++      return;
++    }
++    const write = findStreamPositionWrite(
++      txCommitted.collectionMetadataMutations
++    );
++    const point = toStreamPoint(write?.type === `set` ? write.value : void 0);
++    if (!point || !(compareStreamPoints(this.memoryPoint, txCommitted.resumeFrom) >= 0) || !(compareStreamPoints(point, this.memoryPoint) > 0)) {
++      return;
++    }
++    this.memoryPoint = point;
++    await this.invalidateFromCommittedTxUnsafe(txCommitted);
++  }
+   async recoverFromSeqGapUnsafe() {
+     if (this.persistence.coordinator.pullSince && this.latestRowVersion >= 0) {
+       try {
+@@ -1548,6 +1640,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+               void aborted.catch(() => void 0);
+               return aborted;
+             }
++            runtime.trackStreamTransaction(openTransaction);
+             let resolveApplied;
+             let rejectApplied;
+             const applied2 = new Promise((resolve, reject) => {
+@@ -1560,6 +1653,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+               rowMetadataWrites: openTransaction.rowMetadataWrites,
+               collectionMetadataWrites: openTransaction.collectionMetadataWrites,
+               truncate: openTransaction.truncate,
++              resumeFrom: openTransaction.resumeFrom,
+               internal: openTransaction.internal,
+               signal,
+               resolveApplied,
+@@ -1567,6 +1661,8 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+             });
+             return applied2;
+           }
++          runtime.trackStreamTransaction(openTransaction);
++          runtime.advanceMemoryPoint(openTransaction);
+           const applied = params.commit(signal);
+           if (!openTransaction.internal) {
+             const persistAfterApplication = async () => {
+@@ -1576,6 +1672,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime) {
+                 rowMetadataWrites: openTransaction.rowMetadataWrites,
+                 collectionMetadataWrites: openTransaction.collectionMetadataWrites,
+                 truncate: openTransaction.truncate,
++                resumeFrom: openTransaction.resumeFrom,
+                 internal: false
+               });
+             };
+@@ -1848,6 +1945,10 @@ function createPersistedTableName(collectionId, prefix = `c`) {
+   return `${prefix}_${hashPart}_${lengthPart}`;
+ }
+ export {
++  STREAM_POSITION_KEY,
++  compareStreamPoints,
++  findStreamPositionWrite,
++  toStreamPoint,
+   SingleProcessCoordinator,
+   createPersistedTableName,
+   decodePersistedStorageKey,
 diff --git a/dist/esm/sqlite-core-adapter.js b/dist/esm/sqlite-core-adapter.js
-index 35150d1c77417400fc6a267f4d6076736cfa6aeb..65dcfde2b6d87ba318df69ff6401f9f17e4f79f0 100644
+index 35150d1c77417400fc6a267f4d6076736cfa6aeb..5eae88c1749079c691561f0b70cc6bf3ea2036c6 100644
 --- a/dist/esm/sqlite-core-adapter.js
 +++ b/dist/esm/sqlite-core-adapter.js
-@@ -1462,6 +1462,11 @@ class SQLiteCorePersistenceAdapter {
+@@ -1,7 +1,14 @@
+ import { IR, toBooleanPredicate, compileSingleRowExpression } from "@tanstack/db";
+ import { InvalidPersistedCollectionConfigError, InvalidPersistedStorageKeyEncodingError } from "./errors.js";
+-import { encodePersistedStorageKey, createPersistedTableName, decodePersistedStorageKey } from "./persisted.js";
++import { STREAM_POSITION_KEY, compareStreamPoints, findStreamPositionWrite, toStreamPoint, encodePersistedStorageKey, createPersistedTableName, decodePersistedStorageKey } from "./persisted.js";
+ const DEFAULT_SCHEMA_VERSION = 1;
++const POSITION_MARK = `gapless`;
++function isVerifiedPosition(value) {
++  return value?.[POSITION_MARK] === true;
++}
++function markPosition(value, verified) {
++  return toStreamPoint(value) ? { ...value, [POSITION_MARK]: verified } : value;
++}
+ const DEFAULT_PULL_SINCE_RELOAD_THRESHOLD = 128;
+ const DEFAULT_APPLIED_TX_PRUNE_MAX_ROWS = 1e3;
+ const DEFAULT_APPLIED_TX_PRUNE_MAX_AGE_SECONDS = 24 * 60 * 60;
+@@ -792,19 +799,63 @@ class SQLiteCorePersistenceAdapter {
+       metadata: row.metadata
+     }));
+   }
++  /**
++   * Whether the rows in the database already hold everything before a stream's change. Only
++   * then may the saved position move with it: a tab that loads later resumes there and never
++   * asks for what is missing. `unverified` saves rows like a build without this check does,
++   * and leaves the position marked as one not to resume from.
++   */
++  async judgeStreamWrite(collectionId, tx, driver) {
++    const write = findStreamPositionWrite(tx.collectionMetadataMutations);
++    if (!write) return `apply`;
++    if (tx.resumeFrom === void 0) return `unverified`;
++    const rows = await driver.query(
++      `SELECT value FROM collection_metadata WHERE collection_id = ? AND key = ?`,
++      [collectionId, STREAM_POSITION_KEY]
++    );
++    const stored = rows[0] && deserializePersistedRowValue(rows[0].value);
++    const saved = toStreamPoint(stored);
++    const next = toStreamPoint(write.type === `set` ? write.value : void 0);
++    const goesBack = saved !== void 0 && next !== void 0 && compareStreamPoints(next, saved) < 0;
++    if (tx.truncate) {
++      return goesBack && isVerifiedPosition(stored) ? `skip` : `apply`;
++    }
++    if (goesBack) return `skip`;
++    if (!saved) return tx.resumeFrom === null ? `apply` : `skip`;
++    if (!isVerifiedPosition(stored)) return `unverified`;
++    return tx.resumeFrom !== null && compareStreamPoints(saved, tx.resumeFrom) >= 0 ? `apply` : `skip`;
++  }
+   async applyCommittedTx(collectionId, tx) {
+     const tableMapping = await this.ensureCollectionReady(collectionId);
+     const collectionTableSql = quoteIdentifier(tableMapping.tableName);
+     const tombstoneTableSql = quoteIdentifier(tableMapping.tombstoneTableName);
+     await this.runInTransaction(async (transactionDriver) => {
+-      const alreadyApplied = await transactionDriver.query(
+-        `SELECT 1 AS applied
++      let seq = tx.seq;
++      const taken = await transactionDriver.query(
++        `SELECT 1
+          FROM applied_tx
+          WHERE collection_id = ? AND term = ? AND seq = ?
+          LIMIT 1`,
+         [collectionId, tx.term, tx.seq]
+       );
+-      if (alreadyApplied.length > 0) {
++      if (taken.length > 0) {
++        const written = await transactionDriver.query(
++          `SELECT MAX(seq) AS last_seq, MAX(tx_id = ?) AS has_tx
++           FROM applied_tx
++           WHERE collection_id = ? AND term = ?`,
++          [tx.txId, collectionId, tx.term]
++        );
++        if (written[0].has_tx) {
++          return;
++        }
++        seq = written[0].last_seq + 1;
++      }
++      const verdict = await this.judgeStreamWrite(
++        collectionId,
++        tx,
++        transactionDriver
++      );
++      if (verdict === `skip`) {
+         return;
+       }
+       const versionRows = await transactionDriver.query(
+@@ -924,7 +975,9 @@ class SQLiteCorePersistenceAdapter {
+             [
+               collectionId,
+               metadataMutation.key,
+-              serializePersistedRowValue(metadataMutation.value)
++              serializePersistedRowValue(
++                metadataMutation.key === STREAM_POSITION_KEY ? markPosition(metadataMutation.value, verdict === `apply`) : metadataMutation.value
++              )
+             ]
+           );
+         }
+@@ -962,7 +1015,7 @@ class SQLiteCorePersistenceAdapter {
+         [
+           collectionId,
+           tx.term,
+-          tx.seq,
++          seq,
+           tx.txId,
+           nextRowVersion,
+           replayDelta ? stableStringify(replayDelta) : null,
+@@ -982,7 +1035,9 @@ class SQLiteCorePersistenceAdapter {
+     return rows.map((row) => ({
+       key: row.key,
+       value: deserializePersistedRowValue(row.value)
+-    }));
++    })).filter(
++      ({ key, value }) => key !== STREAM_POSITION_KEY || !toStreamPoint(value) || isVerifiedPosition(value)
++    );
+   }
+   async scanRows(collectionId, options) {
+     const tableMapping = await this.ensureCollectionReady(collectionId);
+@@ -1462,6 +1517,11 @@ class SQLiteCorePersistenceAdapter {
           WHERE collection_id = ?`,
          [collectionId]
        );
@@ -30,11 +796,504 @@ index 35150d1c77417400fc6a267f4d6076736cfa6aeb..65dcfde2b6d87ba318df69ff6401f9f1
        await transactionDriver.run(
          `DELETE FROM persisted_index_registry
           WHERE collection_id = ?`,
+diff --git a/src/persisted.ts b/src/persisted.ts
+index 0f1e4112ac58a9a52e35c7f7e0d93c1d42460c72..895e0f01fdb02dc7272ce27a28ae47c0e9092e63 100644
+--- a/src/persisted.ts
++++ b/src/persisted.ts
+@@ -75,6 +75,7 @@ export type TxCommitted = {
+   seq: number
+   txId: string
+   latestRowVersion: number
++  resumeFrom?: StreamPoint | null
+ } & (
+   | {
+       requiresFullReload: true
+@@ -247,6 +248,54 @@ export type PersistedTx<
+   >
+   rowMetadataMutations?: Array<PersistedRowMetadataMutation<TKey>>
+   collectionMetadataMutations?: Array<PersistedCollectionMetadataMutation>
++  /** Where the tab's stream stood before this change; null when it had no position. */
++  resumeFrom?: StreamPoint | null
++}
++
++/**
++ * Where Electric's adapter keeps how far a collection's stream has been applied. Every tab
++ * runs its own stream but they share one database, so a change is only safe on top of rows
++ * that already hold everything before it (updates carry just the changed columns).
++ */
++export const STREAM_POSITION_KEY = `electric:resume`
++
++export type StreamPoint = {
++  handle: string
++  offset: string
++  updatedAt: number
++}
++
++export function toStreamPoint(value: unknown): StreamPoint | undefined {
++  return isRecord(value) &&
++    value.kind === `resume` &&
++    typeof value.handle === `string` &&
++    typeof value.offset === `string`
++    ? {
++        handle: value.handle,
++        offset: value.offset,
++        updatedAt: Number(value.updatedAt ?? 0),
++      }
++    : undefined
++}
++
++/** Negative when `a` is before `b`. NaN when they are not in the same log. */
++export function compareStreamPoints(a: StreamPoint, b: StreamPoint): number {
++  if (a.handle !== b.handle) return NaN
++  if (a.offset === b.offset) return 0
++  const [aTx, aOp] = parseStreamOffset(a.offset)
++  const [bTx, bOp] = parseStreamOffset(b.offset)
++  return aTx === bTx ? aOp - bOp : aTx - bTx
++}
++
++function parseStreamOffset(offset: string): [number, number] {
++  const [tx, op] = offset.split(`_`)
++  return [Number(tx), op === `inf` ? Infinity : Number(op)]
++}
++
++export function findStreamPositionWrite(
++  mutations: Array<PersistedCollectionMetadataMutation> | undefined,
++): PersistedCollectionMetadataMutation | undefined {
++  return mutations?.find((mutation) => mutation.key === STREAM_POSITION_KEY)
+ }
+ 
+ export interface PersistenceAdapter {
+@@ -590,6 +639,7 @@ type BufferedSyncTransaction<T extends object, TKey extends string | number> = {
+   >
+   truncate: boolean
+   internal: boolean
++  resumeFrom?: StreamPoint | null
+   signal?: AbortSignal
+   resolveApplied?: () => void
+   rejectApplied?: (error: unknown) => void
+@@ -824,6 +874,17 @@ class PersistedCollectionRuntime<
+   private localSeq = 0
+   private localRowVersion = 0
+ 
++  // How far this tab's own stream has got: null when it starts over, undefined for a
++  // collection without a stream.
++  private streamPoint: StreamPoint | null | undefined
++  // How far the rows in memory have got, which other tabs can bring further.
++  private memoryPoint: StreamPoint | null = null
++  // Changes the database refused, oldest first. The next change tries them again.
++  private readonly unsavedTransactions: Array<{
++    tx: PersistedTx
++    committed: TxCommitted
++  }> = []
++
+   constructor(
+     private readonly mode: PersistedMode,
+     private readonly collectionId: string,
+@@ -993,6 +1054,47 @@ class PersistedCollectionRuntime<
+     const collectionMetadata = await this.loadCollectionMetadataSnapshot()
+     if (lifecycleGeneration !== this.lifecycleGeneration) return
+     this.replaceCollectionMetadataSnapshot(collectionMetadata)
++    const saved = toStreamPoint(
++      collectionMetadata.find(({ key }) => key === STREAM_POSITION_KEY)?.value,
++    )
++    // Electric resumes from the newer of the saved position and the last one it reached.
++    if (
++      saved &&
++      (!this.streamPoint || saved.updatedAt >= this.streamPoint.updatedAt)
++    ) {
++      this.streamPoint = saved
++    }
++    this.memoryPoint = this.streamPoint ?? null
++  }
++
++  /** Notes where a change of this tab's stream starts and ends, in the stream's order. */
++  trackStreamTransaction(transaction: BufferedSyncTransaction<T, TKey>): void {
++    const write = transaction.collectionMetadataWrites.get(STREAM_POSITION_KEY)
++    if (!write || transaction.internal) return
++
++    transaction.resumeFrom = this.streamPoint ?? null
++    this.streamPoint =
++      toStreamPoint(write.type === `set` ? write.value : undefined) ?? null
++  }
++
++  /**
++   * Call it as a change of this tab's stream reaches memory, so that nothing older from
++   * another tab is applied after it.
++   */
++  advanceMemoryPoint(transaction: BufferedSyncTransaction<T, TKey>): void {
++    const write = transaction.collectionMetadataWrites.get(STREAM_POSITION_KEY)
++    if (!write || transaction.internal) return
++
++    const point = toStreamPoint(write.type === `set` ? write.value : undefined)
++    if (
++      !transaction.truncate &&
++      point &&
++      this.memoryPoint &&
++      compareStreamPoints(point, this.memoryPoint) < 0
++    ) {
++      return
++    }
++    this.memoryPoint = point ?? null
+   }
+ 
+   private async loadCollectionMetadataSnapshot(): Promise<
+@@ -1431,6 +1533,7 @@ class PersistedCollectionRuntime<
+     }
+ 
+     const applyToCollection = (): SyncAppliedReceipt => {
++      this.advanceMemoryPoint(transaction)
+       begin()
+ 
+       if (transaction.truncate) {
+@@ -1480,7 +1583,15 @@ class PersistedCollectionRuntime<
+       }
+ 
+       if (!transaction.internal) {
+-        await this.persistAndBroadcastExternalSyncTransactionUnsafe(transaction)
++        try {
++          await this.persistAndBroadcastExternalSyncTransactionUnsafe(
++            transaction,
++          )
++        } catch (error) {
++          // It is in memory and will be saved again, so the ones queued after it still apply.
++          transaction.rejectApplied?.(error)
++          return
++        }
+       }
+       transaction.resolveApplied?.()
+     } catch (error) {
+@@ -1519,14 +1630,17 @@ class PersistedCollectionRuntime<
+     }
+ 
+     const tx = this.createPersistedTxFromOperations(transaction, streamPosition)
+-
+-    await this.persistence.adapter.applyCommittedTx(this.collectionId, tx)
+-    this.publishTxCommittedEvent(
+-      this.createTxCommittedPayload({
++    if (tx.truncate) {
++      this.unsavedTransactions.length = 0
++    }
++    this.unsavedTransactions.push({
++      tx,
++      committed: this.createTxCommittedPayload({
+         term: tx.term,
+         seq: tx.seq,
+         txId: tx.txId,
+         latestRowVersion: tx.rowVersion,
++        resumeFrom: tx.resumeFrom,
+         requiresFullReload: transaction.truncate,
+         changedRows: transaction.operations
+           .filter((operation) => operation.type === `update`)
+@@ -1540,7 +1654,20 @@ class PersistedCollectionRuntime<
+         rowMetadataMutations: tx.rowMetadataMutations,
+         collectionMetadataMutations: tx.collectionMetadataMutations,
+       }),
+-    )
++    })
++
++    for (
++      let next = this.unsavedTransactions[0];
++      next;
++      next = this.unsavedTransactions[0]
++    ) {
++      await this.persistence.adapter.applyCommittedTx(
++        this.collectionId,
++        next.tx,
++      )
++      this.unsavedTransactions.shift()
++      this.publishTxCommittedEvent(next.committed)
++    }
+   }
+ 
+   private createPersistedTxFromOperations(
+@@ -1553,6 +1680,7 @@ class PersistedCollectionRuntime<
+       seq: streamPosition.seq,
+       rowVersion: streamPosition.rowVersion,
+       truncate: transaction.truncate,
++      resumeFrom: transaction.resumeFrom,
+       mutations: transaction.operations.map((operation) =>
+         operation.type === `update`
+           ? {
+@@ -1759,6 +1887,7 @@ class PersistedCollectionRuntime<
+     collectionMetadataMutations?: Array<PersistedCollectionMetadataMutation>
+     hasMetadataChanges?: boolean
+     requiresFullReload?: boolean
++    resumeFrom?: StreamPoint | null
+   }): TxCommitted {
+     const rowMetadataMutations = args.rowMetadataMutations ?? []
+     const collectionMetadataMutations = args.collectionMetadataMutations ?? []
+@@ -1777,6 +1906,7 @@ class PersistedCollectionRuntime<
+         seq: args.seq,
+         txId: args.txId,
+         latestRowVersion: args.latestRowVersion,
++        resumeFrom: args.resumeFrom,
+         requiresFullReload: true,
+       }
+     }
+@@ -1787,6 +1917,7 @@ class PersistedCollectionRuntime<
+       seq: args.seq,
+       txId: args.txId,
+       latestRowVersion: args.latestRowVersion,
++      resumeFrom: args.resumeFrom,
+       requiresFullReload: false,
+       changedRows: args.changedRows,
+       deletedKeys: args.deletedKeys,
+@@ -1995,6 +2126,14 @@ class PersistedCollectionRuntime<
+   private async processCommittedTxUnsafe(
+     txCommitted: TxCommitted,
+   ): Promise<void> {
++    if (
++      this.streamPoint !== undefined ||
++      txCommitted.resumeFrom !== undefined
++    ) {
++      await this.followOtherStreamUnsafe(txCommitted)
++      return
++    }
++
+     if (txCommitted.term < this.latestTerm) {
+       return
+     }
+@@ -2033,6 +2172,36 @@ class PersistedCollectionRuntime<
+     await this.invalidateFromCommittedTxUnsafe(txCommitted)
+   }
+ 
++  /**
++   * Shows another tab's change when it continues from what this tab has. Anything else is left
++   * out: it is older, or this tab's own stream will bring it.
++   */
++  private async followOtherStreamUnsafe(
++    txCommitted: TxCommitted,
++  ): Promise<void> {
++    if (
++      txCommitted.requiresFullReload ||
++      !txCommitted.resumeFrom ||
++      !this.memoryPoint
++    ) {
++      return
++    }
++    const write = findStreamPositionWrite(
++      txCommitted.collectionMetadataMutations,
++    )
++    const point = toStreamPoint(write?.type === `set` ? write.value : undefined)
++    if (
++      !point ||
++      !(compareStreamPoints(this.memoryPoint, txCommitted.resumeFrom) >= 0) ||
++      !(compareStreamPoints(point, this.memoryPoint) > 0)
++    ) {
++      return
++    }
++
++    this.memoryPoint = point
++    await this.invalidateFromCommittedTxUnsafe(txCommitted)
++  }
++
+   private async recoverFromSeqGapUnsafe(): Promise<void> {
+     if (this.persistence.coordinator.pullSince && this.latestRowVersion >= 0) {
+       try {
+@@ -2586,6 +2755,7 @@ function createWrappedSyncConfig<
+               void aborted.catch(() => undefined)
+               return aborted
+             }
++            runtime.trackStreamTransaction(openTransaction)
+             let resolveApplied!: () => void
+             let rejectApplied!: (error: unknown) => void
+             const applied = new Promise<void>((resolve, reject) => {
+@@ -2599,6 +2769,7 @@ function createWrappedSyncConfig<
+               collectionMetadataWrites:
+                 openTransaction.collectionMetadataWrites,
+               truncate: openTransaction.truncate,
++              resumeFrom: openTransaction.resumeFrom,
+               internal: openTransaction.internal,
+               signal,
+               resolveApplied,
+@@ -2607,6 +2778,8 @@ function createWrappedSyncConfig<
+             return applied
+           }
+ 
++          runtime.trackStreamTransaction(openTransaction)
++          runtime.advanceMemoryPoint(openTransaction)
+           const applied = params.commit(signal)
+           if (!openTransaction.internal) {
+             const persistAfterApplication = async () => {
+@@ -2617,6 +2790,7 @@ function createWrappedSyncConfig<
+                 collectionMetadataWrites:
+                   openTransaction.collectionMetadataWrites,
+                 truncate: openTransaction.truncate,
++                resumeFrom: openTransaction.resumeFrom,
+                 internal: false,
+               })
+             }
 diff --git a/src/sqlite-core-adapter.ts b/src/sqlite-core-adapter.ts
-index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..90e7d031e3eac00fe9c6e2b56f36e1462332c5fd 100644
+index 69f29fc604aad9c4968a8fbaf029e7dab7bd09e5..5ee987a6ec10965d50c5dbf734fa06eaf169cfa9 100644
 --- a/src/sqlite-core-adapter.ts
 +++ b/src/sqlite-core-adapter.ts
-@@ -2018,6 +2018,11 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+@@ -8,9 +8,13 @@ import {
+   InvalidPersistedStorageKeyEncodingError,
+ } from './errors'
+ import {
++  STREAM_POSITION_KEY,
++  compareStreamPoints,
+   createPersistedTableName,
+   decodePersistedStorageKey,
+   encodePersistedStorageKey,
++  findStreamPositionWrite,
++  toStreamPoint,
+ } from './persisted'
+ import type { LoadSubsetOptions } from '@tanstack/db'
+ import type {
+@@ -72,6 +76,19 @@ export type SQLitePullSinceResult<TKey extends string | number> =
+     }
+ 
+ const DEFAULT_SCHEMA_VERSION = 1
++
++/** Positions carry this once nothing before them can be missing from the rows. */
++const POSITION_MARK = `gapless`
++
++function isVerifiedPosition(value: unknown): boolean {
++  return (value as Record<string, unknown> | null)?.[POSITION_MARK] === true
++}
++
++function markPosition(value: unknown, verified: boolean): unknown {
++  return toStreamPoint(value)
++    ? { ...(value as object), [POSITION_MARK]: verified }
++    : value
++}
+ const DEFAULT_PULL_SINCE_RELOAD_THRESHOLD = 128
+ 
+ /**
+@@ -1159,21 +1176,82 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+     }))
+   }
+ 
++  /**
++   * Whether the rows in the database already hold everything before a stream's change. Only
++   * then may the saved position move with it: a tab that loads later resumes there and never
++   * asks for what is missing. `unverified` saves rows like a build without this check does,
++   * and leaves the position marked as one not to resume from.
++   */
++  private async judgeStreamWrite(
++    collectionId: string,
++    tx: PersistedTx,
++    driver: SQLiteDriver,
++  ): Promise<`apply` | `skip` | `unverified`> {
++    const write = findStreamPositionWrite(tx.collectionMetadataMutations)
++    if (!write) return `apply`
++    if (tx.resumeFrom === undefined) return `unverified`
++
++    const rows = await driver.query<{ value: string }>(
++      `SELECT value FROM collection_metadata WHERE collection_id = ? AND key = ?`,
++      [collectionId, STREAM_POSITION_KEY],
++    )
++    const stored = rows[0] && deserializePersistedRowValue(rows[0].value)
++    const saved = toStreamPoint(stored)
++    const next = toStreamPoint(write.type === `set` ? write.value : undefined)
++    const goesBack =
++      saved !== undefined &&
++      next !== undefined &&
++      compareStreamPoints(next, saved) < 0
++
++    if (tx.truncate) {
++      return goesBack && isVerifiedPosition(stored) ? `skip` : `apply`
++    }
++    if (goesBack) return `skip`
++    if (!saved) return tx.resumeFrom === null ? `apply` : `skip`
++    if (!isVerifiedPosition(stored)) return `unverified`
++    return tx.resumeFrom !== null &&
++      compareStreamPoints(saved, tx.resumeFrom) >= 0
++      ? `apply`
++      : `skip`
++  }
++
+   async applyCommittedTx(collectionId: string, tx: PersistedTx): Promise<void> {
+     const tableMapping = await this.ensureCollectionReady(collectionId)
+     const collectionTableSql = quoteIdentifier(tableMapping.tableName)
+     const tombstoneTableSql = quoteIdentifier(tableMapping.tombstoneTableName)
+ 
+     await this.runInTransaction(async (transactionDriver) => {
+-      const alreadyApplied = await transactionDriver.query<{ applied: number }>(
+-        `SELECT 1 AS applied
++      // Tabs number their writes on their own, so another write may have this number already.
++      let seq = tx.seq
++      const taken = await transactionDriver.query(
++        `SELECT 1
+          FROM applied_tx
+          WHERE collection_id = ? AND term = ? AND seq = ?
+          LIMIT 1`,
+         [collectionId, tx.term, tx.seq],
+       )
++      if (taken.length > 0) {
++        const written = await transactionDriver.query<{
++          last_seq: number
++          has_tx: number
++        }>(
++          `SELECT MAX(seq) AS last_seq, MAX(tx_id = ?) AS has_tx
++           FROM applied_tx
++           WHERE collection_id = ? AND term = ?`,
++          [tx.txId, collectionId, tx.term],
++        )
++        if (written[0]!.has_tx) {
++          return
++        }
++        seq = written[0]!.last_seq + 1
++      }
+ 
+-      if (alreadyApplied.length > 0) {
++      const verdict = await this.judgeStreamWrite(
++        collectionId,
++        tx,
++        transactionDriver,
++      )
++      if (verdict === `skip`) {
+         return
+       }
+ 
+@@ -1326,7 +1404,11 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+             [
+               collectionId,
+               metadataMutation.key,
+-              serializePersistedRowValue(metadataMutation.value),
++              serializePersistedRowValue(
++                metadataMutation.key === STREAM_POSITION_KEY
++                  ? markPosition(metadataMutation.value, verdict === `apply`)
++                  : metadataMutation.value,
++              ),
+             ],
+           )
+         }
+@@ -1367,7 +1449,7 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+         [
+           collectionId,
+           tx.term,
+-          tx.seq,
++          seq,
+           tx.txId,
+           nextRowVersion,
+           replayDelta ? stableStringify(replayDelta) : null,
+@@ -1389,10 +1471,19 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
+       [collectionId],
+     )
+ 
+-    return rows.map((row) => ({
+-      key: row.key,
+-      value: deserializePersistedRowValue(row.value),
+-    }))
++    // Without a position the stream starts over and replaces the rows, which stay readable
++    // until then. That repairs a database that lost changes to an older build.
++    return rows
++      .map((row) => ({
++        key: row.key,
++        value: deserializePersistedRowValue(row.value) as unknown,
++      }))
++      .filter(
++        ({ key, value }) =>
++          key !== STREAM_POSITION_KEY ||
++          !toStreamPoint(value) ||
++          isVerifiedPosition(value),
++      )
+   }
+ 
+   async scanRows(
+@@ -2018,6 +2109,11 @@ export class SQLiteCorePersistenceAdapter implements PersistenceAdapter {
           WHERE collection_id = ?`,
          [collectionId],
        )

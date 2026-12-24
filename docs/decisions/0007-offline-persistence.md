@@ -40,6 +40,31 @@ We patch the SQLite core's schema reset to delete that collection's sync metadat
 same transaction as its cached rows. Otherwise Electric resumes after the removed rows
 instead of fetching a new snapshot. Other collections and the outbox stay intact.
 
+**A saved position never passes a change the device lacks.** Every tab runs its own Electric
+stream but they share one database, and a tab that loads resumes from the position saved there.
+Version 0.2.23 of the package numbers writes per tab and silently drops the second of two with
+the same number. That could be an edit, and the next write then moved the position past it, so
+the device kept the old text for good, and typing in it replaced the newer text on the server.
+Our patch to the SQLite core gives each stream write the position it continues from:
+
+- A write is saved only on top of rows that already hold everything before it. An older one is
+  skipped, and so is one that would leave a gap (updates carry just the changed columns). A tab
+  that loads later resumes from the older position and fetches the rest.
+- A number that is taken is replaced by the next free one. The same transaction still counts once.
+- A write the database refuses is tried again with the next one, in order, and holds the
+  position back until then.
+- A tab shows a change it hears of from another tab only when it follows from what it has.
+  Otherwise an older edit could replace a newer one on screen.
+- Positions saved this way carry a mark (`gapless`), and one without it is not resumed from. The
+  rows stay readable, offline too, until a new snapshot replaces them. This repairs databases
+  that lost edits before the patch: each collection is downloaded once more, including on
+  Android, which has a single writer and never had the fault. It also repairs what a tab still
+  running an older build writes. The outbox is separate and keeps its writes.
+
+An edit already queued from old text is still sent and wins (last write wins, below); version
+history (ADR 0022) keeps the text it replaced. Later versions of the package send stream writes
+through one leader tab, so this part of the patch should go when we upgrade.
+
 **HTTP development uses short polls.** With six or more collections, live long polls occupy all six
 HTTP/1.1 browser connections to the dev server. Lazy pages, HMR and writes then wait for a
 20-second sync timeout. `lib/shapeFetch.ts` makes live requests to an HTTP development
