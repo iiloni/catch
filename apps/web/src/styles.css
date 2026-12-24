@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./base.css";
 
 /* BlockNote's shadcn UI is built from Tailwind classes. */
 @source "../node_modules/@blocknote/shadcn";
@@ -113,30 +114,9 @@
   --gallery-opacity: 1;
 }
 
-/* Android uses touch scrolling, including inside editors, sheets and menus. */
-:root[data-platform="android"],
-:root[data-platform="android"] * {
-  scrollbar-width: none;
-}
-:root[data-platform="android"]::-webkit-scrollbar,
-:root[data-platform="android"] *::-webkit-scrollbar {
-  display: none;
-}
-:root[data-platform="android"] [data-slot="scroll-area-scrollbar"] {
-  display: none;
-}
-
 /* The page's scrollbar would sit at the screen's right edge, beside the note. */
 :root[data-note-pane] {
   scrollbar-width: none;
-}
-
-:root[data-theme="light"] {
-  color-scheme: light;
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
 }
 
 /*
@@ -379,21 +359,8 @@
   mask-image: linear-gradient(to top, black 0%, black 35%, transparent 100%);
 }
 
-/*
- * Sonner gives every toast its column's full width (the whole screen on phones). Size each
- * to its text and center it; the extra attribute outranks Sonner's own injected rules.
- */
-[data-sonner-toaster][data-y-position] [data-sonner-toast] {
-  left: 0;
-  right: 0;
-  width: fit-content;
-  max-width: 100%;
-  margin-inline: auto;
-}
-/* Phones pin the column between side offsets; its full width would overhang the right one. */
 @media (max-width: 600px) {
   [data-sonner-toaster][data-y-position] {
-    width: auto;
     /* A toast on screen follows the header as it turns into pills and back. */
     transition: top 300ms var(--ease-emphasized);
   }
@@ -402,23 +369,6 @@
 @media (min-width: 601px) {
   [data-sonner-toaster][data-y-position][data-x-position="center"] {
     left: calc((100% - var(--note-pane)) / 2);
-  }
-}
-
-@layer base {
-  * {
-    @apply border-border outline-ring/50;
-  }
-  html {
-    -webkit-tap-highlight-color: transparent;
-  }
-  body {
-    @apply bg-background font-sans text-foreground antialiased;
-    overscroll-behavior-y: none;
-  }
-  button:not(:disabled),
-  a[href] {
-    cursor: pointer;
   }
 }
 
@@ -919,9 +869,7 @@
  * slide a short way in the direction of travel while cross-fading. Snapshots move instead
  * of the page itself, so fixed headers and the dock are unaffected.
  */
-::view-transition {
-  background: var(--background);
-}
+
 /* Gentle start, long soft finish, no overshoot. Matches EASE_EMPHASIZED in lib/motion.ts. */
 :root {
   --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);

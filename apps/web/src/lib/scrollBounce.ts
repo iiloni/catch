@@ -3,7 +3,7 @@ import { animate, motionValue } from 'motion/react';
 /**
  * How far the page sits past the scroll edge it was flung into: down at the top, up at the
  * bottom. The page and its large title share it. The browser's own overscroll is off
- * (`overscroll-behavior` in `styles.css`), so a fling would otherwise stop dead at the edge.
+ * (`overscroll-behavior` in `base.css`), so a fling would otherwise stop dead at the edge.
  */
 export const pageBounceY = motionValue(0);
 
