@@ -4,7 +4,7 @@ import { env } from '../env';
 import { requireUser } from '../lib/requireUser';
 
 /** Columns clients may sync. Server-only columns (search vectors) stay out. */
-const SHAPES: Record<string, { table: string; columns: string[] }> = {
+export const SHAPES: Record<string, { table: string; columns: string[] }> = {
   'note-history': {
     table: 'note_history',
     columns: [

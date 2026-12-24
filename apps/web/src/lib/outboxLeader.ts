@@ -103,7 +103,7 @@ export class OutboxLeader implements LeaderElection {
  * library lets them go while it still reads the older ones, and after it failed to, so an
  * edit could reach the server before the edit it replaces and lose to it. Call it as soon as
  * the executor is made: it wraps two private methods, the only place to learn of the read.
- * `open` rejects when the outbox cannot be opened, which the library takes for an empty one.
+ * `open` rejects when the outbox cannot be opened.
  */
 export function readOutboxFirst(executor: OfflineExecutor, open: () => Promise<void>) {
   let unread: Promise<void> | null = null;
