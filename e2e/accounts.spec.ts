@@ -84,11 +84,12 @@ test('accounts signed in together keep their own notes and switch by tap or swip
     first,
   );
   await page.goto(`/?note=${noteId}&account=${firstId}`);
+  // Before the editor, which can take longer to load than the message stays.
+  await expect(page.getByText(`Switched to ${first}`)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole('dialog').getByRole('textbox')).toContainText('First account note', {
     timeout: 30_000,
   });
   expect(page.url()).toBe(new URL(`/u/1/?note=${noteId}`, page.url()).href);
-  await expect(page.getByText(`Switched to ${first}`)).toBeVisible();
 });
 
 test('tabs show different accounts side by side, and signing one out leaves the rest', async ({
