@@ -128,28 +128,37 @@ test('opening previews reveals the dock and closing them allows it to hide again
   await expectDock(page, true);
   const entrance = page.evaluate(
     () =>
-      new Promise<Array<{ dockMiddle: number; clipBottom: number }>>((resolve, reject) => {
-        const samples: Array<{ dockMiddle: number; clipBottom: number }> = [];
-        let start: number | undefined;
+      new Promise<{
+        hiddenMiddle: number;
+        frames: Array<{ dockMiddle: number; clipBottom: number }>;
+      }>((resolve, reject) => {
+        const frames: Array<{ dockMiddle: number; clipBottom: number }> = [];
+        let hiddenMiddle = 0;
+        let still = 0;
         let frame = 0;
         const timeout = setTimeout(() => {
           cancelAnimationFrame(frame);
           reject(new Error('Did not capture the preview entrance'));
         }, 10_000);
-        function capture(time: number) {
+        function capture() {
           const panel = document.querySelector('[data-link-overlay]');
           const dock = document.querySelector('[data-dock]');
-          if (panel?.parentElement && dock) {
-            start ??= time;
+          if (dock) {
             const bounds = dock.getBoundingClientRect();
-            samples.push({
-              dockMiddle: bounds.top + bounds.height / 2,
-              clipBottom: panel.parentElement.getBoundingClientRect().bottom,
-            });
-            if (time - start >= 600) {
-              clearTimeout(timeout);
-              resolve(samples);
-              return;
+            const dockMiddle = bounds.top + bounds.height / 2;
+            if (panel?.parentElement) {
+              still = dockMiddle === frames.at(-1)?.dockMiddle ? still + 1 : 0;
+              frames.push({
+                dockMiddle,
+                clipBottom: panel.parentElement.getBoundingClientRect().bottom,
+              });
+              if (dockMiddle < hiddenMiddle && still >= 5) {
+                clearTimeout(timeout);
+                resolve({ hiddenMiddle, frames });
+                return;
+              }
+            } else {
+              hiddenMiddle = dockMiddle;
             }
           }
           frame = requestAnimationFrame(capture);
@@ -158,13 +167,20 @@ test('opening previews reveals the dock and closing them allows it to hide again
       }),
   );
   await underlay.click();
-  const frames = await entrance;
+  const { hiddenMiddle, frames } = await entrance;
   await testInfo.attach('preview-entrance', {
-    body: JSON.stringify(frames),
+    body: JSON.stringify({ hiddenMiddle, frames }),
     contentType: 'application/json',
   });
-  expect(frames.length).toBeGreaterThan(3);
-  expect(frames[0].dockMiddle - frames.at(-1)!.dockMiddle).toBeGreaterThan(24);
+  const restingMiddle = frames.at(-1)!.dockMiddle;
+  expect(hiddenMiddle - restingMiddle).toBeGreaterThan(24);
+  // The dock keeps time while the panel mounts, so on a busy machine it is already part of the
+  // way up in the panel's first frame. How many frames follow depends on the machine too, but a
+  // dock that jumped would have none in between.
+  const between = frames.filter(
+    ({ dockMiddle }) => dockMiddle < hiddenMiddle - 1 && dockMiddle > restingMiddle + 1,
+  );
+  expect(between.length).toBeGreaterThan(0);
   for (const frame of frames) {
     expect(Math.abs(frame.clipBottom - frame.dockMiddle)).toBeLessThan(1);
   }
