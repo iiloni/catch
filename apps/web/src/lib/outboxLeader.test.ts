@@ -666,6 +666,27 @@ describe('taking the outbox over', () => {
       expect(tab.rows.get('synced')).toMatchObject(both);
     });
 
+    it.each([false, true])(
+      'hides a row whose creation was refused, though it was changed since (after a reload: %s)',
+      async (reloads) => {
+        const stored = new Map<string, string>();
+        const first = openTab(stored, true, ({ setReachable }) => setReachable(false));
+        await first.executor.waitForInit();
+        void first
+          .change(() => void first.rows.insert({ id: 'made', text: 'refused' }))
+          .catch(() => {});
+        void first.update('made', { color: 'blue' }).catch(() => {});
+        await vi.waitFor(() => expect(stored.size).toBe(2));
+        const tab = reloads ? await reload({ stored, next: first } as never) : first;
+        expect(tab.rows.has('made')).toBe(true);
+        tab.refuse('refused');
+        disconnectAfterNext(tab);
+        reconnect(tab);
+        await vi.waitFor(() => expect(stored.size).toBe(1));
+        await vi.waitFor(() => expect(tab.rows.has('made')).toBe(false));
+      },
+    );
+
     it('goes back from a refused change to a row that streamed while it was queued', async () => {
       const tab = openTab(new Map(), true, ({ setReachable }) => setReachable(false));
       await tab.executor.waitForInit();

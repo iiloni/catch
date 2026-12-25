@@ -346,20 +346,18 @@ export async function dropRefused(
   const [refused, ...later] = queue.slice(place);
   const corrected = new Set<OfflineTransaction>();
   for (const update of refused?.mutations ?? []) {
-    if (update.type !== 'update' || accepted.has(update.globalKey)) continue;
+    if (accepted.has(update.globalKey)) continue;
+    if (update.type === 'insert') hideEdits(update, later);
+    if (update.type !== 'update') continue;
     // What the server has, as far as this device knows: also what it took and has not streamed.
-    const { syncedData, pendingSyncedTransactions, transactions } = update.collection._state;
+    const { syncedData, transactions } = update.collection._state;
     const taken = transactions.get(overlayId(update.globalKey))?.mutations[0];
     const row: Record<string, unknown> = {
       ...update.original,
       ...syncedData.get(update.key),
       ...taken?.modified,
     };
-    // Rows that streamed wait here for as long as any write to their collection is queued.
-    for (const { operations } of pendingSyncedTransactions)
-      for (const operation of operations)
-        if ('value' in operation && operation.type !== 'delete' && operation.key === update.key)
-          Object.assign(row, operation.value);
+    for (const value of waitingRows(update)) Object.assign(row, value);
     // What is still shown as taken has not streamed, so it is newer than those.
     Object.assign(row, taken?.changes);
     const before = Object.fromEntries(
@@ -377,6 +375,31 @@ export async function dropRefused(
     }
   }
   await storeAgain(executor, corrected);
+}
+
+/** What has streamed of a row, which waits for as long as any write to its collection is queued. */
+function waitingRows({ collection, key }: PendingMutation): object[] {
+  return collection._state.pendingSyncedTransactions.flatMap(({ operations }) =>
+    operations.flatMap((operation) =>
+      'value' in operation && operation.type !== 'delete' && operation.key === key
+        ? [operation.value]
+        : [],
+    ),
+  );
+}
+
+/** Has later edits not show a row whose creation was refused, unless the server has it anyway. */
+function hideEdits(creation: PendingMutation, later: readonly OfflineTransaction[]) {
+  const { syncedData, transactions } = creation.collection._state;
+  if (syncedData.has(creation.key) || waitingRows(creation).length > 0) return;
+  if (transactions.has(overlayId(creation.globalKey))) return;
+  for (const { mutations } of later) {
+    const edit = mutations.find(({ globalKey }) => globalKey === creation.globalKey);
+    if (!edit) continue;
+    // One that makes the row anew.
+    if (edit.type === 'insert') return;
+    edit.optimistic = false;
+  }
 }
 
 /**
