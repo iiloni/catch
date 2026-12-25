@@ -131,14 +131,10 @@ async function waitForPendingWritesStored(page: Page) {
   });
 }
 
-test('a pre-protocol server asks for a server update without blocking settings', async ({
-  page,
-}) => {
+test('an old server asks for a server update without blocking settings', async ({ page }) => {
   await signUp(page);
   await createNote(page, 'Local note');
-  await page.route('**/api/compatibility', (route) =>
-    route.fulfill({ status: 404, body: 'Not found' }),
-  );
+  await page.route('**/api/compatibility', (route) => route.fulfill({ json: { min: 1, max: 1 } }));
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(page.getByRole('button', { name: /^Server update required/ })).toBeVisible();
   await page.goto('/settings/update');

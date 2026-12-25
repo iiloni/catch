@@ -569,6 +569,7 @@ describe('discarding a blocked change', () => {
   });
 
   it('leaves the files of a note that gets through after all', async () => {
+    const { discardBlocked } = await import('./discardBlocked');
     const { notesCollection, attachmentsCollection } = collections;
     const refusal = await answer(403, { refused: false });
     mocks.request.mockRejectedValueOnce(refusal);
@@ -583,7 +584,7 @@ describe('discarding a blocked change', () => {
     );
     retry();
     await vi.waitFor(() => expect(sent()).toHaveLength(2));
-    const discarding = discard();
+    const discarding = discardBlocked(blocked()?.id ?? '');
     accept();
     await discarding;
     await isDone();

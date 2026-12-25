@@ -85,3 +85,35 @@ it('signs up with an invite link pasted into the form', async () => {
     { headers: { 'X-Catch-Invite': token } },
   );
 });
+
+it('follows an invite link opened over the page', async () => {
+  const LoginPage = Route.options.component;
+  if (!LoginPage) throw new Error('Login component missing');
+  await act(async () => {
+    render(<LoginPage />);
+  });
+  fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'new@example.com' } });
+  const open = (hash: string) =>
+    act(async () => {
+      window.history.replaceState(null, '', hash);
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+  await open('#invite=cut-short');
+  expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
+
+  const token = `${'aB3_-'.repeat(8)}xyz`;
+  await open(`#invite=${token}`);
+  expect(screen.getByText(/You have been invited/)).toBeInTheDocument();
+  expect(screen.queryByLabelText('Invite link')).not.toBeInTheDocument();
+  // What was typed before the link was opened stays.
+  expect(screen.getByLabelText('Email')).toHaveValue('new@example.com');
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password123' } });
+  auth.signUp.mockResolvedValueOnce({ error: { message: 'Stop here' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+  await screen.findByText('Stop here');
+  expect(auth.signUp).toHaveBeenCalledWith(
+    { email: 'new@example.com', password: 'password123', name: '' },
+    { headers: { 'X-Catch-Invite': token } },
+  );
+  window.history.replaceState(null, '', '/');
+});

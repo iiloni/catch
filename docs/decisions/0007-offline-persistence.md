@@ -64,8 +64,14 @@ nothing more, once a stream has caught up, until those rows are there.
 
 If the device's rows cannot be read, or are not there after ten seconds while the server answers,
 the collection starts over without the device: that page takes all rows from the server and saves
-none, and the next page tries the device again. Offline it waits on, since the device's rows are
-all there is.
+none, and the next page tries the device again. Offline, or while sync is paused because the app and
+the server are too far apart or the session ended, it waits on, since the device's rows are all
+there is.
+
+**In the Android app a page has one connection object, and clears up after the page before it.**
+Native connections outlive a page load. One left in the middle of a save keeps its transaction open,
+and closing it then would lock the database until the app's process ends, so `nativeConnections`
+rolls back first. A second connection object would close the first one's databases.
 
 **Shape reads skip the browser's cache.** Electric answers as if for a CDN, for up to a week. A page
 that started again from the same offset got the answer an earlier start had, "up to date" without

@@ -1197,8 +1197,11 @@ export async function clearLocalData() {
   if (user) await clearIncomingShares(user.id);
   if (user) await forgetVault(user.id);
   if (user) await deleteHistoryStorage(user.id);
-  await database?.destroy();
-  if (user) deleteOutbox(user.id);
+  try {
+    await database?.destroy();
+  } finally {
+    if (user) deleteOutbox(user.id);
+  }
 }
 
 /**
