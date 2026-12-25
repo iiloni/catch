@@ -69,13 +69,16 @@ test('an incompatible server pauses sync, retains queued edits through reload, a
 
   // The initial bootstrap is still cached: rejection of this write tests the upgrade race.
   const updatePrompt = page.getByRole('dialog', { name: 'Update required to sync' });
-  await Promise.all([
-    createNote(page, 'Queued during upgrade'),
-    (async () => {
-      await expect(updatePrompt).toBeVisible();
-      await updatePrompt.getByRole('button', { name: 'Keep working offline' }).click();
-    })(),
-  ]);
+  // Not `createNote`: it ends by looking for the card, which the open dialog hides from roles.
+  const composer = page.getByRole('region', { name: 'New note', exact: true });
+  await page.getByRole('button', { name: 'New note' }).click();
+  await expect(composer.getByRole('textbox')).toBeFocused();
+  await page.keyboard.type('Queued during upgrade');
+  await page.getByRole('button', { name: 'Save note' }).click();
+  // The app holds the dialog back while a note is open, however long writing it takes.
+  await expect(composer).toBeHidden();
+  await expect(updatePrompt).toBeVisible();
+  await updatePrompt.getByRole('button', { name: 'Keep working offline' }).click();
   const paused = page.getByRole('button', { name: /^App update required/ });
   await expect(paused).toBeVisible();
   await expect(card(page, 'Queued during upgrade')).toBeVisible();
