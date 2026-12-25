@@ -112,4 +112,26 @@ describe('shapeRoutes', () => {
     expect(refused.status).toBe(401);
     expect(refused.headers.get('cache-control')).toBe('no-store');
   });
+
+  it.each([401, 403])(
+    'does not pass off a %s from Electric as the end of the session',
+    async (status) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.stubGlobal(
+        'fetch',
+        vi.fn<typeof fetch>().mockResolvedValue(new Response('{"message":"no"}', { status })),
+      );
+      const answer = await new Hono<AppEnv>()
+        .use(async (c, next) => {
+          c.set('user', { id: 'user' } as AppEnv['Variables']['user']);
+          await next();
+        })
+        .route('/shapes', shapeRoutes)
+        .request('/shapes/notes?offset=-1');
+      expect(answer.status).toBe(502);
+      expect(answer.headers.get('cache-control')).toBe('no-store');
+      // The secret is in the address it was asked at.
+      expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('secret=');
+    },
+  );
 });
