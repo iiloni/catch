@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { type APIResponse, expect, type Locator, type Page, test } from './fixtures';
 
@@ -349,9 +350,19 @@ export async function moveNote(page: Page, title: string, destination = 'New Def
   return dialog;
 }
 
+/** How far (px) a finger moves before Chrome takes its touch for a drag. */
+const TOUCH_SLOP = 15;
+
 /**
  * A touch drag from a point, moved in steps. Android uses real touch input; desktop browsers
  * dispatch the same touch events to the element under the point.
+ *
+ * Chrome keeps real touch moves from the page until they leave its slop, and takes a frame or
+ * more to reply to each. A swipe that waited for those replies on a busy machine passed for a
+ * finger held still, and picked up the card under it (`LONG_PRESS_MS`) instead of scrolling. So
+ * steps within the slop wait only for their own time. The later ones wait for the reply too, or
+ * Chrome merges them. None goes out before its time: Chrome scrolls short on a move from the
+ * future.
  */
 export async function beginSwipe(page: Page, isMobile: boolean, x = 260, y = 60) {
   await waitForPageTransition(page);
@@ -391,11 +402,16 @@ export async function beginSwipe(page: Page, isMobile: boolean, x = 260, y = 60)
   return {
     async move(dx: number, dy = 0) {
       const from = offset;
+      const withinSlop: Promise<void>[] = [];
       for (const fraction of [0.03, 0.06, 0.1, 0.2, 0.4, 0.6, 0.8, 1]) {
         timestamp += 0.016;
         offset = { x: from.x + (dx - from.x) * fraction, y: from.y + (dy - from.y) * fraction };
-        await send('touchMove');
+        if (touch) await sleep(Math.max(0, timestamp * 1000 - Date.now()));
+        const step = send('touchMove');
+        if (touch && Math.hypot(offset.x, offset.y) <= TOUCH_SLOP) withinSlop.push(step);
+        else await step;
       }
+      await Promise.all(withinSlop);
       await page.evaluate(
         () =>
           new Promise<void>((resolve) =>
