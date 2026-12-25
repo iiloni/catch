@@ -142,9 +142,16 @@ test('an edit the server has is kept when the note is next edited offline', asyn
   const after = await openNote(reopened, 'Trip');
   await caretToEnd(after.getByText('AAA'));
   await reopened.keyboard.type(' CCC');
-  await expect(
-    reopened.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ }),
-  ).toBeVisible();
+  await expect(after.getByText('Saved on this device')).toBeVisible();
+  // The edit is in the queue by then, not only typed.
+  await expect
+    .poll(() =>
+      reopened.evaluate(async () => {
+        const { getSyncStatus } = await import('/src/lib/syncStatus.ts');
+        return getSyncStatus().pending;
+      }),
+    )
+    .toBeGreaterThan(0);
 
   const sent = reopened.waitForResponse(
     (response) =>
