@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   createTagSchema,
   normalizeSecondaryTags,
@@ -260,17 +261,22 @@ export const noteTagRoutes = new Hono<AppEnv>()
           .set({ color: 'default', updatedAt: sql`${notes.updatedAt}` })
           .where(and(eq(notes.id, id), eq(notes.userId, userId)));
       }
-      await tx
-        .insert(noteTags)
-        .values({ id, userId, primaryTagId, secondaryTagIds })
-        .onConflictDoUpdate({
-          target: noteTags.id,
-          set: { primaryTagId, secondaryTagIds },
-          setWhere: eq(noteTags.userId, userId),
-        });
+      const unchanged =
+        current?.primaryTagId === primaryTagId &&
+        isDeepStrictEqual(current.secondaryTagIds, secondaryTagIds);
+      if (!unchanged)
+        await tx
+          .insert(noteTags)
+          .values({ id, userId, primaryTagId, secondaryTagIds })
+          .onConflictDoUpdate({
+            target: noteTags.id,
+            set: { primaryTagId, secondaryTagIds },
+            setWhere: eq(noteTags.userId, userId),
+          });
       // The primary tag gives the note its color, which its readers see too.
       await refreshSharedNote(tx, id, userId);
-      return txid(tx);
+      // Electric streams nothing of a row that stays the same, so there is nothing to wait for.
+      return unchanged ? null : txid(tx);
     });
     return c.json({ txid: result });
   });

@@ -139,7 +139,7 @@ state, so cached notes stay readable and editable while the sign-in indicator is
 **Replays are safe.** A write can reach the server twice, when a response is lost or the
 stream is slow to confirm it. Creating a note or column whose id the user already has, and
 deleting one that is gone, return `{ txid: null }` (`txidResponseSchema`): already done,
-nothing new to wait for. A PATCH of a missing row stays a 404, which drops that change.
+nothing new to wait for. So does setting a note's tags to what they are. A PATCH of a missing row stays a 404, which drops that change.
 Creating a note with another user's id is a 409.
 
 **Last write wins, per field.** An update sends only the fields it changed, so edits to
