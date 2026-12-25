@@ -39,6 +39,116 @@ test('notes are created, edited, and synced across tabs', async ({ page, context
   await expect(card(page, 'Groceries')).toContainText('Oat milk and eggs', crossTab);
 });
 
+test('a reload shows an edit that two tabs were saving at the same time', async ({
+  page,
+  context,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The device database works the same in every layout.');
+  test.setTimeout(120_000);
+  const crossTab = { timeout: 20_000 };
+  const shape = /\/api\/shapes\/notes\?/;
+  // Tabs number their writes to the shared database, and a busy one learns of the other's
+  // too late. Here neither hears of them at all.
+  await context.addInitScript(() => {
+    const post = BroadcastChannel.prototype.postMessage;
+    BroadcastChannel.prototype.postMessage = function (message) {
+      if (message?.payload?.type !== 'tx:committed') post.call(this, message);
+    };
+  });
+  /** Holds a tab's reads of the notes until it is released. */
+  async function hold(tab: Page) {
+    let release = () => {};
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    await tab.route(shape, async (route) => {
+      held = true;
+      await released;
+      await route.fallback();
+    });
+    await expect.poll(() => held, crossTab).toBe(true);
+    return release;
+  }
+  function countReads(tab: Page) {
+    let reads = 0;
+    tab.on('response', (response) => {
+      if (shape.test(response.url())) reads++;
+    });
+    return () => reads;
+  }
+
+  await signUp(page);
+  await createNote(page, 'Groceries', 'Oat milk');
+  const otherTab = await context.newPage();
+  await otherTab.goto('/');
+  await expect(card(otherTab, 'Groceries')).toContainText('Oat milk', crossTab);
+  const dialog = await openNote(otherTab, 'Groceries');
+
+  // The first tab saves its position a few times, so its numbers run ahead.
+  const releaseOther = await hold(otherTab);
+  const firstReads = countReads(page);
+  await expect.poll(firstReads, crossTab).toBeGreaterThan(3);
+  await hold(page);
+
+  const accepted = otherTab.waitForResponse(
+    (response) => response.request().method() === 'PATCH' && response.ok(),
+    crossTab,
+  );
+  await dialog.getByText('Oat milk').click();
+  await otherTab.keyboard.type(' and eggs');
+  await accepted;
+
+  // The other tab saves the edit under a number the first one took, then positions after it.
+  const otherReads = countReads(otherTab);
+  releaseOther();
+  await expect.poll(otherReads, crossTab).toBeGreaterThan(firstReads() + 5);
+  await otherTab.close();
+
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+  await page.reload();
+  await expect(card(page, 'Groceries')).toContainText('and eggs', crossTab);
+});
+
+test('a note made elsewhere opens by its address just after an earlier start', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'What a page knows of its notes as it starts does not depend on the layout.');
+  test.slow();
+  const shapes = (url: string) => new URL(url).pathname === '/api/shapes/notes';
+  await signUp(page);
+  // A start that goes on from the place the device saved, as the next one does.
+  let resumed = '';
+  await expect(async () => {
+    const asked = page.waitForRequest((request) => shapes(request.url()), { timeout: 10_000 });
+    await page.reload();
+    const request = await asked;
+    expect(new URL(request.url()).searchParams.get('offset')).toBe('0_inf');
+    const answer = await request.response();
+    expect(answer?.headers()).toHaveProperty('electric-up-to-date');
+    resumed = request.url();
+  }).toPass();
+
+  const token = await page.evaluate(() => localStorage.getItem('catch-auth-token'));
+  const id = crypto.randomUUID().replace(/^(.{14})./, '$17');
+  const headers = { Authorization: `Bearer ${token}` };
+  const made = await page.request.post('/api/notes', {
+    headers,
+    data: { id, content: [{ type: 'paragraph', content: 'From the phone' }] },
+  });
+  expect(made.ok()).toBe(true);
+  // Asked for outside the page, so its cache has no part in this.
+  await expect
+    .poll(async () => (await page.request.get(resumed, { headers })).text())
+    .toContain(id);
+
+  await page.goto(`/?note=${id}`);
+  const editor = page.getByRole('dialog', { name: 'Edit note' });
+  await expect(editor.getByRole('textbox')).toContainText('From the phone', { timeout: 15_000 });
+});
+
 test('swiping the quick-note handle up expands after the release threshold', async ({
   page,
   isMobile,

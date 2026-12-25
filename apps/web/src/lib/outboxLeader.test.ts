@@ -4,7 +4,7 @@ import {
   type StorageAdapter,
   startOfflineExecutor,
 } from '@tanstack/offline-transactions';
-import { createCollection } from '@tanstack/react-db';
+import { createCollection, createTransaction, type Transaction } from '@tanstack/react-db';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOutboxStorage } from './localStore';
@@ -15,7 +15,9 @@ import {
   RELOAD_CHECKS,
   RELOAD_MS,
   readOutboxFirst,
+  takeOut,
 } from './outboxLeader';
+import { overlayId } from './takenWrites';
 
 type Request = { signal?: AbortSignal; grant: () => void };
 
@@ -176,6 +178,11 @@ describe('the tab that keeps the outbox', () => {
 
 describe('taking the outbox over', () => {
   type Row = { id: string; text?: string; color?: string; size?: string };
+  /** What the server has taken of the synced row, for the tabs that open from here on. */
+  let taken: Partial<Row> | null = null;
+  beforeEach(() => {
+    taken = null;
+  });
 
   /** A tab with the library's real executor, on the device's one outbox. */
   function openTab(
@@ -190,6 +197,7 @@ describe('taking the outbox over', () => {
       keys: async () => [...stored.keys()],
       clear: async () => stored.clear(),
     };
+    let stream = (_: Row) => {};
     const rows = createCollection<Row, string>({
       id: 'rows',
       getKey: (row) => row.id,
@@ -200,14 +208,70 @@ describe('taking the outbox over', () => {
           write({ type: 'insert', value: { id: 'synced', text: 'old', color: 'none' } });
           commit();
           markReady();
+          stream = (value) => {
+            begin();
+            write({ type: 'update', value });
+            commit();
+          };
         },
       },
     });
+    let streamOther = (_: Row) => {};
+    const others = createCollection<Row, string>({
+      id: 'others',
+      getKey: (row) => row.id,
+      startSync: true,
+      sync: {
+        sync: ({ begin, write, commit, markReady }) => {
+          begin();
+          write({ type: 'insert', value: { id: 'other', text: 'old' } });
+          commit();
+          markReady();
+          streamOther = (value) => {
+            begin();
+            write({ type: 'update', value });
+            commit();
+          };
+        },
+      },
+    });
+    const overlays: Transaction[] = [];
+    /** Shows a change to the row that the server has taken, as `TakenWrites` does. */
+    const showTaken = (collection: typeof rows) => {
+      if (!taken) return;
+      const row = collection.get('synced');
+      const globalKey = 'KEY::rows/synced';
+      const overlay = createTransaction({
+        id: overlayId(globalKey),
+        autoCommit: false,
+        mutationFn: async () => {},
+      });
+      overlay.isPersisted.promise.catch(() => {});
+      overlay.rollback = () => overlay;
+      overlay.createdAt = new Date(-1);
+      overlay.applyMutations([
+        {
+          type: 'update',
+          key: 'synced',
+          globalKey,
+          original: row,
+          modified: { ...row, ...taken },
+          changes: taken,
+          collection,
+          optimistic: true,
+        } as never,
+      ]);
+      collection._state.transactions.set(overlay.id, overlay);
+      collection._state.recomputeOptimisticState(true);
+      overlays.push(overlay);
+    };
     const sent: string[] = [];
     /** The rows as they were sent, for collections whose rows are sent whole. */
     const whole: Partial<Row>[] = [];
     let reachable = true;
     let refused: string[] = [];
+    let accepted: ReadonlySet<string> | undefined;
+    let dropsAfter = Infinity;
     let goOnline = () => {};
     let answered = Promise.resolve();
     const hold = () => {
@@ -220,19 +284,26 @@ describe('taking the outbox over', () => {
     const push: OfflineConfig['mutationFns'][string] = async ({ transaction }) => {
       await answered;
       if (!reachable) throw new Error('Server unreachable');
-      for (const { key, modified } of transaction.mutations) {
+      const took = new Set<string>();
+      for (const { key, globalKey, modified } of transaction.mutations) {
+        if (took.size === dropsAfter) {
+          dropsAfter = Infinity;
+          takeOut(executor, transaction, took);
+          throw new Error('The connection dropped');
+        }
+        took.add(globalKey);
         sent.push(String(key));
         const { text, color, size } = modified as Row;
         whole.push({ text, color, ...(size && { size }) });
         if ([text, color].some((value) => value && refused.includes(value))) {
-          await dropRefused(executor, transaction.id);
+          await dropRefused(executor, transaction.id, accepted);
           throw new NonRetriableError('Refused');
         }
       }
     };
     const leader = new OutboxLeader('outbox');
     const executor = startOfflineExecutor({
-      collections: { rows },
+      collections: { rows, others },
       mutationFns: { push },
       storage,
       leaderElection: leader,
@@ -247,14 +318,26 @@ describe('taking the outbox over', () => {
       },
     });
     let readable = true;
-    readOutboxFirst(executor, async () => {
-      if (!readable) throw new Error('Unopened');
-    });
+    readOutboxFirst(
+      executor,
+      async () => {
+        if (!readable) throw new Error('Unopened');
+      },
+      { restore: async () => showTaken(rows), shown: () => overlays },
+    );
     const setReadable = (value: boolean) => {
       readable = value;
     };
     const refuse = (...values: string[]) => {
       refused = values;
+    };
+    /** The server has these rows of the write it refuses. */
+    const accept = (...globalKeys: string[]) => {
+      accepted = new Set(globalKeys);
+    };
+    /** The next write gets this many of its changes to the server, and no answer for the rest. */
+    const dropAfter = (changes: number) => {
+      dropsAfter = changes;
     };
     const change = (mutate: () => void) => {
       const transaction = createWrite(executor, leader, push, {
@@ -269,10 +352,14 @@ describe('taking the outbox over', () => {
     const update = (id: string, changes: Partial<Row>) =>
       change(() => void rows.update(id, (draft) => void Object.assign(draft, changes)));
     return {
+      accept,
+      change,
+      dropAfter,
       executor,
       goOnline: () => goOnline(),
       hold,
       leader,
+      others,
       refuse,
       remove,
       rows,
@@ -280,6 +367,8 @@ describe('taking the outbox over', () => {
       setReachable,
       setReadable,
       storage,
+      stream: (row: Row) => stream(row),
+      streamOther: (row: Row) => streamOther(row),
       update,
       whole,
       write,
@@ -438,6 +527,48 @@ describe('taking the outbox over', () => {
       ]);
     });
 
+    describe('and whose text the server has taken', () => {
+      /** This tab's change, queued before it knew of the closed tab's text. */
+      async function takenUnder(changes: Partial<Row>) {
+        const stored = new Map<string, string>();
+        const first = openTab(stored, true, (tab) => tab.setReachable(false));
+        await first.executor.waitForInit();
+        void first.update('synced', changes).catch(() => {});
+        await vi.waitFor(() => expect(stored.size).toBe(1));
+        first.executor.dispose();
+        taken = { text: 'taken' };
+        const next = openTab(stored, true, (tab) => tab.setReachable(false));
+        await next.executor.waitForInit();
+        return { stored, next };
+      }
+
+      it('keeps that text, also once only this change is left', async () => {
+        const { stored, next } = await takenUnder({ color: 'blue' });
+        const both = { text: 'taken', color: 'blue' };
+        expect(next.rows.get('synced')).toMatchObject(both);
+        // Its row was saved, and it is forgotten.
+        taken = null;
+        expect((await reload({ stored, next } as never)).rows.get('synced')).toMatchObject(both);
+      });
+
+      it('sends it as part of a row that is sent whole', async () => {
+        const { stored, next } = await takenUnder({ color: 'blue' });
+        reconnect(next);
+        await vi.waitFor(() => expect(stored.size).toBe(0));
+        expect(next.whole).toEqual([{ text: 'taken', color: 'blue' }]);
+      });
+
+      it('goes back to it from a change that is refused', async () => {
+        const { stored, next } = await takenUnder({ text: 'refused' });
+        void next.update('synced', { color: 'blue' }).catch(() => {});
+        await vi.waitFor(() => expect(stored.size).toBe(2));
+        next.refuse('refused');
+        reconnect(next);
+        await vi.waitFor(() => expect(stored.size).toBe(0));
+        expect(next.whole.at(-1)).toEqual({ text: 'taken', color: 'blue' });
+      });
+    });
+
     it('drops two refused changes', async () => {
       const tabs = await twoTabs((tab) => {
         void tab.update('synced', { text: 'older' }).catch(() => {});
@@ -484,6 +615,111 @@ describe('taking the outbox over', () => {
       expect(tab.whole.at(-1)).toEqual({ text: 'old', color: 'blue' });
     });
 
+    /** The server cannot be reached once a write has left the outbox. */
+    function disconnectAfterNext(tab: ReturnType<typeof openTab>) {
+      const remove = tab.storage.delete;
+      tab.storage.delete = async (key) => {
+        tab.setReachable(false);
+        await remove(key);
+      };
+    }
+
+    it('still shows what is queued once an older change is refused after a reload', async () => {
+      const tabs = await leaveBoth({ color: 'blue' });
+      const tab = await reload(tabs);
+      tab.refuse('older');
+      disconnectAfterNext(tab);
+      reconnect(tab);
+      await vi.waitFor(() => expect(tabs.stored.size).toBe(1));
+      await vi.waitFor(() =>
+        expect(tab.rows.get('synced')).toMatchObject({ text: 'old', color: 'blue' }),
+      );
+    });
+
+    it('drops a refused change from one that is still being stored', async () => {
+      const stored = new Map<string, string>();
+      const tab = openTab(stored, true, ({ setReachable }) => setReachable(false));
+      await tab.executor.waitForInit();
+      void tab.update('synced', { text: 'refused' }).catch(() => {});
+      await vi.waitFor(() => expect(stored.size).toBe(1));
+      let store = () => {};
+      const storing = new Promise<void>((resolve) => {
+        store = resolve;
+      });
+      const set = tab.storage.set;
+      tab.storage.set = async (key, value) => {
+        await storing;
+        await set(key, value);
+      };
+      void tab.update('synced', { color: 'blue' }).catch(() => {});
+      tab.refuse('refused');
+      disconnectAfterNext(tab);
+      reconnect(tab);
+      await vi.waitFor(() => expect(tab.whole).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      store();
+      const both = { text: 'old', color: 'blue' };
+      await vi.waitFor(() => {
+        const queued = [...stored.values()].map((value) => JSON.parse(value).mutations[0].modified);
+        expect(queued).toEqual([expect.objectContaining(both)]);
+      });
+      expect(tab.rows.get('synced')).toMatchObject(both);
+    });
+
+    it.each([false, true])(
+      'hides a row whose creation was refused, though it was changed since (after a reload: %s)',
+      async (reloads) => {
+        const stored = new Map<string, string>();
+        const first = openTab(stored, true, ({ setReachable }) => setReachable(false));
+        await first.executor.waitForInit();
+        void first
+          .change(() => void first.rows.insert({ id: 'made', text: 'refused' }))
+          .catch(() => {});
+        void first.update('made', { color: 'blue' }).catch(() => {});
+        await vi.waitFor(() => expect(stored.size).toBe(2));
+        const tab = reloads ? await reload({ stored, next: first } as never) : first;
+        expect(tab.rows.has('made')).toBe(true);
+        tab.refuse('refused');
+        disconnectAfterNext(tab);
+        reconnect(tab);
+        await vi.waitFor(() => expect(stored.size).toBe(1));
+        await vi.waitFor(() => expect(tab.rows.has('made')).toBe(false));
+      },
+    );
+
+    it('goes back from a refused change to a row that streamed while it was queued', async () => {
+      const tab = openTab(new Map(), true, ({ setReachable }) => setReachable(false));
+      await tab.executor.waitForInit();
+      void tab.update('synced', { text: 'refused' }).catch(() => {});
+      void tab.update('synced', { color: 'blue' }).catch(() => {});
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(2));
+      tab.stream({ id: 'synced', text: 'streamed' });
+      expect(tab.rows._state.syncedData.get('synced')?.text).toBe('old');
+      tab.refuse('refused');
+      reconnect(tab);
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(0));
+      expect(tab.whole.at(-1)).toEqual({ text: 'streamed', color: 'blue' });
+    });
+
+    it('keeps what the server accepted of a write it refused', async () => {
+      const tab = openTab(new Map(), true, ({ setReachable }) => setReachable(false));
+      await tab.executor.waitForInit();
+      void tab
+        .change(() => {
+          tab.rows.update('synced', (draft) => void Object.assign(draft, { text: 'accepted' }));
+          tab.rows.insert({ id: 'other', text: 'refused' });
+        })
+        .catch(() => {});
+      void tab.update('synced', { color: 'blue' }).catch(() => {});
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(2));
+      const { globalKey } = [...tab.rows._state.transactions.values()][0]?.mutations[0] ?? {};
+      tab.accept(String(globalKey));
+      tab.refuse('refused');
+      reconnect(tab);
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(0));
+      expect(tab.whole.at(-1)).toEqual({ text: 'accepted', color: 'blue' });
+    });
+
     it('keeps a row deleted that it changed since, also after a reload', async () => {
       const tabs = await twoTabs((tab) => tab.remove('synced'));
       tabs.next.setReachable(false);
@@ -521,6 +757,44 @@ describe('taking the outbox over', () => {
       expect(next.whole.at(-1)).toEqual({ text: 'newer', color: 'none' });
     });
   });
+
+  it.each([false, true])(
+    'sends only the rest of a write whose connection dropped halfway (after a reload: %s)',
+    async (reloads) => {
+      const stored = new Map<string, string>();
+      const first = openTab(stored, true, ({ setReachable }) => setReachable(false));
+      await first.executor.waitForInit();
+      void first
+        .change(() => {
+          first.others.update('other', (draft) => void Object.assign(draft, { text: 'taken' }));
+          first.rows.update('synced', (draft) => void Object.assign(draft, { color: 'blue' }));
+        })
+        .catch(() => {});
+      await vi.waitFor(() => expect(stored.size).toBe(1));
+      let tab = first;
+      if (reloads) {
+        first.executor.dispose();
+        tab = openTab(stored, true, ({ setReachable }) => setReachable(false));
+        await tab.executor.waitForInit();
+      }
+      expect(tab.others.get('other')?.text).toBe('taken');
+      tab.dropAfter(1);
+      tab.setReachable(true);
+      tab.goOnline();
+      const queued = () =>
+        [...stored.values()].flatMap((value) =>
+          JSON.parse(value).mutations.map(({ globalKey }: { globalKey: string }) => globalKey),
+        );
+      await vi.waitFor(() => expect(queued()).toEqual(['KEY::rows/synced']));
+      expect(tab.rows.get('synced')?.color).toBe('blue');
+      // The rest does not hold up what streams over the part that is done.
+      tab.streamOther({ id: 'other', text: 'newer' });
+      expect(tab.others.get('other')?.text).toBe('newer');
+      tab.goOnline();
+      await vi.waitFor(() => expect(stored.size).toBe(0));
+      expect(tab.sent).toEqual(['other', 'synced']);
+    },
+  );
 
   it('sends nothing new until it has read what was left', async () => {
     const { closing, next } = await twoTabs();

@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { signUp } from './helpers';
+import { caretToEnd, signUp } from './helpers';
 
 async function stageShare(page: Page, files = false) {
   return page.evaluate(async (files) => {
@@ -40,15 +40,14 @@ test('shared text and multiple files become one note, with no duplicate after re
     (response) =>
       response.url().includes(`/api/notes/${id}`) && response.request().method() === 'PATCH',
   );
-  await editor.getByRole('textbox').focus();
-  await expect(editor.getByRole('textbox')).toBeFocused();
-  await page.keyboard.press('Control+End');
+  await caretToEnd(editor.getByRole('textbox').locator('p', { hasText: 'Pack light' }));
   await page.keyboard.press('Enter');
   await page.keyboard.type('Edited after sharing');
   await saved;
   await page.goto(`/share?id=${id}`);
   await expect(editor).toBeVisible({ timeout: 15_000 });
   await expect(editor.getByRole('textbox')).toContainText('Edited after sharing');
+  await expect(editor.getByRole('heading', { name: 'Shared trip', exact: true })).toBeVisible();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByRole('article')).toHaveCount(1);
 });

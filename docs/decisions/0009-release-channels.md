@@ -48,9 +48,11 @@ and preview must advance independently, including preview versions ahead of stab
   After the requested E2E jobs finish and their results are reviewed, agents remove
   `run e2e` unless upcoming fixes or sweeping changes still warrant another full run.
   They reapply it when needed; removing it during a run would cancel that run.
-  Fixes that change approved functionality or design require renewed approval. The always-running
-  `validation` gate fails when a PR lacks `merge on pass`, or required E2E is unrequested,
-  skipped, cancelled or unsuccessful; it is the required branch check (see [CI setup](../ci.md)).
+  Fixes that change approved functionality or design require renewed approval. `validation` is the
+  required branch check. It fails when required E2E is unrequested, skipped, cancelled or
+  unsuccessful, or when `merge on pass` was withdrawn. A PR not yet approved reports
+  `checks before approval` instead, and GitHub blocks it because `validation` never reported
+  (see [CI setup](../ci.md#before-approval)).
   PRs and main pushes confined to the explicit exemption in `scripts/change-scope.ts`
   run checks but skip E2E: documentation, the release/site/tag-release/promote-release/
   AI-review workflows and `scripts/release-workflows.test.ts`. Every changed path must be

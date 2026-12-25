@@ -10,7 +10,7 @@ reasons are in [the decisions](../decisions), which also describe most behavior 
 | [sharing.md](sharing.md) | Sharing a note with a link, the readers' copies and the public page |
 | [vault.md](vault.md) | Vault notes, their keys and files, and the ways in |
 | [reminders.md](reminders.md) | Reminders on the server, in browsers and on Android |
-| [data.md](data.md) | Attachments, importers and server backups |
+| [data.md](data.md) | Sync and the outbox, attachments, importers and server backups |
 | [../android-widgets.md](../android-widgets.md) | The Android launcher widgets and how to test them |
 
 Paths are shortened. Capitalized folders such as `NoteDock/` are in `apps/web/src/components`;

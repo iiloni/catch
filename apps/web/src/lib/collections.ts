@@ -18,6 +18,7 @@ import {
   MAX_NOTES_PER_REQUEST,
   type NoteShare,
   type NoteTags,
+  normalizeSecondaryTags,
   noteSchema,
   noteShareSchema,
   noteTagsSchema,
@@ -75,7 +76,7 @@ import {
   refreshAttachmentUrls,
   watchAttachmentFiles,
 } from './attachmentFiles';
-import { getAuthToken, resolveSignedInUser } from './auth';
+import { getAuthToken, removedKey, resolveSignedInUser } from './auth';
 import { CompatibilityError } from './compatibility';
 import { historyOriginId, historyUploaded, takeHistoryContentKey } from './historyEvents';
 import {
@@ -93,9 +94,17 @@ import {
   openLocalDatabase,
 } from './localStore';
 import { mergeQueuedWrites } from './mergeQueuedWrites';
-import { createWrite, dropRefused, OutboxLeader, readOutboxFirst } from './outboxLeader';
+import {
+  createWrite,
+  dropRefused,
+  keepTaken,
+  OutboxLeader,
+  readOutboxFirst,
+  takeOut,
+} from './outboxLeader';
 import { getServerUrl } from './serverUrl';
 import { shapeFetch } from './shapeFetch';
+import { type LogPosition, ShapeLogs } from './shapeLog';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
 import { watchPreferences } from './storage';
@@ -107,6 +116,7 @@ import {
   updateSyncStatus,
   useAwaitingSync,
 } from './syncStatus';
+import { type TakenMutation, TakenWrites } from './takenWrites';
 import { forgetVault } from './vaultKeyStore';
 import { type WidgetImageSource, widgetImageSources } from './widgetImages';
 import { widgetSnapshot } from './widgetSnapshot';
@@ -114,7 +124,10 @@ import { widgetSnapshot } from './widgetSnapshot';
 // Collections read from and write to the signed-in user's store on this device, so notes
 // show and can be edited without a connection (ADR 0007).
 const user = await resolveSignedInUser();
-const database = user ? await openLocalDatabase(user.id) : null;
+const shapeLogs = new ShapeLogs();
+const database = user
+  ? await openLocalDatabase(user.id, (collectionId) => shapeLogs.of(collectionId).startOver())
+  : null;
 
 /** Keeps nothing: without a database, collections live in memory as they did before. */
 const memoryOnly: PersistedCollectionPersistence = {
@@ -138,19 +151,19 @@ const localHydrators = new Map<string, () => Promise<unknown>>();
  */
 function persisted<TOptions extends object>(options: TOptions, schemaVersion: number): TOptions {
   const wrapped = persistedCollectionOptions({
-    ...(options as PersistedSyncWrappedOptions<object, string | number>),
+    ...shapeLogs.follow(options as PersistedSyncWrappedOptions<object, string | number>),
     persistence,
     schemaVersion,
   });
-  const sync = wrapped.sync.sync;
+  const { id = '', sync } = wrapped;
   wrapped.sync = {
-    ...wrapped.sync,
-    sync: (params) => {
-      const result = sync(params);
-      if (result && typeof result === 'object' && result.loadSubset)
-        localHydrators.set(params.collection.id, () => Promise.resolve(result.loadSubset?.({})));
+    ...sync,
+    sync: shapeLogs.startingOver(id, (params) => {
+      const result = sync.sync(params);
+      if (typeof result !== 'object') return { cleanup: result || undefined };
+      if (result.loadSubset) localHydrators.set(id, () => Promise.resolve(result.loadSubset?.({})));
       return result;
-    },
+    }),
   };
   // Keep our loader wrapper when TanStack materializes a fresh adapter for the collection.
   return withCollectionConfigFactory(
@@ -171,7 +184,7 @@ export const notesCollection = createCollection(
       getKey: (note) => note.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/notes`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('notes', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         // Synced rows skip the collection schema, so parse timestamps here.
@@ -190,7 +203,7 @@ export const boardColumnsCollection = createCollection(
       getKey: (column) => column.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/board-columns`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('board-columns', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
       },
@@ -211,7 +224,7 @@ export const linkPreviewsCollection = createCollection(
       getKey: (preview) => preview.url,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/link-previews`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('link-previews', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -229,7 +242,7 @@ export const attachmentsCollection = createCollection(
       getKey: (attachment) => attachment.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/attachments`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('attachments', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -247,7 +260,7 @@ export const tagsCollection = createCollection(
       getKey: (row) => row.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/tags`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('tags', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
       },
@@ -264,7 +277,7 @@ export const noteTagsCollection = createCollection(
       getKey: (row) => row.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/note-tags`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('note-tags', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
       },
@@ -282,7 +295,7 @@ export const remindersCollection = createCollection(
       getKey: (reminder) => reminder.noteId,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/reminders`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('reminders', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -301,7 +314,7 @@ export const noteSharesCollection = createCollection(
       getKey: (share) => share.noteId,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/note-shares`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('note-shares', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -323,7 +336,7 @@ export const sharedNotesCollection = createCollection(
       getKey: (shared) => shared.noteId,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/shared-notes`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('shared-notes', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -352,7 +365,7 @@ export const vaultCollection = createCollection(
       getKey: (vault) => vault.userId,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/vault`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('vault', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -371,7 +384,7 @@ export const vaultNotesCollection = createCollection(
       getKey: (note) => note.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/vault-notes`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('vault-notes', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -390,7 +403,7 @@ export const noteHistoryCollection = createCollection(
       getKey: (row) => row.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/note-history`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('note-history', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -422,6 +435,32 @@ const writableCollections = {
   reminders: remindersCollection,
 };
 
+type WritableCollection = (typeof writableCollections)[keyof typeof writableCollections];
+
+/** Nothing of an account may be written down once it is being signed out. */
+const isSigningOut = () => user !== null && localStorage.getItem(removedKey(user.id)) === 'true';
+
+const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut);
+
+/** Writes the server has taken, which stay on the device until their rows are. */
+const takenWrites = new TakenWrites(
+  shapeLogs,
+  writableCollections,
+  database && outboxStorage.taken && { store: outboxStorage.taken, rows: database.rows },
+  (collectionId, row) => {
+    if (collectionId !== noteTagsCollection.id) return row;
+    // Of two changes to a note's tags, the server fits what one left to the other.
+    const assigned = row as NoteTags;
+    return {
+      ...assigned,
+      secondaryTagIds: normalizeSecondaryTags(
+        [...tagsCollection.values()],
+        assigned.secondaryTagIds.filter((id) => id !== assigned.primaryTagId),
+      ),
+    };
+  },
+);
+
 /** How long to wait for Electric to stream a write back before letting it settle anyway. */
 const SYNC_WAIT_MS = 30_000;
 
@@ -434,21 +473,51 @@ async function pushWrites({
   transaction,
   idempotencyKey,
 }: Parameters<OfflineConfig['mutationFns'][string]>[0]) {
-  let sent: { collectionId: string; txid: TxidResponse['txid'] }[];
+  const taken: TakenMutation[] = [];
+  /** The rows whose change the server has, also one it had from an earlier try. */
+  const accepted = new Set<string>();
+  let addImplied = () => {};
+  const waits: { collection: WritableCollection; txid: number }[] = [];
   try {
-    sent = [];
-    // Notes and parents must exist before dependent rows. Preserve mutation order,
-    // also during a retry after only the first requests reached the server.
-    for (const { collectionId, request } of requestsFor(transaction.mutations, {
+    const { requests, implied } = requestsFor(transaction.mutations, {
       idempotencyKey,
       metadata: transaction.metadata,
-    })) {
-      sent.push({ collectionId, txid: (await request())?.txid ?? null });
+    });
+    const impliedAt = new Map<string, LogPosition | null>();
+    for (const { collection } of implied)
+      impliedAt.set(collection.id, await placeOf(writableOf(collection.id)));
+    addImplied = () => {
+      for (const mutation of implied) {
+        const cause = taken.findLast((each) => isCause(each.mutation, mutation));
+        const sentAt = impliedAt.get(mutation.collection.id) ?? null;
+        if (!cause) continue;
+        const { txid } = cause;
+        // A note's color always takes the tag off, so that streams back with it. It leaves the
+        // secondary tags as another device may have set them.
+        if (clearsMainTag(cause.mutation, mutation))
+          taken.push({ mutation: { ...mutation, changes: sentFields(mutation) }, txid, sentAt });
+        else taken.push({ mutation, txid, sentAt, implied: true });
+      }
+    };
+    // Notes and parents must exist before dependent rows. Preserve mutation order,
+    // also during a retry after only the first requests reached the server.
+    for (const { mutations, request } of requests) {
+      const collection = writableOf(mutations[0]?.collection.id);
+      const sentAt = await placeOf(collection);
+      const txid = (await request())?.txid ?? null;
+      for (const { globalKey } of mutations) accepted.add(globalKey);
+      if (txid === null) continue;
+      waits.push({ collection, txid });
+      for (const mutation of mutations)
+        taken.push({ mutation: { ...mutation, changes: sentFields(mutation) }, txid, sentAt });
     }
+    addImplied();
   } catch (error) {
     const classified = classifyWriteError(error);
+    addImplied();
+    await splitTaken(transaction, taken);
     if (classified instanceof NonRetriableError) {
-      await dropRefused(executor, transaction.id).catch((problem) =>
+      await dropRefused(executor, transaction.id, accepted).catch((problem) =>
         console.warn('The writes after a refused one could not be corrected.', problem),
       );
       settlePendingWrite(transaction.id);
@@ -457,16 +526,93 @@ async function pushWrites({
   }
   updateSyncStatus({ offline: false, signedOut: false });
   settlePendingWrite(transaction.id);
+  // Out of the outbox now rather than once it streams back: a page that closed in between would
+  // send it again at its next start, over anything newer. That page shows it instead. What cannot
+  // be kept leaves all the same, and the outbox removes it once more after this.
+  const kept = !isSigningOut() && taken.length > 0 && takenWrites.take(transaction.id, taken);
+  if (!(await kept)) await executor.removeFromOutbox(transaction.id).catch(() => {});
   await Promise.all(
-    sent.flatMap(({ collectionId, txid }) => {
-      if (txid === null) return [];
-      const collection =
-        Object.values(writableCollections).find((item) => item.id === collectionId) ??
-        notesCollection;
+    waits.map(({ collection, txid }) =>
       // The server has the write; a slow stream only delays the hand-over.
-      return [collection.utils.awaitTxId(txid, SYNC_WAIT_MS).catch(() => false)];
-    }),
+      collection.utils.awaitTxId(txid, SYNC_WAIT_MS).catch(() => false),
+    ),
   );
+  takenWrites.show(transaction.id);
+}
+
+/** Keeps what the server has of a write that failed as taken, and leaves the rest of it queued. */
+async function splitTaken(
+  transaction: { id: string; mutations: PendingMutation[] },
+  taken: readonly TakenMutation[],
+) {
+  const [first] = taken;
+  if (!first || isSigningOut()) return;
+  const part = `${transaction.id}:${first.txid}`;
+  const kept = takenWrites.take(part, taken, false);
+  // Shown under the write before it is taken out of it, so that it never leaves the screen.
+  takenWrites.show(part);
+  takeOut(executor, transaction, new Set(taken.map(({ mutation }) => mutation.globalKey)));
+  await kept;
+}
+
+function writableOf(collectionId: string | undefined): WritableCollection {
+  const found = Object.values(writableCollections).find(({ id }) => id === collectionId);
+  if (!found) throw new NonRetriableError(`Writes to ${collectionId} are not supported`);
+  return found;
+}
+
+/** How far the collection has been read before a write is sent, also of one nothing has used yet. */
+function placeOf(collection: WritableCollection) {
+  collection.startSyncImmediate();
+  return takenWrites.placeOf(collection.id);
+}
+
+/** Whether the server made the second change because of the first. */
+function isCause(cause: PendingMutation, implied: PendingMutation) {
+  const { collection, type, key } = cause;
+  if (implied.type === 'delete')
+    return collection.id === notesCollection.id && type === 'delete' && key === implied.key;
+  return collection.id === tagsCollection.id || clearsMainTag(cause, implied);
+}
+
+/**
+ * Whether the request for the first change, to a note's color, takes the note's main tag off as the
+ * second does. Asked to do so again, the server would find nothing to change, or take off one that
+ * another device chose in between. A color that stays is not sent, so it takes nothing off. New
+ * content the server turns down leaves the color as it was, and the tag with it.
+ */
+function clearsMainTag(
+  { collection, type, key, changes }: PendingMutation,
+  other: PendingMutation,
+) {
+  return (
+    collection.id === notesCollection.id &&
+    type === 'update' &&
+    changes.color !== undefined &&
+    changes.content === undefined &&
+    other.collection.id === noteTagsCollection.id &&
+    other.type === 'update' &&
+    other.key === key &&
+    other.changes.primaryTagId === null
+  );
+}
+
+/**
+ * The fields the request for a change set on the server's row, as they show here. Of an insert,
+ * those that replace the ones of a row the server has already.
+ */
+function sentFields(mutation: PendingMutation): Record<string, unknown> {
+  const { collection, type, modified, changes } = mutation;
+  if (type === 'delete') return {};
+  const own = (sent: object) =>
+    Object.fromEntries(Object.keys(sent).map((field) => [field, modified[field]]));
+  // The server works out `nextAt` from what it is sent, as this page did.
+  if (collection.id === remindersCollection.id)
+    return own({ ...saveReminderSchema.parse(modified), nextAt: null });
+  if (collection.id === noteTagsCollection.id) return own(noteTagsRequest(mutation));
+  if (type === 'insert') return {};
+  if (collection.id === vaultNotesCollection.id) return own(updateVaultNoteSchema.parse(modified));
+  return changes;
 }
 
 /**
@@ -498,33 +644,52 @@ function requestsFor(
   );
   // Derived optimistic cleanup is handled against the server's current assignments.
   // Sending local arrays here would overwrite assignments added on another device.
+  const implied = mutations.filter(
+    (mutation) =>
+      (mutation.collection.id === noteTagsCollection.id &&
+        // Deleting a note deletes its assignment.
+        (treeCleanup ||
+          colorLink ||
+          mutation.type === 'delete' ||
+          mutations.some((other) => clearsMainTag(other, mutation)))) ||
+      (colorLink &&
+        mutation.collection.id === notesCollection.id &&
+        mutation.type === 'update' &&
+        Object.keys(mutation.changes).every((key) => key === 'color')),
+  );
   const requests = mutations
-    .filter(
-      (mutation) =>
-        !batched.has(mutation) &&
-        !((treeCleanup || colorLink) && mutation.collection.id === noteTagsCollection.id) &&
-        !(
-          colorLink &&
-          mutation.collection.id === notesCollection.id &&
-          mutation.type === 'update' &&
-          Object.keys(mutation.changes).every((key) => key === 'color')
-        ),
-    )
+    .filter((mutation) => !batched.has(mutation) && !implied.includes(mutation))
     .map((mutation) => ({
-      collectionId: mutation.collection.id,
+      mutations: [mutation],
       request: () => send(mutation, transaction),
     }));
   for (let start = 0; start < batched.size; start += MAX_NOTES_PER_REQUEST) {
     const chunk = newNotes.slice(start, start + MAX_NOTES_PER_REQUEST);
     requests.splice(start / MAX_NOTES_PER_REQUEST, 0, {
-      collectionId: notesCollection.id,
+      mutations: chunk,
       request: () =>
         api.createNotes({
           notes: chunk.map((mutation) => createNoteSchema.parse(mutation.modified)),
         }),
     });
   }
-  return requests;
+  return { requests, implied };
+}
+
+/** What a change to a note's tags asks of the server. */
+function noteTagsRequest(mutation: PendingMutation) {
+  const body = updateNoteTagsSchema.parse(
+    mutation.type === 'insert' ? mutation.modified : mutation.changes,
+  );
+  if (mutation.type === 'update' && body.primaryTagId !== undefined) {
+    // Secondary cleanup when changing a primary is derived on the server as well.
+    delete body.secondaryTagIds;
+  } else if (mutation.type === 'insert') {
+    // A locally missing row does not prove that the other role is empty on the server.
+    if (body.primaryTagId === null) delete body.primaryTagId;
+    else if (!body.secondaryTagIds?.length) delete body.secondaryTagIds;
+  }
+  return body;
 }
 
 /** The API call for one mutation, or null when there is nothing to send. */
@@ -594,19 +759,7 @@ function send(
     }
   }
   if (mutation.collection.id === noteTagsCollection.id) {
-    if (mutation.type === 'delete') return null; // Server cascades note deletion.
-    const body = updateNoteTagsSchema.parse(
-      mutation.type === 'insert' ? mutation.modified : mutation.changes,
-    );
-    if (mutation.type === 'update' && body.primaryTagId !== undefined) {
-      // Secondary cleanup when changing a primary is derived on the server as well.
-      delete body.secondaryTagIds;
-    } else if (mutation.type === 'insert') {
-      // A locally missing row does not prove that the other role is empty on the server.
-      if (body.primaryTagId === null) delete body.primaryTagId;
-      else if (!body.secondaryTagIds?.length) delete body.secondaryTagIds;
-    }
-    return api.updateNoteTags(key, body);
+    return api.updateNoteTags(key, noteTagsRequest(mutation));
   }
   if (mutation.collection.id === remindersCollection.id) {
     // A reminder is saved whole, so replaying an insert or an update is the same request.
@@ -723,7 +876,6 @@ const onlineDetector = createOnlineDetector();
  * send their writes straight away and need a connection, until that tab closes and the next
  * in line takes the outbox over, or the first with something to write.
  */
-const outboxStorage = createOutboxStorage(user?.id ?? null);
 const leader = OutboxLeader.isSupported()
   ? new OutboxLeader(`catch-outbox-${user?.id ?? ''}`)
   : undefined;
@@ -743,7 +895,16 @@ const executor = startOfflineExecutor({
   },
   onLeadershipChange: (isLeader) => updateSyncStatus({ sharedTab: !isLeader }),
 });
-readOutboxFirst(executor, () => outboxStorage.open());
+/** A write that was slow to be decided on may show under ones that were queued since. */
+const restoreTaken = () =>
+  takenWrites
+    .restore(() => void keepTaken(executor, takenWrites.shown()))
+    // They stay for the next page. The app starts without them, as it does without its database.
+    .catch((error) => console.warn('What the server has taken could not be read.', error));
+readOutboxFirst(executor, () => outboxStorage.open(), {
+  restore: restoreTaken,
+  shown: () => takenWrites.shown(),
+});
 
 const updateConnection = () => updateSyncStatus({ offline: !onlineDetector.isConnected() });
 updateConnection();
@@ -752,6 +913,9 @@ onlineDetector.subscribe(updateConnection);
 
 // Restores the writes an earlier visit left in the outbox, so they show until they sync.
 await executor.waitForInit();
+// A tab without the outbox shows what the server has taken too, before anyone can edit the rows
+// from before that.
+if (!executor.isOfflineEnabled) await restoreTaken();
 
 /**
  * Applies the changes `mutate` makes to the collections optimistically and queues them for
@@ -833,7 +997,7 @@ export async function waitForQueuedWrite(id: string, completion: Promise<unknown
   const queued = (async () => {
     const deadline = Date.now() + 10_000;
     while (!finished && Date.now() < deadline) {
-      if ((await storedWriteIds()).has(id)) return;
+      if (takenWrites.hasTaken(id) || (await storedWriteIds()).has(id)) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     if (!finished)
@@ -1315,6 +1479,7 @@ export async function waitForNoteWritesSynced(noteId: string) {
   await waitForPendingWritesStored();
   const deadline = Date.now() + 15_000;
   while (
+    takenWrites.isWaiting(noteId) ||
     (await executor.peekOutbox()).some((tx) =>
       tx.mutations.some((mutation) => String(mutation.key) === noteId),
     )
