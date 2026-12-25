@@ -243,7 +243,9 @@ export async function deleteLocalDatabase(userId: string) {
 
 /** The VFS keeps a database and its journals as files named after it. */
 async function removeBrowserDatabase(name: string) {
-  const root = await navigator.storage.getDirectory();
+  // Without a file system, as over plain HTTP, there never was a database.
+  const root = await navigator.storage?.getDirectory?.();
+  if (!root) return;
   for await (const entryName of root.keys()) {
     if (entryName.startsWith(name)) await root.removeEntry(entryName, { recursive: true });
   }
@@ -485,6 +487,11 @@ function orderedAdapters(
   return { resolve, rows };
 }
 
+/** How long a sign-out waits for the database to close. */
+const CLOSE_MS = 5000;
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 async function openBrowserDatabase(
   name: string,
   onUnread: (collectionId: string) => void,
@@ -552,7 +559,9 @@ async function openBrowserDatabase(
     },
     destroy: async () => {
       coordinator.dispose();
-      await database.close?.();
+      // One that does not answer would keep the account from ever leaving. Its files cannot be
+      // deleted then, which a later page does (`finishSignOuts`).
+      await Promise.race([database.close?.(), wait(CLOSE_MS)]);
       await removeBrowserDatabase(name);
     },
   };
@@ -630,7 +639,14 @@ async function openNativeDatabase(
   return {
     persistence: { ...persistence, resolvePersistenceForCollection: resolve },
     rows,
-    destroy: () => removeNativeDatabase(name),
+    // As in the browser.
+    destroy: () =>
+      Promise.race([
+        removeNativeDatabase(name),
+        wait(CLOSE_MS).then(() => {
+          throw new Error('The database does not close.');
+        }),
+      ]),
   };
 }
 
