@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { Network } from '@capacitor/network';
+import type { SQLiteConnection } from '@capacitor-community/sqlite';
 import type {
   PersistedCollectionPersistence,
   PersistedTx,
@@ -236,7 +237,7 @@ export function queuedWriteIds(userId: string): Promise<string[]> {
 /** Deletes the database of an account this page has not opened: one that is not in use. */
 export async function deleteLocalDatabase(userId: string) {
   const name = databaseName(userId);
-  if (Capacitor.isNativePlatform()) await (await openNativeDatabase(name)).destroy();
+  if (Capacitor.isNativePlatform()) await removeNativeDatabase(name);
   else await removeBrowserDatabase(name);
 }
 
@@ -555,24 +556,66 @@ async function openBrowserDatabase(
   };
 }
 
-async function openNativeDatabase(
-  name: string,
-  onUnread: (collectionId: string) => void = () => {},
-): Promise<LocalDatabase> {
-  const [{ CapacitorSQLite, SQLiteConnection }, { createCapacitorSQLitePersistence }] =
-    await Promise.all([
-      import('@capacitor-community/sqlite'),
-      import('@tanstack/capacitor-db-sqlite-persistence'),
-    ]);
-  const sqlite = new SQLiteConnection(CapacitorSQLite);
-  // Live reload re-runs this module while the native connection stays open.
-  const consistent = (await sqlite.checkConnectionsConsistency()).result;
-  const existing = consistent && (await sqlite.isConnection(name, false)).result;
-  const connection = existing
+let connections: Promise<SQLiteConnection> | null = null;
+
+/**
+ * The page's connections to the app's databases. One object for the whole page: a second knows
+ * none of the first's connections, and its check would close them.
+ */
+function nativeConnections() {
+  connections ??= (async () => {
+    const { CapacitorSQLite, SQLiteConnection } = await import('@capacitor-community/sqlite');
+    const sqlite = new SQLiteConnection(CapacitorSQLite);
+    // Native connections outlive a page load, and so does a transaction that the earlier page left
+    // half done. Closing its connection would keep that open, and the database locked until the
+    // app's process ends. Rejects for a database without a connection, and where there is none.
+    const { values = [] } = await CapacitorSQLite.getDatabaseList().catch(() => ({ values: [] }));
+    await Promise.allSettled(
+      values.map((file) =>
+        CapacitorSQLite.rollbackTransaction({ database: String(file).replace(/SQLite\.db$/, '') }),
+      ),
+    );
+    // Closes what the earlier page had open.
+    await sqlite.checkConnectionsConsistency();
+    return sqlite;
+  })();
+  // Rejects for whoever is waiting; the next one to ask tries again.
+  connections.catch(() => {
+    connections = null;
+  });
+  return connections;
+}
+
+async function openNativeConnection(name: string) {
+  const sqlite = await nativeConnections();
+  const connection = (await sqlite.isConnection(name, false)).result
     ? await sqlite.retrieveConnection(name, false)
     : await sqlite.createConnection(name, false, 'no-encryption', 1, false);
   if (!(await connection.isDBOpen()).result) await connection.open();
-  const persistence = createCapacitorSQLitePersistence({ database: connection });
+  return connection;
+}
+
+/** Deletes a database, open or not. */
+async function removeNativeDatabase(name: string) {
+  const sqlite = await nativeConnections();
+  // Opening one that is gone would make it.
+  const connected = (await sqlite.isConnection(name, false)).result;
+  if (!connected && !(await sqlite.isDatabase(name)).result) return;
+  const connection = await openNativeConnection(name);
+  await connection.delete();
+  await sqlite.closeConnection(name, false);
+}
+
+async function openNativeDatabase(
+  name: string,
+  onUnread: (collectionId: string) => void,
+): Promise<LocalDatabase> {
+  const { createCapacitorSQLitePersistence } = await import(
+    '@tanstack/capacitor-db-sqlite-persistence'
+  );
+  const persistence = createCapacitorSQLitePersistence({
+    database: await openNativeConnection(name),
+  });
   // The app is one page, so saves only wait for one another here. Live reload serves it from an
   // origin without Web Locks.
   const saving = new Map<string, Promise<void>>();
@@ -585,10 +628,7 @@ async function openNativeDatabase(
   return {
     persistence: { ...persistence, resolvePersistenceForCollection: resolve },
     rows,
-    destroy: async () => {
-      await connection.delete();
-      await sqlite.closeConnection(name, false);
-    },
+    destroy: () => removeNativeDatabase(name),
   };
 }
 
