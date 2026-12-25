@@ -437,7 +437,10 @@ const writableCollections = {
 
 type WritableCollection = (typeof writableCollections)[keyof typeof writableCollections];
 
-const outboxStorage = createOutboxStorage(user?.id ?? null);
+/** Nothing of an account may be written down once it is being signed out. */
+const isSigningOut = () => user !== null && localStorage.getItem(removedKey(user.id)) === 'true';
+
+const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut);
 
 /** Writes the server has taken, which stay on the device until their rows are. */
 const takenWrites = new TakenWrites(
@@ -545,9 +548,6 @@ async function splitTaken(
   takeOut(executor, transaction, new Set(taken.map(({ mutation }) => mutation.globalKey)));
   await kept;
 }
-
-/** Nothing of an account may be written down once it is being signed out. */
-const isSigningOut = () => user !== null && localStorage.getItem(removedKey(user.id)) === 'true';
 
 function writableOf(collectionId: string | undefined): WritableCollection {
   const found = Object.values(writableCollections).find(({ id }) => id === collectionId);

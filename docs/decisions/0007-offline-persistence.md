@@ -123,7 +123,7 @@ tag leaving its notes, may not happen there, so it shows only until the stream g
 A queued write holds the whole row as its page had it, so it also gets the fields a taken one set,
 on the device too. When the server refuses it, those are what its row goes back to. Taken
 writes do not count as unsynced changes when signing out, which deletes them with the account's
-outbox. If a sign-out is cut short after it deleted the rows, a record that is left has no rows it
+outbox. None is stored once an account is signing out, since that could make its deleted outbox anew. If a sign-out is cut short after it deleted the rows, a record that is left has no rows it
 fits, and is dropped.
 
 **Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401

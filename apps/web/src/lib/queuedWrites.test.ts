@@ -169,4 +169,49 @@ describe('a write the server has taken', () => {
     expect(await bob.taken.all()).toEqual([]);
     expect(await ada.taken.all()).toEqual([{ id: '1', value: 'ada' }]);
   });
+
+  describe('while its account is signing out', () => {
+    const connections: IDBDatabase[] = [];
+    let isSigningOut = false;
+
+    async function kept() {
+      const open = indexedDB.open.bind(indexedDB);
+      vi.spyOn(indexedDB, 'open').mockImplementation((...args) => {
+        const request = open(...args);
+        request.addEventListener('success', () => connections.push(request.result));
+        return request;
+      });
+      const { taken } = createOutboxStorage('ada', () => isSigningOut);
+      if (!taken) throw new Error('Nothing is kept');
+      await taken.take('1', 'before');
+      isSigningOut = true;
+      return taken;
+    }
+    const closeConnections = () => {
+      for (const connection of connections.splice(0)) connection.close();
+    };
+    const left = async () => (await indexedDB.databases()).map(({ name }) => name);
+
+    beforeEach(() => {
+      connections.length = 0;
+      isSigningOut = false;
+    });
+
+    it('goes with the outbox if it is stored again before the page closes', async () => {
+      const taken = await kept();
+      deleteOutbox('ada');
+      await taken.take('1', 'again').catch(() => {});
+      closeConnections();
+      await vi.waitFor(async () => expect(await left()).toEqual([]));
+    });
+
+    it('does not bring the outbox back over a connection the browser has closed', async () => {
+      const taken = await kept();
+      closeConnections();
+      deleteOutbox('ada');
+      await taken.take('1', 'again').catch(() => {});
+      closeConnections();
+      await vi.waitFor(async () => expect(await left()).toEqual([]));
+    });
+  });
 });
