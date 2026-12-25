@@ -120,7 +120,9 @@ and set up again is a 409 too, told apart by its recovery copy, which names the 
 it is archived or in the trash, its tags and the names and types of its files, so the server
 learns only the note's id, size and times. Tags are the user's ordinary ones; which notes
 carry them is what is sealed. The price is that last write wins for the whole note, not per
-field as for other notes (ADR 0007).
+field as for other notes (ADR 0007). That holds between two tabs as well: when a tab closes
+with an edit it has not sent and another then only pins the note, the older text comes with the
+pin. The edit still reaches the server first, so version history keeps it (ADR 0022).
 
 **The pages pivot; the vault is not a page.** A lock button in the header enters and leaves
 the vault (`vaultMode`). Inside, the Gallery, the Deck, search, the archive, the trash and

@@ -142,6 +142,54 @@ test('closing the tab that keeps the queue hands it to another open tab', async 
   await expectOnServer(browser, email, ['Queued after taking over']);
 });
 
+test('a change made just after the tab with the queue closed goes after what it left', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
+  const email = await signUp(page);
+  await seedNotes(page, ['Shopping']);
+  const context = page.context();
+  const tab = await context.newPage();
+  await tab.goto('/');
+  await expect(card(tab, 'Shopping')).toBeVisible({ timeout: 30_000 });
+  // Loads the lazy editor in both tabs, so that the second is soon ready to write.
+  for (const each of [page, tab]) {
+    await openNote(each, 'Shopping');
+    await each.getByRole('button', { name: 'Close' }).click();
+    await expect(each.getByRole('dialog')).toBeHidden();
+  }
+  const append = async (each: Page, text: string) => {
+    const dialog = await openNote(each, 'Shopping');
+    await caretToEnd(dialog.getByText('Shopping'));
+    await each.keyboard.type(text);
+    await expect(dialog.getByText('Saved on this device')).toBeVisible();
+  };
+
+  await context.route('**/api/notes/**', (route) => route.abort());
+  await append(page, ' older');
+  await page.close();
+
+  // Well within the time that tab has to come back. The change is kept, not refused.
+  await append(tab, ' newer');
+  await tab.getByRole('button', { name: 'Close' }).click();
+  await expect(card(tab, 'Shopping newer')).toBeVisible();
+
+  const sent: string[] = [];
+  context.on('request', (request) => {
+    if (request.method() !== 'PATCH') return;
+    const text = request.postData()?.match(/Shopping (older|newer)/)?.[1];
+    if (text) sent.push(text);
+  });
+  await context.unroute('**/api/notes/**');
+  await tab.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(offlineIndicator(tab)).toBeHidden({ timeout: 15_000 });
+  await expectOnServer(browser, email, ['Shopping newer']);
+  expect(sent.at(-1)).toBe('newer');
+  await expect(card(tab, 'Shopping newer')).toBeVisible();
+});
+
 test('the tab that keeps the queue still has it after a reload, with another tab open', async ({
   page,
   browser,

@@ -117,9 +117,17 @@ stop waiting once the device's copy has something to show, or when offline
   their writes directly and need a connection; offline, the indicator says so, and their
   writes roll back with a toast. When the leader tab closes, the next in line for the lock
   takes over (`lib/outboxLeader.ts`; the library's own election asks for it only once). It
-  waits 10 seconds first, so a leader that only reloads has its outbox back. It then
-  reads what the closed tab left before it sends anything of its own, so an older edit never
-  replaces a newer one, and refuses writes while that cannot be read.
+  waits 10 seconds first, so a leader that only reloads has its outbox back, and starts the
+  wait over if that tab was back in between. A tab with a change of its own does not wait: it
+  takes the outbox over at once and queues the change behind what was left, since sent straight
+  away it would be undone by the older changes that follow. A leader that was only reloading
+  then comes back without the outbox, and neither shows its unsent changes until the other tab
+  has sent them nor saves new ones offline. Whoever takes over reads what the closed tab left
+  before it sends anything of its own, shows it in the order it was made, and refuses writes
+  while that cannot be read. A queued update carries the whole row as its page had it, so the
+  fields an older change set are copied into the newer ones that left them alone, and taken out
+  again, on the device too, if the server refuses that change. A vault note is sealed whole, so
+  there the newer change replaces the older one (ADR 0020).
 - Bump a collection's `schemaVersion` in `collections.ts` when the columns its shape syncs
   change. Devices then drop their copy of that collection and sync it again.
 - The web app needs its service worker to start offline. Preview images are cached by it

@@ -835,3 +835,81 @@ test('vault history restores encrypted content and keeps cached history sealed a
   await expect(card(page, `${secret} edited`)).toBeVisible();
   await page.context().setOffline(false);
 });
+
+test('the unsent vault text of a closed tab can be restored after another tab’s pin', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
+  test.setTimeout(120_000);
+  await hideChanges(page);
+  await signUp(page);
+  await page.getByRole('button', { name: 'Open the vault' }).click();
+  const gate = page.getByRole('dialog', { name: 'Vault' });
+  await gate.getByLabel('Vault password').fill('history vault password');
+  await gate.getByLabel('Repeat it').fill('history vault password');
+  await gate.getByRole('button', { name: 'Create vault' }).click();
+  await gate.getByRole('button', { name: 'I have saved it' }).click();
+  const noteId = await page.evaluate(async () => {
+    const { createNote } = await import('/src/lib/notes.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    const made = createNote({
+      userId: getSignedInUser().id,
+      vault: true,
+      content: [{ type: 'heading', props: { level: 3 }, content: 'Secret' }],
+    });
+    await made.transaction.isPersisted.promise;
+    return made.id as string;
+  });
+  const tab = await page.context().newPage();
+  await hideChanges(tab);
+  await tab.goto('/');
+  await tab.getByRole('button', { name: 'Open the vault' }).click();
+  const tabGate = tab.getByRole('dialog', { name: 'Vault' });
+  await tabGate.getByLabel('Vault password').fill('history vault password');
+  await tabGate.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(card(tab, 'Secret')).toBeVisible({ timeout: 15_000 });
+
+  // Only the first tab loses the server, so the two changes reach it one right after the other.
+  await page.route('**/api/vault/notes/**', (route) => route.abort());
+  const dialog = await openNote(page, 'Secret');
+  await dialog.getByRole('textbox').click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('Secret, longer');
+  await expect(dialog.getByText('Saved on this device')).toBeVisible();
+  await page.close();
+  const sent: string[] = [];
+  tab.on('requestfinished', (request) => {
+    if (request.method() === 'PATCH' && request.url().includes('/api/vault/notes/'))
+      sent.push(request.url());
+  });
+  await tab.evaluate(async (id) => {
+    const { setNotePinned } = await import('/src/lib/notes.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    // The browser takes a moment to notice that a tab closed. This tab is first in line.
+    await navigator.locks.request(`catch-outbox-${getSignedInUser().id}`, () => {});
+    setNotePinned(id, true);
+  }, noteId);
+  await expect.poll(() => sent.length, { timeout: 20_000 }).toBe(2);
+
+  // The note is sealed whole, so the pin brought the text its tab had.
+  const reopened = await openNote(tab, 'Secret');
+  await expect(reopened.getByRole('textbox')).toHaveText('Secret');
+  await tab
+    .getByRole('dialog', { name: 'Edit note' })
+    .getByRole('button', { name: 'Version history', exact: true })
+    .click();
+  const history = tab.getByRole('region', { name: 'Version history' });
+  const preview = history.getByRole('region', { name: 'Version preview' });
+  const versions = history
+    .getByRole('navigation', { name: 'Saved versions' })
+    .locator('button[aria-pressed]');
+  // The current note, the closed tab's text, and the note as it was made.
+  await expect(versions).toHaveCount(3);
+  await versions.nth(1).click();
+  await expect(preview).toContainText('Secret, longer');
+  await historyDock(tab).getByRole('button', { name: 'Restore original' }).click();
+  await historyDock(tab).getByRole('button', { name: 'Confirm restore' }).click();
+  await expect(history).toBeHidden();
+  await expect(reopened.getByRole('textbox')).toHaveText('Secret, longer');
+});
