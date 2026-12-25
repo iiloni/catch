@@ -96,6 +96,7 @@ import { mergeQueuedWrites } from './mergeQueuedWrites';
 import { createWrite, dropRefused, OutboxLeader, readOutboxFirst } from './outboxLeader';
 import { getServerUrl } from './serverUrl';
 import { shapeFetch } from './shapeFetch';
+import { ShapeLogs } from './shapeLog';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
 import { watchPreferences } from './storage';
@@ -114,7 +115,10 @@ import { widgetSnapshot } from './widgetSnapshot';
 // Collections read from and write to the signed-in user's store on this device, so notes
 // show and can be edited without a connection (ADR 0007).
 const user = await resolveSignedInUser();
-const database = user ? await openLocalDatabase(user.id) : null;
+const shapeLogs = new ShapeLogs();
+const database = user
+  ? await openLocalDatabase(user.id, (collectionId) => shapeLogs.of(collectionId).startOver())
+  : null;
 
 /** Keeps nothing: without a database, collections live in memory as they did before. */
 const memoryOnly: PersistedCollectionPersistence = {
@@ -138,19 +142,19 @@ const localHydrators = new Map<string, () => Promise<unknown>>();
  */
 function persisted<TOptions extends object>(options: TOptions, schemaVersion: number): TOptions {
   const wrapped = persistedCollectionOptions({
-    ...(options as PersistedSyncWrappedOptions<object, string | number>),
+    ...shapeLogs.follow(options as PersistedSyncWrappedOptions<object, string | number>),
     persistence,
     schemaVersion,
   });
-  const sync = wrapped.sync.sync;
+  const { id = '', sync } = wrapped;
   wrapped.sync = {
-    ...wrapped.sync,
-    sync: (params) => {
-      const result = sync(params);
-      if (result && typeof result === 'object' && result.loadSubset)
-        localHydrators.set(params.collection.id, () => Promise.resolve(result.loadSubset?.({})));
+    ...sync,
+    sync: shapeLogs.startingOver(id, (params) => {
+      const result = sync.sync(params);
+      if (typeof result !== 'object') return { cleanup: result || undefined };
+      if (result.loadSubset) localHydrators.set(id, () => Promise.resolve(result.loadSubset?.({})));
       return result;
-    },
+    }),
   };
   // Keep our loader wrapper when TanStack materializes a fresh adapter for the collection.
   return withCollectionConfigFactory(
@@ -171,7 +175,7 @@ export const notesCollection = createCollection(
       getKey: (note) => note.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/notes`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('notes', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         // Synced rows skip the collection schema, so parse timestamps here.
@@ -190,7 +194,7 @@ export const boardColumnsCollection = createCollection(
       getKey: (column) => column.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/board-columns`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('board-columns', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
       },
@@ -211,7 +215,7 @@ export const linkPreviewsCollection = createCollection(
       getKey: (preview) => preview.url,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/link-previews`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('link-previews', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -229,7 +233,7 @@ export const attachmentsCollection = createCollection(
       getKey: (attachment) => attachment.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/attachments`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('attachments', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -247,7 +251,7 @@ export const tagsCollection = createCollection(
       getKey: (row) => row.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/tags`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('tags', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
       },
@@ -264,7 +268,7 @@ export const noteTagsCollection = createCollection(
       getKey: (row) => row.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/note-tags`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('note-tags', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
       },
@@ -282,7 +286,7 @@ export const remindersCollection = createCollection(
       getKey: (reminder) => reminder.noteId,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/reminders`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('reminders', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -301,7 +305,7 @@ export const noteSharesCollection = createCollection(
       getKey: (share) => share.noteId,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/note-shares`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('note-shares', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -323,7 +327,7 @@ export const sharedNotesCollection = createCollection(
       getKey: (shared) => shared.noteId,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/shared-notes`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('shared-notes', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -352,7 +356,7 @@ export const vaultCollection = createCollection(
       getKey: (vault) => vault.userId,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/vault`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('vault', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -371,7 +375,7 @@ export const vaultNotesCollection = createCollection(
       getKey: (note) => note.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/vault-notes`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('vault-notes', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },
@@ -390,7 +394,7 @@ export const noteHistoryCollection = createCollection(
       getKey: (row) => row.id,
       shapeOptions: {
         url: `${getServerUrl()}/api/shapes/note-history`,
-        fetchClient: shapeFetch,
+        fetchClient: shapeLogs.fetchFor('note-history', shapeFetch),
         headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
         columnMapper: snakeCamelMapper(),
         parser: { timestamptz: (value: string) => new Date(value) },

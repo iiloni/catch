@@ -11,6 +11,7 @@ import {
   type StorageAdapter,
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
+import { checkCompatibility } from './compatibility';
 import { isPast, resumeState } from './shapeLog';
 import { getSyncStatus, subscribeToSyncStatus } from './syncStatus';
 
@@ -28,12 +29,19 @@ export type LocalDatabase = {
 const databaseName = (userId: string) => `catch-${userId}`;
 const outboxName = (userId: string) => `catch-outbox-${userId}`;
 
-/** Opens the user's database, or returns null when this device cannot keep one. */
-export async function openLocalDatabase(userId: string): Promise<LocalDatabase | null> {
+/**
+ * Opens the user's database, or returns null when this device cannot keep one. `onUnread` is called
+ * for a collection whose rows it then cannot read. That one has to start over, which it does as if
+ * the device had none.
+ */
+export async function openLocalDatabase(
+  userId: string,
+  onUnread: (collectionId: string) => void = () => {},
+): Promise<LocalDatabase | null> {
   try {
     const database = Capacitor.isNativePlatform()
-      ? await openNativeDatabase(databaseName(userId))
-      : await openBrowserDatabase(databaseName(userId));
+      ? await openNativeDatabase(databaseName(userId), onUnread)
+      : await openBrowserDatabase(databaseName(userId), onUnread);
     // Ask the browser not to evict the database under storage pressure. Installed PWAs are
     // usually granted this; elsewhere it is a hint.
     void navigator.storage?.persist?.().catch(() => false);
@@ -221,6 +229,41 @@ async function openInTurn<T>(open: () => Promise<T>): Promise<T> {
 /** Runs a collection's saves one at a time, in every page that has the database open. */
 type SaveQueue = (collectionId: string, save: () => Promise<void>) => Promise<void>;
 
+/** The collections of which this page has more than the device, by why. */
+type Unsaved = {
+  /** It streamed rows that were not saved, and may go on once they are. */
+  behind: Set<string>;
+  /** The device did not give its rows. The page has the server's, and saves none of them. */
+  unread: Set<string>;
+};
+
+/** How long a page waits for the device's rows before it asks whether the server is there. */
+const READ_MS = 10_000;
+
+/**
+ * Settles as the read does, but rejects one that is slow while the server answers, which can give
+ * the rows instead. Offline the device's are all there is, so it waits on.
+ */
+function readOrGiveUp<T>(reading: Promise<T>) {
+  return new Promise<T>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let settled = false;
+    const wait = () => {
+      timer = setTimeout(() => {
+        checkCompatibility(true).then(
+          () => reject(new Error('The database does not answer.')),
+          () => settled || wait(),
+        );
+      }, READ_MS);
+    };
+    wait();
+    reading.then(resolve, reject).finally(() => {
+      settled = true;
+      clearTimeout(timer);
+    });
+  });
+}
+
 /**
  * Makes an adapter keep a collection's saved rows those of the offset saved with them, whichever
  * tabs save.
@@ -234,11 +277,15 @@ type SaveQueue = (collectionId: string, save: () => Promise<void>) => Promise<vo
 function saveInOrder(
   adapter: PersistenceAdapter,
   inTurn: SaveQueue,
-  /** Collections of which this page streamed rows that were not saved. */
-  behind: Set<string>,
+  { behind, unread }: Unsaved,
+  onUnread: (collectionId: string) => void,
 ) {
   const apply = adapter.applyCommittedTx.bind(adapter);
   const load = adapter.loadCollectionMetadata?.bind(adapter);
+  const streamPosition = adapter.getStreamPosition?.bind(adapter);
+  const loadRows = adapter.loadSubset.bind(adapter);
+  /** Collections whose rows this page has read. */
+  const read = new Set<string>();
 
   async function save(id: string, transaction: PersistedTx) {
     const next = resumeState(transaction.collectionMetadataMutations);
@@ -265,7 +312,7 @@ function saveInOrder(
         return;
       }
     }
-    const position = await adapter.getStreamPosition?.(id);
+    const position = await streamPosition?.(id);
     await apply(id, {
       ...transaction,
       ...(position && {
@@ -278,6 +325,7 @@ function saveInOrder(
   }
 
   adapter.applyCommittedTx = async (id, transaction) => {
+    if (unread.has(id)) return;
     try {
       await inTurn(id, () => save(id, transaction));
     } catch (error) {
@@ -286,36 +334,78 @@ function saveInOrder(
       console.warn('Could not keep rows on this device.', error);
     }
   };
-  // Asked as a collection starts, also again in an open page: it goes on from the saved offset
+  /** What a collection asks as it starts. Without the device it starts as on a new one. */
+  async function start<T>(id: string, ask: () => Promise<T>, nothing: T) {
+    if (unread.has(id)) return nothing;
+    try {
+      return await readOrGiveUp(ask());
+    } catch (error) {
+      giveUp(id, error);
+      return nothing;
+    }
+  }
+  function giveUp(id: string, error: unknown) {
+    unread.add(id);
+    console.warn(`This page takes all of ${id} from the server.`, error);
+  }
+  if (streamPosition)
+    adapter.getStreamPosition = (id) =>
+      start(id, () => streamPosition(id), { latestTerm: 0, latestSeq: 0, latestRowVersion: 0 });
+  // Also asked as a collection starts again in an open page: it goes on from the saved offset
   // then, with nothing missing before it.
-  adapter.loadCollectionMetadata = async (id) => {
-    let metadata: Awaited<ReturnType<NonNullable<typeof load>>> = [];
-    await inTurn(id, async () => {
-      metadata = (await load?.(id)) ?? [];
-      behind.delete(id);
-    });
-    return metadata;
+  if (load)
+    adapter.loadCollectionMetadata = (id) => {
+      const ask = async () => {
+        let metadata: Awaited<ReturnType<typeof load>> = [];
+        await inTurn(id, async () => {
+          metadata = await load(id);
+          behind.delete(id);
+        });
+        return metadata;
+      };
+      return start(id, ask, []);
+    };
+  adapter.loadSubset = async (id, ...asked) => {
+    if (unread.has(id)) return [];
+    if (read.has(id)) return loadRows(id, ...asked);
+    try {
+      const rows = await readOrGiveUp(loadRows(id, ...asked));
+      read.add(id);
+      return rows;
+    } catch (error) {
+      // The stream goes on from the device's offset by now, which needs its rows.
+      giveUp(id, error);
+      onUnread(id);
+      return [];
+    }
   };
 }
 
 /** The collections' adapters, each made to save in order. The packages make one per schema version. */
-function orderedAdapters(persistence: PersistedCollectionPersistence, inTurn: SaveQueue) {
+function orderedAdapters(
+  persistence: PersistedCollectionPersistence,
+  inTurn: SaveQueue,
+  onUnread: (collectionId: string) => void,
+) {
   const ordered = new Set<PersistenceAdapter>();
-  const behind = new Set<string>();
+  const unsaved: Unsaved = { behind: new Set(), unread: new Set() };
   const resolve = (
     options: Parameters<
       NonNullable<PersistedCollectionPersistence['resolvePersistenceForCollection']>
     >[0],
   ) => {
     const resolved = persistence.resolvePersistenceForCollection?.(options) ?? persistence;
-    if (!ordered.has(resolved.adapter)) saveInOrder(resolved.adapter, inTurn, behind);
+    if (!ordered.has(resolved.adapter)) saveInOrder(resolved.adapter, inTurn, unsaved, onUnread);
     ordered.add(resolved.adapter);
     return resolved;
   };
   return resolve;
 }
 
-async function openBrowserDatabase(name: string): Promise<LocalDatabase> {
+async function openBrowserDatabase(
+  name: string,
+  onUnread: (collectionId: string) => void,
+): Promise<LocalDatabase> {
   const {
     BrowserCollectionCoordinator,
     createBrowserWASQLitePersistence,
@@ -361,8 +451,10 @@ async function openBrowserDatabase(name: string): Promise<LocalDatabase> {
   coordinator.publish = () => {};
   const subscribe = coordinator.subscribe.bind(coordinator);
   coordinator.subscribe = (collectionId) => subscribe(collectionId, () => {});
-  const resolve = orderedAdapters(persistence, (id, save) =>
-    navigator.locks.request(`${name}:${id}:save`, save),
+  const resolve = orderedAdapters(
+    persistence,
+    (id, save) => navigator.locks.request(`${name}:${id}:save`, save),
+    onUnread,
   );
   return {
     persistence: {
@@ -382,7 +474,10 @@ async function openBrowserDatabase(name: string): Promise<LocalDatabase> {
   };
 }
 
-async function openNativeDatabase(name: string): Promise<LocalDatabase> {
+async function openNativeDatabase(
+  name: string,
+  onUnread: (collectionId: string) => void = () => {},
+): Promise<LocalDatabase> {
   const [{ CapacitorSQLite, SQLiteConnection }, { createCapacitorSQLitePersistence }] =
     await Promise.all([
       import('@capacitor-community/sqlite'),
@@ -400,11 +495,12 @@ async function openNativeDatabase(name: string): Promise<LocalDatabase> {
   // The app is one page, so saves only wait for one another here. Live reload serves it from an
   // origin without Web Locks.
   const saving = new Map<string, Promise<void>>();
-  const resolve = orderedAdapters(persistence, (id, save) => {
+  const inTurn: SaveQueue = (id, save) => {
     const saved = (saving.get(id) ?? Promise.resolve()).then(save, save);
     saving.set(id, saved);
     return saved;
-  });
+  };
+  const resolve = orderedAdapters(persistence, inTurn, onUnread);
   return {
     persistence: { ...persistence, resolvePersistenceForCollection: resolve },
     destroy: async () => {

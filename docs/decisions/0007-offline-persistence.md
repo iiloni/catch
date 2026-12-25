@@ -52,6 +52,15 @@ the rest from the older offset. This relies on collections syncing eagerly, sinc
 then truncates. Tabs do not relay rows to each other, because a relayed row could be older than the
 one shown; schema resets stay with each collection's adapter.
 
+Electric's collection holds back what streams until the device's rows are loaded, and then stamps
+all of it with the last offset it read. `ShapeLogs.fetchFor` (`lib/shapeLog.ts`) therefore asks for
+nothing more, once a stream has caught up, until those rows are there.
+
+If the device's rows cannot be read, or are not there after ten seconds while the server answers,
+the collection starts over without the device: that page takes all rows from the server and saves
+none, and the next page tries the device again. Offline it waits on, since the device's rows are
+all there is.
+
 **HTTP development uses short polls.** With six or more collections, live long polls occupy all six
 HTTP/1.1 browser connections to the dev server. Lazy pages, HMR and writes then wait for a
 20-second sync timeout. `lib/shapeFetch.ts` makes live requests to an HTTP development
