@@ -1,4 +1,4 @@
-import { createCollection, type PendingMutation } from '@tanstack/react-db';
+import { createCollection, createTransaction, type PendingMutation } from '@tanstack/react-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type LogPosition, RESUME_KEY, ShapeLogs } from './shapeLog';
 import { GIVE_UP_MS, LOOK_MS, PLACE_MS, type TakenStore, TakenWrites } from './takenWrites';
@@ -20,7 +20,10 @@ function device() {
   const store: TakenStore = {
     take: async (id, value) => void taken.set(id, value),
     all: async () => [...taken].map(([id, value]) => ({ id, value })),
-    forget: async (id) => void taken.delete(id),
+    get: async (id) => taken.get(id) ?? null,
+    forget: async (id, value) => {
+      if (value === undefined || taken.get(id) === value) taken.delete(id);
+    },
   };
   const saved = {
     row: { id: 'a', text: 'old' } as Row | null,
@@ -115,6 +118,18 @@ function device() {
         collection.startSyncImmediate();
         if (saved.position) stream(saved.position, saved.row);
       },
+      /** Sends a write of another row, which holds back what streams until it is done. */
+      send: () => {
+        let done = () => {};
+        const sent = createTransaction({
+          mutationFn: () =>
+            new Promise<void>((resolve) => {
+              done = resolve;
+            }),
+        });
+        sent.mutate(() => collection.insert({ id: 'b', text: 'other' }));
+        return () => done();
+      },
       text: () => collection.get('a')?.text,
       row: () => collection.get('a'),
     };
@@ -149,6 +164,13 @@ async function closedInBetween() {
   expect(await kept.open().take('w', 'mine', 7)).toBe(true);
   expect(kept.taken.size).toBe(1);
   return kept;
+}
+
+/** What a page shows that opens now and streams nothing. */
+async function textOffline(kept: ReturnType<typeof device>) {
+  const page = kept.open();
+  await page.writes.restore();
+  return page.text();
 }
 
 describe('a page that opens after a write was taken', () => {
@@ -293,6 +315,77 @@ describe('a page that opens after a write was taken', () => {
     await settle();
     expect(page.text()).toBe('one');
     expect(kept.saved.row?.text).toBe('one');
+    expect(kept.taken.size).toBe(0);
+  });
+
+  it('keeps each of two changes that stream while another write is being sent', async () => {
+    const kept = device();
+    kept.saved.position = at('10_0');
+    await kept.open().take('text', 'mine', 7);
+    const first = kept.open();
+    await first.writes.take('color', [
+      {
+        mutation: { ...first.mutation('old'), changes: { color: 'red' } },
+        txid: 8,
+        sentAt: at('10_0'),
+      },
+    ]);
+    const page = kept.open();
+    await page.writes.restore();
+    expect(page.row()).toMatchObject({ text: 'mine', color: 'red' });
+    const done = page.send();
+    page.stream(at('12_0'), { id: 'a', text: 'mine', color: 'red' }, 7, 8);
+    await settle();
+    expect(page.row()).toMatchObject({ text: 'mine', color: 'red' });
+    done();
+    await settle();
+    expect(page.row()).toMatchObject({ text: 'mine', color: 'red' });
+  });
+
+  it('is not forgotten by a page that read how far it was before another moved it on', async () => {
+    const kept = device();
+    kept.saved.position = at('10_0');
+    const first = kept.open();
+    await first.take('write', 'mine', 7);
+    let answer = () => {};
+    kept.lookAfter(
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const second = kept.open();
+    const restored = second.writes.restore();
+    await settle();
+    // Something else streams to the first page, which saves it, and how far the write is now.
+    first.stream(at('12_0'), { id: 'a', text: 'old' });
+    await settle();
+    answer();
+    await restored;
+    await settle();
+    expect(second.text()).toBe('mine');
+    expect(kept.taken.size).toBe(1);
+    expect(await textOffline(kept)).toBe('mine');
+  });
+
+  it('shows one that another page saved the rows of just after this one read them', async () => {
+    const kept = device();
+    kept.saved.position = at('10_0');
+    const first = kept.open();
+    await first.take('write', 'mine', 7);
+    const second = kept.open();
+    const { get } = kept.store;
+    kept.store.get = async (id) => {
+      first.stream(at('12_0'), { id: 'a', text: 'mine' }, 7);
+      await settle();
+      return get(id);
+    };
+    await second.writes.restore();
+    expect(kept.taken.size).toBe(0);
+    // Its own rows are still those from before.
+    expect(second.text()).toBe('mine');
+    second.stream(at('13_0'), { id: 'a', text: 'theirs' }, 7, 8);
+    await settle();
+    expect(second.text()).toBe('theirs');
     expect(kept.taken.size).toBe(0);
   });
 

@@ -189,6 +189,7 @@ describe('taking the outbox over', () => {
     stored: Map<string, string>,
     online: boolean,
     prepare: (tab: { setReachable: (value: boolean) => void }) => void = () => {},
+    beforeRetry?: OfflineConfig['beforeRetry'],
   ) {
     const storage: StorageAdapter = {
       get: async (key) => stored.get(key) ?? null,
@@ -272,10 +273,15 @@ describe('taking the outbox over', () => {
     let refused: string[] = [];
     let accepted: ReadonlySet<string> | undefined;
     let dropsAfter = Infinity;
-    let goOnline = () => {};
+    const onReturn = new Set<() => void>();
     let answered = Promise.resolve();
+    /** Answers nothing until the returned function is called. */
     const hold = () => {
-      answered = new Promise(() => {});
+      let answer = () => {};
+      answered = new Promise((resolve) => {
+        answer = resolve;
+      });
+      return () => answer();
     };
     const setReachable = (value: boolean) => {
       reachable = value;
@@ -307,11 +313,12 @@ describe('taking the outbox over', () => {
       mutationFns: { push },
       storage,
       leaderElection: leader,
+      beforeRetry,
       onlineDetector: {
         isOnline: () => online,
         subscribe: (listener) => {
-          goOnline = listener;
-          return () => {};
+          onReturn.add(listener);
+          return () => onReturn.delete(listener);
         },
         notifyOnline: () => {},
         dispose: () => {},
@@ -356,7 +363,10 @@ describe('taking the outbox over', () => {
       change,
       dropAfter,
       executor,
-      goOnline: () => goOnline(),
+      /** The connection returns, or the app comes back. */
+      goOnline: () => {
+        for (const listener of onReturn) listener();
+      },
       hold,
       leader,
       others,
@@ -843,6 +853,90 @@ describe('taking the outbox over', () => {
     next.setReadable(true);
     await Promise.all([next.write('newer'), next.write('newest')]);
     expect(next.sent).toEqual(['older', 'newer', 'newest']);
+  });
+
+  describe('when what was left could not be read', () => {
+    beforeEach(() => void vi.spyOn(console, 'warn').mockImplementation(() => {}));
+
+    /** The tab has the outbox, and reads it again only when asked to. */
+    async function unread() {
+      const { stored, closing, next } = await twoTabs();
+      const { keys } = next.storage;
+      const read = vi.fn<StorageAdapter['keys']>().mockRejectedValue(new Error('Unreadable'));
+      next.storage.keys = read;
+      closing.executor.dispose();
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      read.mockClear();
+      return { stored, next, read, makeReadable: () => void read.mockImplementation(keys) };
+    }
+
+    it('reads it again once the connection returns or the app comes back', async () => {
+      const { stored, next, read, makeReadable } = await unread();
+      next.goOnline();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(read).toHaveBeenCalledOnce();
+      expect(next.sent).toEqual([]);
+      makeReadable();
+      next.goOnline();
+      await vi.waitFor(() => expect(next.sent).toEqual(['older']));
+      await vi.waitFor(() => expect(stored.size).toBe(0));
+      expect(read).toHaveBeenCalledTimes(2);
+      // Only one that failed.
+      next.goOnline();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(next.sent).toEqual(['older']);
+    });
+
+    it('reads it once for a return and a new write, which goes after it', async () => {
+      const { next, read, makeReadable } = await unread();
+      makeReadable();
+      next.goOnline();
+      next.goOnline();
+      await next.write('newer');
+      expect(next.sent).toEqual(['older', 'newer']);
+      expect(read).toHaveBeenCalledOnce();
+    });
+
+    it('does not read it again once it is being sent', async () => {
+      const stored = new Map<string, string>();
+      const closed = openTab(stored, false);
+      await closed.executor.waitForInit();
+      for (const id of ['replaced', 'older']) void closed.write(id).catch(() => {});
+      await vi.waitFor(() => expect(stored.size).toBe(2));
+      closed.executor.dispose();
+
+      let answer = () => {};
+      const tab = openTab(
+        stored,
+        true,
+        () => {},
+        // One write takes the place of another, as `mergeQueuedWrites` has it.
+        (queued) => queued.slice(1),
+      );
+      answer = tab.hold();
+      const { keys } = tab.storage;
+      const read = vi.fn(keys);
+      tab.storage.keys = read;
+      const remove = tab.storage.delete;
+      tab.storage.delete = vi
+        .fn(remove)
+        .mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+      await tab.executor.waitForInit();
+      expect(read).toHaveBeenCalledOnce();
+      // It is on its way by now.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      tab.goOnline();
+      const newer = tab.write('newer');
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      answer();
+      await newer;
+      expect(tab.sent).toEqual(['older', 'newer']);
+      expect(read).toHaveBeenCalledOnce();
+      // The next page would find the replaced one alone, and send it.
+      expect([...stored.keys()]).toEqual([]);
+    });
   });
 
   it('starts although the outbox cannot be opened', async () => {
