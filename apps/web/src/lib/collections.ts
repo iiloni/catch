@@ -491,15 +491,12 @@ async function pushWrites({
         const cause = taken.findLast((each) => isCause(each.mutation, mutation));
         const sentAt = impliedAt.get(mutation.collection.id) ?? null;
         if (!cause) continue;
-        // A note's color leaves its secondary tags as another device may have set them.
-        const { changes } = mutation;
-        const done = clearsMainTag(cause.mutation, mutation) ? sentFields(mutation) : changes;
-        taken.push({
-          mutation: { ...mutation, changes: done },
-          txid: cause.txid,
-          sentAt,
-          implied: true,
-        });
+        const { txid } = cause;
+        // A note's color always takes the tag off, so that streams back with it. It leaves the
+        // secondary tags as another device may have set them.
+        if (clearsMainTag(cause.mutation, mutation))
+          taken.push({ mutation: { ...mutation, changes: sentFields(mutation) }, txid, sentAt });
+        else taken.push({ mutation, txid, sentAt, implied: true });
       }
     };
     // Notes and parents must exist before dependent rows. Preserve mutation order,
