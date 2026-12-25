@@ -926,13 +926,24 @@ export function write(mutate: () => void): Transaction {
   const contentKeys: Record<string, string> = {};
   const readingKeys: Record<string, string> = {};
   const metadata = { originId: historyOriginId, contentKeys, readingKeys };
-  const offline = createWrite(executor, leader, pushWrites, {
-    mutationFnName: 'push',
-    autoCommit: false,
-    // Ordered within a millisecond, unlike the outbox's own times (see `mergeQueuedWrites`).
-    idempotencyKey: uuidv7(),
-    metadata,
-  });
+  // Whether it goes without the outbox, which another tab has. This one may have taken it over by the
+  // time that fails.
+  let direct = false;
+  const offline = createWrite(
+    executor,
+    leader,
+    pushWrites,
+    {
+      mutationFnName: 'push',
+      autoCommit: false,
+      // Ordered within a millisecond, unlike the outbox's own times (see `mergeQueuedWrites`).
+      idempotencyKey: uuidv7(),
+      metadata,
+    },
+    () => {
+      direct = getSyncStatus().sharedTab;
+    },
+  );
   const transaction = offline.mutate(mutate);
   for (const mutation of transaction.mutations) {
     if (
@@ -946,9 +957,6 @@ export function write(mutate: () => void): Transaction {
     readingKeys[String(mutation.key)] = keys.readingKey;
   }
   addPendingWrite(transaction.id);
-  // This tab may have taken the outbox over by the time a write sent without it fails. One made
-  // while no tab has the outbox is sent without it only if another tab turns out to have it.
-  const direct = getSyncStatus().sharedTab && !leader?.isVacant();
   offline.commit().then(
     () => settlePendingWrite(transaction.id),
     (error: unknown) => {
@@ -957,7 +965,7 @@ export function write(mutate: () => void): Transaction {
       // device: in a tab without the outbox, a write that could not be sent straight away.
       if (!(error instanceof NonRetriableError)) {
         reportUnsaved(
-          direct || getSyncStatus().sharedTab
+          direct
             ? 'Catch is open in another tab, and only that tab can save changes offline.'
             : 'It could not be stored on this device.',
         );

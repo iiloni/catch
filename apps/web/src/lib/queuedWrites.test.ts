@@ -105,6 +105,25 @@ describe('an outbox whose connection the browser has closed', () => {
   });
 });
 
+it('lets a queued write be tried again if a sign-out is cut short', async () => {
+  let isSigningOut = false;
+  const open = () => createOutboxStorage('ada', () => isSigningOut);
+  const outbox = open();
+  await outbox.set('tx:1', 'first');
+  // One that an earlier page left, which this one has read.
+  const next = open();
+  expect(await next.get('tx:1')).toBe('first');
+  isSigningOut = true;
+  // The library sets no time for the next try when this fails.
+  for (const page of [outbox, next]) await page.set('tx:1', 'tried once');
+  await expect(outbox.set('tx:2', 'new')).rejects.toThrow('signing out');
+  expect(await outbox.keys()).toEqual(['tx:1']);
+  expect(await outbox.get('tx:1')).toBe('first');
+  isSigningOut = false;
+  await outbox.set('tx:1', 'tried twice');
+  expect(await outbox.get('tx:1')).toBe('tried twice');
+});
+
 describe('a write the server has taken', () => {
   const open = (user: string) => {
     const outbox = createOutboxStorage(user);
@@ -136,6 +155,15 @@ describe('a write the server has taken', () => {
     });
     await expect(taken.take('1', '{}')).rejects.toThrow();
     expect(await queuedWriteIds('ada')).toEqual(['1']);
+    expect(await taken.all()).toEqual([]);
+  });
+
+  it('is forgotten only as it was found, if asked to', async () => {
+    const { taken } = open('ada');
+    await taken.take('1', 'moved on');
+    await taken.forget('1', 'as it was');
+    expect(await taken.all()).toEqual([{ id: '1', value: 'moved on' }]);
+    await taken.forget('1', 'moved on');
     expect(await taken.all()).toEqual([]);
   });
 

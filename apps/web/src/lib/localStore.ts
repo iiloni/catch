@@ -87,6 +87,8 @@ const TAKEN = 'taken:';
 class IndexedDBOutbox extends IndexedDBAdapter {
   /** Queued writes that have left. One stored again, with its rows corrected, would be resent. */
   private readonly gone = new Set<string>();
+  /** Those this page has stored or read. */
+  private readonly known = new Set<string>();
 
   constructor(
     dbName: string,
@@ -130,7 +132,9 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   }
 
   override async get(key: string) {
-    return (await this.read<string | undefined>((store) => store.get(key))) ?? null;
+    const value = (await this.read<string | undefined>((store) => store.get(key))) ?? null;
+    if (value !== null) this.known.add(key);
+    return value;
   }
 
   override keys() {
@@ -138,8 +142,13 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   }
 
   override async set(key: string, value: string) {
+    // One it has already stays as it is. If this failed, the library would set no time for the next
+    // try, and the write would still wait if the sign-out was cut short.
+    if (this.isSigningOut() && this.known.has(key)) return;
     this.refuseWhileSigningOut();
-    if (!this.gone.has(key)) await super.set(key, value);
+    if (this.gone.has(key)) return;
+    await super.set(key, value);
+    this.known.add(key);
   }
 
   override async delete(key: string) {
@@ -166,9 +175,19 @@ class IndexedDBOutbox extends IndexedDBAdapter {
       );
       return kept.flatMap(({ id, value }) => (value === null ? [] : [{ id, value }]));
     },
-    forget: async (id) => {
+    get: (id) => this.get(TAKEN + id),
+    forget: async (id, value) => {
       this.refuseWhileSigningOut();
-      await this.delete(TAKEN + id);
+      if (value === undefined) return this.delete(TAKEN + id);
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      const store = await this['getStore']('readwrite');
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      await this['waitForWrite'](store, () => {
+        const kept = store.get(TAKEN + id);
+        kept.onsuccess = () => {
+          if (kept.result === value) store.delete(TAKEN + id);
+        };
+      });
     },
   };
 
