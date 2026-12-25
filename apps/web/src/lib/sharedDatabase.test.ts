@@ -142,13 +142,18 @@ async function openTab() {
   return tab;
 }
 
-/** What a stream does when it starts: goes on from the saved position, or takes a snapshot. */
+/**
+ * What a stream does when it starts: goes on from the saved position, or takes a snapshot, of which
+ * Electric's collection shows and saves nothing until it has caught up.
+ */
 async function catchUp(tab: Awaited<ReturnType<typeof openTab>>) {
   const position = tab.position();
-  const resumes = position?.kind === 'resume' && position.offset;
-  if (!resumes) await tab.snapshot();
-  for (const { offset, row } of changesAfter(resumes || '0_inf')) {
-    await tab.receive(offset, [row], { handle: resumes ? position.handle : undefined });
+  if (position?.kind === 'resume' && position.offset) {
+    for (const { offset, row } of changesAfter(position.offset))
+      await tab.receive(offset, [row], { handle: position.handle });
+  } else {
+    const row: Row = Object.assign({}, snapshot, ...log.map((change) => change.row));
+    await tab.receive(log.at(-1)?.offset ?? '0_inf', [row], { truncate: true });
   }
   return position;
 }
@@ -314,6 +319,110 @@ describe('two tabs saving to one database', () => {
     expect(b.text()).toBe('old');
     await b.receive('20_0', [...edit('10_0'), ...edit('20_0')]);
     expect(b.text()).toBe('newest');
+  });
+});
+
+describe('a database an older build wrote to', () => {
+  const run = (sql: string, ...params: SQLInputValue[]) => {
+    const sqlite = new DatabaseSync(join(directory, 'shared.sqlite'));
+    const changed = sqlite.prepare(sql).run(...params).changes;
+    sqlite.close();
+    return changed;
+  };
+  /** An older build saves offsets without checking which rows are missing before them. */
+  const saveUnchecked = (offset: string) =>
+    expect(
+      run(
+        `UPDATE collection_metadata SET value = ? WHERE key = 'electric:resume'`,
+        JSON.stringify({ kind: 'resume', offset, handle: 'shape', shapeId: 'notes', updatedAt: 9 }),
+      ),
+    ).toBe(1);
+  const startsOver = { kind: 'reset' };
+
+  it('shows the saved rows, and replaces them once the server answers', async () => {
+    const { a, b } = await twoTabs();
+    await a.close();
+    await b.close();
+    saveUnchecked('20_0');
+    const tab = await openTab();
+    await vi.waitFor(() => expect(tab.text()).toBe('old'));
+    expect(tab.position()).toMatchObject(startsOver);
+    // Closing before the server answers leaves the repair to the next visit.
+    await tab.close();
+    const { saved, position, shown } = await reload();
+    expect(saved.text).toBe('old');
+    expect(position).toMatchObject(startsOver);
+    expect(shown).toEqual(newest);
+    // Only once: from here it goes on as usual.
+    const next = await reload();
+    expect(next.saved).toEqual(newest);
+    expect(next.position).toMatchObject({ kind: 'resume', offset: '30_0' });
+  });
+
+  it('is repaired where nothing has changed since its offset', async () => {
+    const { a, b } = await twoTabs();
+    await a.close();
+    await b.close();
+    saveUnchecked('30_0');
+    expect((await reload()).shown).toEqual(newest);
+    const next = await reload();
+    expect(next.saved).toEqual(newest);
+    expect(next.position).toMatchObject({ kind: 'resume', offset: '30_0' });
+  });
+
+  it('is repaired again after a tab still on that build wrote to it', async () => {
+    const { a, b } = await twoTabs();
+    saveUnchecked('10_0');
+    // The open tab goes on saving, for reading offline.
+    await a.receive('20_0', edit('20_0'));
+    await a.close();
+    await b.close();
+    const { saved, position, shown } = await reload();
+    expect(saved.text).toBe('newest');
+    expect(position).toMatchObject(startsOver);
+    expect(shown).toEqual(newest);
+  });
+
+  it('is repaired after that tab changed rows and left the offset as it was', async () => {
+    const { a, b } = await twoTabs();
+    await a.close();
+    await b.close();
+    run('UPDATE collection_version SET latest_row_version = latest_row_version + 1');
+    expect((await reload()).position).toMatchObject(startsOver);
+  });
+
+  it('keeps its rows and tries again if the new ones cannot be saved', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { a, b } = await twoTabs();
+    await a.close();
+    await b.close();
+    saveUnchecked('20_0');
+    refused = 'newest';
+    expect((await reload()).shown).toEqual(newest);
+    refused = null;
+    const { saved, position } = await reload();
+    expect(saved.text).toBe('old');
+    expect(position).toMatchObject(startsOver);
+    expect((await reload()).saved).toEqual(newest);
+  });
+
+  it('is repaired once by two tabs that open together, and both go on saving', async () => {
+    const { a, b } = await twoTabs();
+    await a.close();
+    await b.close();
+    saveUnchecked('20_0');
+    const one = await openTab();
+    const two = await openTab();
+    const all = [{ ...snapshot, text: 'newest' }];
+    await one.receive('20_0', all, { truncate: true });
+    await two.receive('20_0', all, { truncate: true });
+    await one.receive('30_0', edit('30_0'));
+    await two.receive('30_0', edit('30_0'));
+    await one.close();
+    await two.close();
+    const { saved, position } = await reload();
+    expect(saved).toEqual(newest);
+    expect(position).toMatchObject({ kind: 'resume', offset: '30_0' });
   });
 });
 

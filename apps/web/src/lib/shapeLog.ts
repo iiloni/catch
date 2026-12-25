@@ -13,9 +13,22 @@ export const resumeSchema = z.discriminatedUnion('kind', [
     handle: z.string(),
     offset: z.string(),
     requiresTagState: z.boolean().optional(),
+    /** The version of the rows this was saved with, if none are missing (`saveInOrder`). */
+    gapless: z.number().optional(),
   }),
-  z.object({ kind: z.literal('reset') }),
+  z.object({
+    kind: z.literal('reset'),
+    /** Where the rows are that a page starts with, if it has any (`startOverFrom`). */
+    savedAt: z.object({ handle: z.string(), offset: z.string() }).optional(),
+  }),
 ]);
+
+/** Has Electric's collection show the rows saved at this position, and take a new snapshot. */
+export const startOverFrom = ({ handle, offset }: LogPosition) => ({
+  kind: 'reset' as const,
+  updatedAt: Date.now(),
+  savedAt: { handle, offset },
+});
 
 export function resumeState(metadata: readonly { key: string; value?: unknown }[] = []) {
   const state = metadata.find(({ key }) => key === RESUME_KEY);
@@ -25,7 +38,8 @@ export function resumeState(metadata: readonly { key: string; value?: unknown }[
 /** The position a resume state names, or null when it names none. */
 export function logPosition(state: unknown): LogPosition | null {
   const resume = resumeSchema.safeParse(state).data;
-  return resume?.kind === 'resume' ? { handle: resume.handle, offset: resume.offset } : null;
+  if (resume?.kind === 'reset') return resume.savedAt ?? null;
+  return resume ? { handle: resume.handle, offset: resume.offset } : null;
 }
 
 /** Whether Electric's log offset `a` is past `b`. They look like `26800584_4` or `0_inf`. */

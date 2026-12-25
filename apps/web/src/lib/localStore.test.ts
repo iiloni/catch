@@ -1,4 +1,5 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { Capacitor } from '@capacitor/core';
 import type { PersistedTx } from '@tanstack/db-sqlite-persistence-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openLocalDatabase } from './localStore';
@@ -7,6 +8,15 @@ const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock('@tanstack/browser-db-sqlite-persistence', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tanstack/browser-db-sqlite-persistence')>()),
   openBrowserWASQLiteOPFSDatabase: mocks.open,
+}));
+
+const native = vi.hoisted(() => ({ connection: {} as object }));
+vi.mock('@capacitor-community/sqlite', () => ({
+  CapacitorSQLite: {},
+  SQLiteConnection: class {
+    checkConnectionsConsistency = async () => ({ result: false });
+    createConnection = async () => native.connection;
+  },
 }));
 
 afterEach(() => vi.restoreAllMocks());
@@ -299,6 +309,65 @@ describe('saving rows from several tabs', () => {
       payload: { type: 'tx:committed' },
     });
     expect(post).not.toHaveBeenCalled();
+  });
+});
+
+it('takes a new snapshot over rows an older build saved in the Android app too', async () => {
+  const sqlite = new DatabaseSync(':memory:');
+  const all = (sql: string, params: SQLInputValue[] = []) => {
+    try {
+      return sqlite.prepare(sql).all(...params);
+    } catch (error) {
+      // The bridge passes errors on as text, for an Error of this realm.
+      throw new Error(String(error));
+    }
+  };
+  native.connection = {
+    isDBOpen: async () => ({ result: true }),
+    execute: async (sql: string) => all(sql),
+    query: async (sql: string, params: SQLInputValue[]) => ({ values: all(sql, params) }),
+    run: async (sql: string, params: SQLInputValue[]) => all(sql, params),
+  };
+  vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+  /** What a start of the app goes on from, and the rows it has until then. */
+  const start = async () => {
+    const local = await openLocalDatabase('phone');
+    const adapter = local?.persistence.resolvePersistenceForCollection?.({
+      collectionId: 'notes',
+      mode: 'sync-present',
+      schemaVersion: 1,
+    }).adapter;
+    if (!adapter) throw new Error('Database failed to open');
+    await adapter.getStreamPosition?.('notes');
+    const [state] = (await adapter.loadCollectionMetadata?.('notes')) ?? [];
+    const snapshot = (name: string) =>
+      adapter.applyCommittedTx('notes', {
+        txId: name,
+        term: 1,
+        seq: 1,
+        rowVersion: 1,
+        truncate: true,
+        mutations: [{ type: 'insert', key: 'a', value: { id: 'a', name } }],
+        collectionMetadataMutations: [
+          {
+            type: 'set',
+            key: 'electric:resume',
+            value: { kind: 'resume', handle: 'h', offset: '5_0' },
+          },
+        ],
+      });
+    const names = (await adapter.loadSubset('notes', {})).map(({ value }) => value.name);
+    return { state: state?.value, names, snapshot };
+  };
+  await (await start()).snapshot('old');
+  expect(await start()).toMatchObject({ state: { kind: 'resume', offset: '5_0' } });
+  sqlite.exec(`UPDATE collection_metadata SET value = json_remove(value, '$.gapless')`);
+  const repairing = await start();
+  expect(repairing).toMatchObject({ state: { kind: 'reset' }, names: ['old'] });
+  await repairing.snapshot('new');
+  expect(await start()).toMatchObject({
+    state: { kind: 'resume', offset: '5_0' },
+    names: ['new'],
   });
 });
 

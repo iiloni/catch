@@ -1,10 +1,11 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { persistedCollectionOptions } from '@tanstack/db-sqlite-persistence-core';
 import { electricCollectionOptions } from '@tanstack/electric-db-collection';
-import { createCollection } from '@tanstack/react-db';
+import { createCollection, type PendingMutation } from '@tanstack/react-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openLocalDatabase } from './localStore';
 import { ShapeLogs } from './shapeLog';
+import { type TakenStore, TakenWrites } from './takenWrites';
 
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock('./compatibility', () => ({
@@ -72,23 +73,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const answer = (offset: string, rows: Row[], operation: 'insert' | 'update') =>
+const answer = (
+  offset: string,
+  rows: Row[],
+  operation: 'insert' | 'update',
+  { handle = 'log', txid = 1 } = {},
+) =>
   new Response(
     JSON.stringify([
       ...rows.map((value) => ({
         key: `"public"."notes"/"${value.id}"`,
         value,
-        headers: { operation, txids: [1] },
+        headers: { operation, txids: [txid] },
       })),
       { headers: { control: 'up-to-date' } },
     ]),
     {
       headers: {
         'content-type': 'application/json',
-        'electric-handle': 'log',
+        'electric-handle': handle,
         'electric-offset': offset,
         'electric-schema': '{"id":{"type":"text"},"text":{"type":"text"}}',
-        'electric-cursor': offset,
+        // A cursor seen in the last minute has the client take the answer for one from a cache.
+        'electric-cursor': crypto.randomUUID(),
         'electric-up-to-date': '',
       },
     },
@@ -198,6 +205,148 @@ it('saves all that streamed while the device was read again, in a page that stay
   read();
   await vi.waitFor(() => expect(page.collection.get('a')?.text).toBe('new'));
   await vi.waitFor(() => expect(saved()).toEqual({ text: 'new', offset: '20_0' }));
+});
+
+describe('rows an older build saved', () => {
+  /** A device with a note, whose offset says nothing of what may be missing before it. */
+  async function visited() {
+    const page = await openPage([answer('10_0', [{ id: 'a', text: 'old' }], 'insert')]);
+    await vi.waitFor(() => expect(saved()).toEqual({ text: 'old', offset: '10_0' }));
+    await page.collection.cleanup();
+    sqlite.exec(`UPDATE collection_metadata SET value = json_remove(value, '$.gapless')`);
+  }
+  const mark = () =>
+    sqlite.prepare(`SELECT json_extract(value, '$.gapless') AS mark FROM collection_metadata`).get()
+      ?.mark;
+  const text = (page: Awaited<ReturnType<typeof openPage>>) => page.collection.get('a')?.text;
+
+  /** The taken writes of this device, which outlive its pages. */
+  function keptWrites() {
+    const kept = new Map<string, string>();
+    const store: TakenStore = {
+      take: async (id, value) => void kept.set(id, value),
+      all: async () => [...kept].map(([id, value]) => ({ id, value })),
+      get: async (id) => kept.get(id) ?? null,
+      forget: async (id, value) => {
+        if (value === undefined || kept.get(id) === value) kept.delete(id);
+      },
+    };
+    const on = ({ logs, collection, local }: Awaited<ReturnType<typeof openPage>>) => {
+      const writes = new TakenWrites(
+        logs,
+        { notes: collection as never },
+        { store, rows: local.rows },
+      );
+      /** The server takes an edit of the note as this transaction. */
+      const take = async (text: string, txid: number) => {
+        const mutation = {
+          type: 'update',
+          key: 'a',
+          globalKey: 'KEY::notes/a',
+          modified: { id: 'a', text },
+          original: { id: 'a', text: 'old' },
+          changes: { text },
+          collection,
+          optimistic: true,
+          mutationId: '',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as unknown as PendingMutation;
+        const sentAt = await writes.placeOf('notes');
+        await writes.take('w', [{ mutation, txid, sentAt }]);
+        writes.show('w');
+      };
+      return { writes, take };
+    };
+    return { kept, on };
+  }
+  /** Every text of the note that the page shows from here on. */
+  function watchText(page: Awaited<ReturnType<typeof openPage>>) {
+    const shown = new Set([text(page)]);
+    page.collection.subscribeChanges(() => shown.add(text(page)));
+    return shown;
+  }
+  /** An answer that arrives when it is let. */
+  function later(response: Response) {
+    let arrive = () => {};
+    const waiting = new Promise<Response>((resolve) => {
+      arrive = () => resolve(response);
+    });
+    return { waiting: waiting as unknown as Response, arrive };
+  }
+
+  it('stay on screen until a snapshot replaces them, from which the next page goes on', async () => {
+    await visited();
+    const snapshot = later(answer('10_0', [{ id: 'a', text: 'newer' }], 'insert'));
+    const page = await openPage([snapshot.waiting]);
+    await vi.waitFor(() => expect(text(page)).toBe('old'));
+    expect(page.asked).toEqual(['-1']);
+    // Nothing that a page which closes here leaves behind may pass for a repair.
+    expect(saved()).toEqual({ text: 'old', offset: '10_0' });
+    expect(mark()).toBeNull();
+    snapshot.arrive();
+    await vi.waitFor(() => expect(text(page)).toBe('newer'));
+    await vi.waitFor(() => expect(saved()).toEqual({ text: 'newer', offset: '10_0' }));
+    await page.collection.cleanup();
+    const next = await openPage([]);
+    await vi.waitFor(() => expect(text(next)).toBe('newer'));
+    expect(next.asked).toEqual(['10_0']);
+  });
+
+  it('go when the server no longer has them', async () => {
+    await visited();
+    const page = await openPage([answer('10_0', [{ id: 'b', text: 'other' }], 'insert')]);
+    await vi.waitFor(() => expect(page.collection.has('b')).toBe(true));
+    expect(page.collection.has('a')).toBe(false);
+  });
+
+  it.each([
+    ['of the same log', 'log'],
+    ['of a new log', 'new'],
+  ])('leave a change the server took before on screen through a snapshot %s', async (_, handle) => {
+    await visited();
+    const { kept, on } = keptWrites();
+    // The app closes before the change streams back.
+    const closed = await openPage([]);
+    await vi.waitFor(() => expect(text(closed)).toBe('old'));
+    await on(closed).take('mine', 7);
+    await closed.collection.cleanup();
+    expect(kept.size).toBe(1);
+
+    // Offline it shows over the rows the device has.
+    const offline = await openPage([]);
+    await on(offline).writes.restore();
+    expect(text(offline)).toBe('mine');
+    await offline.collection.cleanup();
+
+    const mine = { handle, txid: 7 };
+    const snapshot = later(answer('12_0', [{ id: 'a', text: 'mine' }], 'insert', mine));
+    const page = await openPage([snapshot.waiting]);
+    await on(page).writes.restore();
+    const shown = watchText(page);
+    snapshot.arrive();
+    await vi.waitFor(() => expect(saved()).toEqual({ text: 'mine', offset: '12_0' }));
+    await vi.waitFor(() => expect(kept.size).toBe(0));
+    expect([...shown]).toEqual(['mine']);
+  });
+
+  it('leave a change made while the snapshot is on its way on screen until it streams', async () => {
+    await visited();
+    const { kept, on } = keptWrites();
+    const snapshot = later(answer('12_0', [{ id: 'a', text: 'theirs, before' }], 'insert'));
+    const change = later(answer('13_0', [{ id: 'a', text: 'mine' }], 'update', { txid: 7 }));
+    const page = await openPage([snapshot.waiting, change.waiting]);
+    await vi.waitFor(() => expect(text(page)).toBe('old'));
+    await on(page).take('mine', 7);
+    const shown = watchText(page);
+    snapshot.arrive();
+    await vi.waitFor(() => expect(saved()).toEqual({ text: 'theirs, before', offset: '12_0' }));
+    expect(kept.size).toBe(1);
+    change.arrive();
+    await vi.waitFor(() => expect(saved()).toEqual({ text: 'mine', offset: '13_0' }));
+    await vi.waitFor(() => expect(kept.size).toBe(0));
+    expect([...shown]).toEqual(['mine']);
+  });
 });
 
 describe('when the device’s rows cannot be read', () => {

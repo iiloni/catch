@@ -12,7 +12,14 @@ import {
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
 import { checkCompatibility } from './compatibility';
-import { isPast, type LogPosition, logPosition, resumeState } from './shapeLog';
+import {
+  isPast,
+  type LogPosition,
+  logPosition,
+  RESUME_KEY,
+  resumeState,
+  startOverFrom,
+} from './shapeLog';
 import { getSyncStatus, subscribeToSyncStatus } from './syncStatus';
 import type { SavedRows, TakenStore } from './takenWrites';
 
@@ -349,12 +356,34 @@ function readOrGiveUp<T>(reading: Promise<T>) {
   });
 }
 
+type StreamPosition = Awaited<ReturnType<NonNullable<PersistenceAdapter['getStreamPosition']>>>;
+
+/** Whether the device has every row up to the saved offset. */
+function isGapless(saved: ReturnType<typeof resumeState>, position: StreamPosition | undefined) {
+  if (saved?.kind !== 'resume' || saved.gapless === undefined) return false;
+  return saved.gapless === position?.latestRowVersion;
+}
+
+/** The save's metadata, whose offset then says that no row before it is missing. */
+function markGapless({ collectionMetadataMutations }: PersistedTx, rowVersion: number) {
+  return collectionMetadataMutations?.map((mutation) =>
+    mutation.type === 'set' && resumeState([mutation])?.kind === 'resume'
+      ? { ...mutation, value: { ...(mutation.value as object), gapless: rowVersion } }
+      : mutation,
+  );
+}
+
 /**
  * Makes an adapter keep a collection's saved rows those of the offset saved with them, whichever
  * tabs save.
  * Every tab saves what it streams. Left to itself the package drops a save that another tab
  * numbered alike, and lets a slow tab put older rows back. The next offset saved would then
  * claim rows the device does not have, and Electric would never send them again.
+ *
+ * A build from before this may have saved such an offset, or a tab still open on one may do so at
+ * any time. So an offset with no row missing before it is marked with the version of the rows,
+ * which every save raises. One without the mark, or with an earlier version, is not resumed from:
+ * the rows show until a new snapshot replaces them.
  *
  * It relies on the collections syncing eagerly, so that every full snapshot truncates, and on each
  * save naming the offset of its own rows (`ShapeLogs.fetchFor`).
@@ -375,20 +404,26 @@ function saveInOrder(
   async function save(id: string, transaction: PersistedTx) {
     const next = resumeState(transaction.collectionMetadataMutations);
     const saved = next && resumeState(await load?.(id));
+    // Asked after what is saved: a tab on an older build does not wait for its turn.
+    const position = await streamPosition?.(id);
+    const gapless = isGapless(saved, position);
     // A page that starts over from a snapshot says so before it has one. Of rows with tags no
     // page ever resumes, so nothing is gained by saving that, and the tab that kept them up to
-    // date could not go on if this page closed first.
+    // date could not go on if this page closed first. Nor does any resume where rows may be missing,
+    // and a page that opens offline needs to know where those it has are (`TakenWrites`).
     if (
       next?.kind === 'reset' &&
       saved?.kind === 'resume' &&
-      saved.requiresTagState !== false &&
+      (saved.requiresTagState !== false || !gapless) &&
       transaction.mutations.length === 0 &&
       !transaction.truncate
     )
       return;
     if (next?.kind === 'resume') {
       const sameLog = saved?.kind === 'resume' && saved.handle === next.handle;
-      if (sameLog && !isPast(next.offset, saved.offset)) {
+      // Nothing may have changed since the rows were saved, but some of them can be missing.
+      const repairs = sameLog && transaction.truncate && !gapless && next.offset === saved.offset;
+      if (sameLog && !repairs && !isPast(next.offset, saved.offset)) {
         behind.delete(id);
         return;
       }
@@ -397,13 +432,16 @@ function saveInOrder(
         return;
       }
     }
-    const position = await streamPosition?.(id);
+    const rowVersion = (position?.latestRowVersion ?? 0) + 1;
     await apply(id, {
       ...transaction,
       ...(position && {
         term: Math.max(position.latestTerm, 1),
         seq: position.latestSeq + 1,
-        rowVersion: position.latestRowVersion + 1,
+        rowVersion,
+      }),
+      ...((transaction.truncate || gapless) && {
+        collectionMetadataMutations: markGapless(transaction, rowVersion),
       }),
     });
     if (transaction.truncate) behind.delete(id);
@@ -437,13 +475,18 @@ function saveInOrder(
     adapter.getStreamPosition = (id) =>
       start(id, () => streamPosition(id), { latestTerm: 0, latestSeq: 0, latestRowVersion: 0 });
   // Also asked as a collection starts again in an open page: it goes on from the saved offset
-  // then, with nothing missing before it.
+  // then, with nothing missing before it, or takes a new snapshot.
   if (load)
     adapter.loadCollectionMetadata = (id) => {
       const ask = async () => {
         let metadata: Awaited<ReturnType<typeof load>> = [];
         await inTurn(id, async () => {
           metadata = await load(id);
+          const saved = resumeState(metadata);
+          if (saved?.kind === 'resume' && !isGapless(saved, await streamPosition?.(id)))
+            metadata = metadata.map((each) =>
+              each.key === RESUME_KEY ? { ...each, value: startOverFrom(saved) } : each,
+            );
           behind.delete(id);
         });
         return metadata;

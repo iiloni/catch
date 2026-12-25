@@ -67,6 +67,26 @@ the collection starts over without the device: that page takes all rows from the
 none, and the next page tries the device again. Offline it waits on, since the device's rows are
 all there is.
 
+**An offset is resumed from only when no row before it can be missing.** A device from before
+`saveInOrder` can have an offset past an edit it lacks. It shows the old text until the note changes
+again, and typing there replaces the newer text on the server. A tab still open on such a build can do
+that to a repaired device at any time, so repairing once is not enough. `saveInOrder` therefore marks
+the offset it saves (`gapless`) with the version of the collection's rows, which every save of every
+build raises. A build that does not know the mark drops it as it saves its own offset, and one that
+saves rows alone leaves the mark behind the version.
+
+A collection whose offset has no mark, or an earlier one, starts as Electric's does after a reset: it
+takes a full snapshot, and the saved rows show until that has arrived whole and takes their place, in
+one SQLite transaction with its marked offset. Offline, or if the page closes or a save fails before
+then, the rows and the unmarked offset stay as they were and the next start tries again. An open tab
+goes on saving to such rows, without a mark. The outbox is another database and is not touched. Taken
+writes still find where the saved rows are in the log, as the reset names it (`savedAt`).
+
+The mark is one more field of Electric's resume state, which older builds and Electric ignore, so no
+`schemaVersion` changes and going back to an older build works. Coming back from one downloads again
+what it saved to. So does the Android app's first start with the mark, although it has one page
+and never had the fault: it cannot tell.
+
 **Shape reads skip the browser's cache.** Electric answers as if for a CDN, for up to a week. A page
 that started again from the same offset got the answer an earlier start had, "up to date" without
 the rows added since. Its collections were ready too early: a note opened by its address closed
@@ -200,7 +220,9 @@ stop waiting once the device's copy has something to show, or when offline
   since nothing says where in the log it is. An older build neither sends nor loses taken writes,
   but does not show them offline, and counts them as unsynced when signing out. A tab still open on
   an older build saves without regard to the order, and can leave the device's rows behind their
-  offset, as can one from before this was fixed; such a row is right again once it changes.
+  offset. The next page to start repairs that with a full download, and while the older tab goes on
+  saving, so does each one after it. An edit made on the old text before then still replaces the newer
+  one; version history (ADR 0022) keeps that.
 - Bump a collection's `schemaVersion` in `collections.ts` when the columns its shape syncs
   change. Devices then drop their copy of that collection and sync it again.
 - The web app needs its service worker to start offline. Preview images are cached by it
