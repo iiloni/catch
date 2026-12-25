@@ -26,7 +26,7 @@ const devCredentials =
 function LoginPage() {
   const { redirect: returnTo } = Route.useSearch();
   // An invite link opens the form to make the account it is for.
-  const [invite] = useState(() => inviteFromFragment(window.location.hash));
+  const [invite, setInvite] = useState(() => inviteFromFragment(window.location.hash));
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>(invite ? 'sign-up' : 'sign-in');
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -36,6 +36,19 @@ function LoginPage() {
   const { reloading } = useWebUpdates();
   useEffect(() => {
     void updateSignedOutPage();
+  }, []);
+
+  // A link opened over this page changes only the fragment, which loads nothing.
+  useEffect(() => {
+    const follow = () => {
+      const opened = inviteFromFragment(window.location.hash);
+      if (!opened) return;
+      setInvite(opened);
+      setMode('sign-up');
+      setError(null);
+    };
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
