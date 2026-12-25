@@ -40,6 +40,12 @@ We patch the SQLite core's schema reset to delete that collection's sync metadat
 same transaction as its cached rows. Otherwise Electric resumes after the removed rows
 instead of fetching a new snapshot. Other collections and the outbox stay intact.
 
+We patch the browser package's SQLite worker too. A tab that closed or reloaded halfway through a save
+left a rollback journal that the other open tabs did not look for, so they read, and wrote on top of,
+a half-written database. The worker now asks the journal file itself, and once it has the lock it
+waits up to two seconds for the closed tab's file handles instead of failing the statement.
+`e2e/shared-database.spec.ts` shows whether a newer version of the package still needs this.
+
 **Saved rows are those of the offset saved with them.** Every tab streams and saves by itself, and
 the persistence package numbers saves per tab. Two tabs could number a save alike, and the second
 was dropped, or a slow tab could put older rows back after a newer save; the offset saved next then
