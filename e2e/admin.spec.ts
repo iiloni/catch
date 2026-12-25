@@ -723,6 +723,13 @@ test('an admin invites someone, and the link makes one account', async ({
     await guest.getByLabel('Invite link').fill(link);
     await guest.getByRole('button', { name: 'Create account' }).click();
     await expect(guest.getByText('This invite has been used or has expired.')).toBeVisible();
+
+    // Opened over a sign-in page that is already showing, the link changes only the fragment.
+    await guest.goto('/login');
+    await expect(guest.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+    await guest.goto(link);
+    await expect(guest.getByText('You have been invited to this Catch server.')).toBeVisible();
+    await expect(guest.getByRole('button', { name: 'Create account' })).toBeVisible();
   } finally {
     await pasted.close();
   }
