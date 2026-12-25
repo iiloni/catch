@@ -63,6 +63,22 @@ const waitForQueue = (page: Page, timeout = 15_000) =>
     )
     .toBe(0);
 
+/**
+ * Waits until the device keeps the edit with this text as taken, which takes it out of the queue in
+ * the same step. Not for an empty queue: the history of a note's first edit comes right behind it.
+ */
+const waitForTaken = (page: Page, text: string) =>
+  expect
+    .poll(() =>
+      page.evaluate(async (text) => {
+        const { createOutboxStorage } = await import('/src/lib/localStore.ts');
+        const { getSignedInUser } = await import('/src/lib/auth.ts');
+        const taken = await createOutboxStorage(getSignedInUser().id).taken.all();
+        return taken.some(({ value }) => value.includes(text));
+      }, text),
+    )
+    .toBe(true);
+
 /** The app closes, and opens again without a connection. */
 async function reopenOffline(page: Page) {
   const reopened = await page.context().newPage();
@@ -204,7 +220,7 @@ test('an edit the server has is kept when the note is next edited offline', asyn
   const saved = accepted(page, 'BBB');
   await page.keyboard.type(' BBB');
   await saved;
-  await waitForQueue(page);
+  await waitForTaken(page, 'AAA BBB');
 
   const reopened = await reopenOffline(page);
   const after = await openNote(reopened, 'Trip');
