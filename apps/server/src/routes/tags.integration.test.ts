@@ -1,3 +1,9 @@
+// Goes with the change in `tags.ts` that answers `{ txid: null }` when a request leaves a note's
+// tags as they are. Not for merging until the app keeps an edit answered so
+// (`e2e/lostAnswer.spec.ts`).
+//
+//   ./scripts/dev.sh test --integration
+
 import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
