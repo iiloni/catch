@@ -309,7 +309,7 @@ const READ_MS = 10_000;
 
 /**
  * Settles as the read does, but rejects one that is slow while the server answers, which can give
- * the rows instead. Offline the device's are all there is, so it waits on.
+ * the rows instead. Offline, or while sync is paused, the device's are all there is, so it waits on.
  */
 function readOrGiveUp<T>(reading: Promise<T>) {
   return new Promise<T>((resolve, reject) => {
@@ -317,10 +317,12 @@ function readOrGiveUp<T>(reading: Promise<T>) {
     let settled = false;
     const wait = () => {
       timer = setTimeout(() => {
-        checkCompatibility(true).then(
-          () => reject(new Error('The database does not answer.')),
-          () => settled || wait(),
-        );
+        const goOn = () => settled || wait();
+        checkCompatibility(true).then(() => {
+          const { incompatibility, signedOut } = getSyncStatus();
+          if (incompatibility || signedOut) goOn();
+          else reject(new Error('The database does not answer.'));
+        }, goOn);
       }, READ_MS);
     };
     wait();

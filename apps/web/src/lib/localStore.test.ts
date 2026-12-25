@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { PersistedTx } from '@tanstack/db-sqlite-persistence-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openLocalDatabase } from './localStore';
+import { updateSyncStatus } from './syncStatus';
 
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock('@tanstack/browser-db-sqlite-persistence', async (importOriginal) => ({
@@ -379,5 +380,51 @@ describe('opening the database while other tabs do', () => {
     mocks.open.mockClear();
     await openLocalDatabase('one');
     expect(mocks.open).toHaveBeenCalledOnce();
+  });
+});
+
+describe('a database that does not answer', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    useSqlite();
+    mocks.open.mockImplementation(async () => ({ execute: () => new Promise(() => {}) }));
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    updateSyncStatus({ incompatibility: null, signedOut: false });
+  });
+
+  /** Whether a page gives up on the device's rows, which are not coming, within a minute. */
+  async function givesUp() {
+    const local = await openLocalDatabase('silent');
+    const adapter = local?.persistence.resolvePersistenceForCollection?.({
+      collectionId: 'notes',
+      mode: 'sync-present',
+      schemaVersion: 1,
+    }).adapter;
+    const done = vi.fn();
+    void adapter?.getStreamPosition?.('notes').then(done);
+    await vi.advanceTimersByTimeAsync(60_000);
+    return done.mock.calls.length > 0;
+  }
+  const serve = (range: { min: number; max: number }) =>
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(range)));
+
+  it('is given up for the server’s rows', async () => {
+    serve({ min: 1, max: 1000 });
+    expect(await givesUp()).toBe(true);
+  });
+
+  it('is waited for while sync is paused, when the server gives no rows either', async () => {
+    serve({ min: 999, max: 1000 });
+    expect(await givesUp()).toBe(false);
+  });
+
+  it('is waited for while the session has ended', async () => {
+    serve({ min: 1, max: 1000 });
+    updateSyncStatus({ signedOut: true });
+    expect(await givesUp()).toBe(false);
   });
 });
