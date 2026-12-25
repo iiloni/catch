@@ -479,3 +479,5 @@ The job is skipped until the repository is connected to Cloudflare, once:
 The Worker serves `apps/site/out` directly, with trailing-slash URLs matching Next.js's
 export and the exported `404.html` for missing pages. It has no Worker script or Next.js
 server. Site changes build on PRs without deploying.
+
+<!-- Throwaway: proves what a manual CI run reports. Never merged. -->
