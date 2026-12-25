@@ -21,7 +21,11 @@ which returns `{ min, max }`, and declare their protocol in `X-Catch-Protocol` o
 requests. Server middleware rejects absent, malformed and unsupported declarations with
 HTTP 426 and the shared `INCOMPATIBLE_PROTOCOL` error including its supported range, before
 the request reaches writes or Electric. The header is allowed by Android CORS preflights.
-Clients refuse data requests to pre-protocol servers whose bootstrap endpoint returns 404.
+Clients send no data requests until the bootstrap endpoint has answered. A 404 from it says nothing
+about the server's age: a reverse proxy answers so while the server restarts, and taking that for a
+server that is too old paused sync and asked for an update that did not exist. So a 404 counts as a
+server that cannot be reached, and is tried again. Pre-protocol servers (before 0.2.1) answer the
+same, and get no data either.
 There is no legacy header fallback: the only existing user will manually update the client
 for this release. Sync or export existing changes before upgrading a pre-protocol client;
 that old client's 4xx handling cannot preserve writes when a new server rejects them.

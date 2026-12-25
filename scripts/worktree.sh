@@ -213,7 +213,8 @@ remove_worktree() {
     git worktree remove --force "$target"
     echo "Removed worktree: $target"
     if $delete_branch && [[ -n "$branch" ]]; then
-        git branch -d "$branch"
+        # Not forced: an unmerged branch is kept, and must not stop remove-all.
+        git branch -d "$branch" || echo "Branch preserved: $branch"
     elif [[ -n "$branch" ]]; then
         echo "Branch preserved: $branch"
     fi
@@ -230,7 +231,7 @@ self_remove_worktree() {
 
 remove_all_worktrees() {
     local option target
-    local -a targets=()
+    local -a targets=() kept=()
     [[ "$repo_root" == "$(primary_worktree)" && "$(git branch --show-current)" == main ]] || {
         echo "Run remove-all from the primary worktree on main." >&2
         exit 1
@@ -245,8 +246,14 @@ remove_all_worktrees() {
     mapfile -t targets < <(git worktree list --porcelain | sed -n 's/^worktree //p')
     for target in "${targets[@]}"; do
         [[ "$target" == "$repo_root" ]] && continue
-        remove_worktree "$target" "$@"
+        # In its own process, since a refusal exits. The others are still removed.
+        "$repo_root/scripts/worktree.sh" remove "$target" "$@" || kept+=("$target")
     done
+    if [[ ${#kept[@]} -gt 0 ]]; then
+        echo "Not removed:" >&2
+        printf '  %s\n' "${kept[@]}" >&2
+        exit 1
+    fi
 }
 
 list_worktrees() {
