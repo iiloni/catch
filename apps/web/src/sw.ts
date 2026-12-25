@@ -18,6 +18,28 @@ declare const self: ServiceWorkerGlobalScope & {
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') void self.skipWaiting();
 });
+
+type Route = { condition: { urlPattern: string }; source: 'network' | 'fetch-event' };
+/** Not in TypeScript's types, nor in every browser. */
+type RoutingEvent = ExtendableEvent & { addRoutes?: (routes: Route[]) => Promise<void> };
+
+// What the page asks of the server goes past the worker, which has no answer to it. To let a new
+// build take over, Chromium stops the old worker. A request that reaches it in that moment starts
+// it again, and the new one then waits for good (`reloadForWebUpdate`).
+self.addEventListener('install', (event: RoutingEvent) => {
+  const route = (urlPattern: string, source: Route['source']): Route => ({
+    condition: { urlPattern },
+    source,
+  });
+  const routes = event.addRoutes?.([
+    // The first match counts. Previews keep their pictures offline (below).
+    route('/api/link-previews/assets/*', 'fetch-event'),
+    route('/api/*', 'network'),
+    route('/build.json', 'network'),
+  ]);
+  // Without them the app still opens offline, so a browser that turns them down installs it too.
+  if (routes) event.waitUntil(routes.catch(() => {}));
+});
 clientsClaim();
 cleanupOutdatedCaches();
 const precached = self.__WB_MANIFEST;
