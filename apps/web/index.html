@@ -16,6 +16,21 @@
       body { margin: 0; background: light-dark(oklch(0.965 0.008 85), oklch(0.205 0.01 70)); }
     </style>
     <script>
+      // The Android app may have been closed before its last changes were stored. Put back what it
+      // was left with, before anything reads it (see src/lib/storageCopy.ts).
+      try {
+        const copy = JSON.parse(window.CatchStorageCopy?.read(location.origin) ?? 'null');
+        // Not an older one, which is left when a copy could not be written.
+        if (copy && copy.mark > Number(localStorage.getItem('catch-storage-copy'))) {
+          const covers = new RegExp(copy.covers);
+          for (const key of Object.keys(localStorage))
+            if (covers.test(key) && !(key in copy.items)) localStorage.removeItem(key);
+          for (const key in copy.items) localStorage.setItem(key, copy.items[key]);
+          localStorage.setItem('catch-storage-copy', copy.mark);
+        }
+      } catch {}
+    </script>
+    <script>
       // Apply the saved theme before first paint (see src/lib/theme.ts).
       try {
         const theme = JSON.parse(localStorage.getItem('catch-theme') ?? 'null');

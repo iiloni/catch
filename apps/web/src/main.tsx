@@ -9,6 +9,7 @@ import { pageTransition } from './lib/dockState';
 import { rememberHomePage, restoreHomePage } from './lib/homePage';
 import { startKeyboardTracking } from './lib/keyboard';
 import { keepScrollAcrossNotes } from './lib/openNote';
+import { keepStorageCopy } from './lib/storageCopy';
 import { unfinishedSignOuts } from './lib/unfinishedSignOuts';
 import { initializeWebUpdates } from './lib/webUpdates';
 import { prepareInitialWidgetLaunch } from './lib/widgetLaunch';
@@ -48,6 +49,7 @@ keepScrollAcrossNotes(router);
 router.subscribe('onResolved', ({ toLocation }) => rememberHomePage(toLocation.pathname));
 startKeyboardTracking();
 initializeWebUpdates();
+keepStorageCopy();
 // Also on the sign-in page, which does not load the accounts' code otherwise.
 if (unfinishedSignOuts().length > 0)
   void import('./lib/accounts').then(({ finishSignOuts }) => finishSignOuts());

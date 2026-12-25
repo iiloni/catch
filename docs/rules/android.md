@@ -5,6 +5,7 @@ paths:
   - "apps/web/src/lib/backButton.ts"
   - "apps/web/src/lib/keyboard.ts"
   - "apps/web/src/lib/launchScreen.ts"
+  - "apps/web/src/lib/storageCopy.ts"
   - "apps/web/src/lib/native*.ts"
   - "apps/web/src/lib/systemBars.ts"
   - "apps/web/src/lib/widget*.ts"
@@ -34,6 +35,10 @@ paths:
   `onTrimMemory` redraws the WebView then.
 - Android gives the app no `https` links (a server's host is not known at build time), so the
   public share page offers the app through the `catchnotes:` scheme in `lib/appLinks.ts`.
+- The WebView writes `localStorage` to the disk up to a minute late, so swiping the app away loses
+  what was stored last. `lib/storageCopy.ts` keeps a copy with Android, by a list of names. Add a
+  new account or device setting to `COVERED`, and nothing the user wrote. Code that changes who is
+  signed in calls `copyStorage()`, or an old copy could bring an account back.
 - The on-screen keyboard overlays the page: see "Phones" in `web-ui.md` here.
 
 Reminders are mapped in `docs/code/reminders.md`, with rules in `reminders.md` here. Widgets are in

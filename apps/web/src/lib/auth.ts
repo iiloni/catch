@@ -2,6 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { createAuthClient } from 'better-auth/react';
 import { z } from 'zod';
 import { getServerUrl } from './serverUrl';
+import { copyStorage } from './storageCopy';
 
 // The session in use, kept under the keys it had before a device could hold several.
 const TOKEN_KEY = 'catch-auth-token';
@@ -250,6 +251,7 @@ function saveAccount(account: Account, activate: boolean) {
     writeAccounts(accounts);
   }
   if (activate || activeUser()?.id === account.user.id) writeActive(account);
+  copyStorage();
 }
 
 const pageAccount = () =>
@@ -278,6 +280,7 @@ export function activateAccount(userId: string): boolean {
   // Written to the list first: making it the session in use must not drop the one it replaces.
   writeAccounts(getAccounts());
   writeActive(account);
+  copyStorage();
   return true;
 }
 
@@ -315,6 +318,7 @@ export function reorderAccounts(userIds: string[]) {
   for (const userId of displaced) numbers[userId] = ++last;
   writeAccounts(ordered);
   localStorage.setItem(sessionKey(NUMBERS_KEY), JSON.stringify(numbers));
+  copyStorage();
   followAccountNumber();
 }
 
@@ -363,6 +367,7 @@ export function forgetAccount(userId: string) {
   const wasActive = activeUser()?.id === userId;
   writeAccounts(getAccounts().filter(({ user }) => user.id !== userId));
   if (wasActive) clearActive();
+  copyStorage();
 }
 
 /** Forgets the session this page uses, leaving the device's other accounts signed in. */
@@ -373,6 +378,7 @@ export function clearAuthToken() {
   } else {
     // A token from before the app remembered whose it was.
     clearActive();
+    copyStorage();
   }
 }
 
@@ -414,6 +420,7 @@ export const authClient = createAuthClient({
           writeAccounts(getAccounts());
           clearActive();
           localStorage.setItem(sessionKey(TOKEN_KEY), token);
+          copyStorage();
         }
         return;
       }
@@ -430,7 +437,10 @@ export const authClient = createAuthClient({
       if (!current) return;
       const user = sessionUser ?? getSignedInUser();
       if (!user) {
-        if (token) localStorage.setItem(sessionKey(TOKEN_KEY), token);
+        if (token) {
+          localStorage.setItem(sessionKey(TOKEN_KEY), token);
+          copyStorage();
+        }
         return;
       }
       if (pageUserId && user.id !== pageUserId) return;
