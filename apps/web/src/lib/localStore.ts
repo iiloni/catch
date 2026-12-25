@@ -426,7 +426,8 @@ function saveInOrder(
       return;
     if (next?.kind === 'resume') {
       const sameLog = saved?.kind === 'resume' && saved.handle === next.handle;
-      // Nothing may have changed since the rows were saved, but some of them can be missing.
+      // Nothing may have changed since the rows were saved, but some of them can be missing. An older
+      // snapshot is of no use: a tab that has saved more would go on over it, and leave a gap.
       const repairs = sameLog && transaction.truncate && !gapless && next.offset === saved.offset;
       if (sameLog && !repairs && !isPast(next.offset, saved.offset)) {
         behind.delete(id);

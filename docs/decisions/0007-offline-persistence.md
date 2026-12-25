@@ -51,11 +51,11 @@ the persistence package numbers saves per tab. Two tabs could number a save alik
 was dropped, or a slow tab could put older rows back after a newer save; the offset saved next then
 claimed rows the device did not have, and Electric never sent them again. `saveInOrder` in
 `lib/localStore.ts` runs a collection's saves one at a time across tabs (a Web Lock), numbers them
-itself, and takes only a save whose offset is past the saved one in the same log. A save that fails,
-or that does not follow the saved rows, is not made, and that tab saves no more of the collection
-until it starts again or takes a new snapshot: its screen stays right, and the next start streams
-the rest from the older offset. This relies on collections syncing eagerly, since every full snapshot
-then truncates. Tabs do not relay rows to each other, because a relayed row could be older than the
+itself, and takes only a save whose offset is past the saved one in the same log, or a snapshot at
+that same offset when rows may be missing (below). A save that fails, or that does not follow the
+saved rows, is not made, and that tab saves no more of the collection until it starts again or takes
+a new snapshot: its screen stays right, and the next start streams the rest from the older offset.
+This relies on collections syncing eagerly, since every full snapshot then truncates. Tabs do not relay rows to each other, because a relayed row could be older than the
 one shown; schema resets stay with each collection's adapter.
 
 Electric's collection holds back what streams until the device's rows are loaded, and then stamps
@@ -90,8 +90,8 @@ writes still find where the saved rows are in the log, as the reset names it (`s
 
 The mark is one more field of Electric's resume state, which older builds and Electric ignore, so no
 `schemaVersion` changes and going back to an older build works. Coming back from one downloads again
-what it saved to. So does the Android app's first start with the mark, although it has one page
-and never had the fault: it cannot tell.
+what it saved to. The Android app does all of this too, although with one page it can hardly have had
+the fault: it cannot tell.
 
 **Shape reads skip the browser's cache.** Electric answers as if for a CDN, for up to a week. A page
 that started again from the same offset got the answer an earlier start had, "up to date" without

@@ -406,6 +406,23 @@ describe('a database an older build wrote to', () => {
     expect((await reload()).saved).toEqual(newest);
   });
 
+  it('is not repaired with rows older than those an open tab goes on from', async () => {
+    const { a, b } = await twoTabs();
+    await b.close();
+    saveUnchecked('10_0');
+    const late = await openTab();
+    await a.receive('20_0', edit('20_0'));
+    await late.receive('10_0', [{ ...snapshot, text: 'middle' }], { truncate: true });
+    // Over the late snapshot this would leave out the newest text, and say that nothing is missing.
+    await a.receive('30_0', edit('30_0'));
+    await a.close();
+    await late.close();
+    const { saved, position, shown } = await reload();
+    expect(saved).toEqual(newest);
+    expect(position).toMatchObject(startsOver);
+    expect(shown).toEqual(newest);
+  });
+
   it('is repaired once by two tabs that open together, and both go on saving', async () => {
     const { a, b } = await twoTabs();
     await a.close();
