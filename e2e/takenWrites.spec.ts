@@ -342,6 +342,87 @@ test('a tag and a reminder the server has show after a restart offline', async (
     .toBe('Health');
 });
 
+test('a color takes the main tag off for good, and leaves one chosen later alone', async ({
+  page,
+  request,
+  isMobile,
+}) => {
+  test.skip(isMobile, NOT_LAYOUT);
+  await signUp(page);
+  await seedNotes(page, ['Dentist']);
+  await waitForSyncedRow(page, 'Dentist');
+  const id = await noteId(page);
+  const [health, ideas] = await page.evaluate(async () => {
+    const { createTag } = await import('/src/lib/tags.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    const made: string[] = [];
+    for (const name of ['Health', 'Ideas']) {
+      const tag = { name, color: null, icon: null, parentId: null };
+      const { id, transaction } = createTag(getSignedInUser().id, tag);
+      await transaction.isPersisted.promise;
+      made.push(id);
+    }
+    return made;
+  });
+  const token = await page.evaluate(() => localStorage.getItem('catch-auth-token'));
+  /** Another device chooses the note's main tag. */
+  const chooseElsewhere = async (primaryTagId: string | undefined) => {
+    const headers = { Authorization: `Bearer ${token}` };
+    const data = { primaryTagId };
+    const response = await request.patch(`/api/note-tags/${id}`, { headers, data });
+    expect(response.status()).toBe(200);
+  };
+  const setColor = (color: string) =>
+    page.evaluate(
+      async ({ id, color }) => {
+        const { setNoteColor } = await import('/src/lib/notes.ts');
+        setNoteColor(id, color);
+      },
+      { id, color },
+    );
+  const tagOn = (page: Page, name: string) =>
+    card(page, 'Dentist').getByRole('button', { name, exact: true });
+
+  // “No color” leaves the note's own color as it is, so the tag's request is all that is sent.
+  await chooseElsewhere(health);
+  await expect(tagOn(page, 'Health')).toBeVisible();
+  await setColor('default');
+  await expect(tagOn(page, 'Health')).toHaveCount(0);
+  await waitForQueue(page);
+  await page.reload();
+  await expect(card(page, 'Dentist')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  const fromServer = () =>
+    page.evaluate(async (id) => {
+      const { noteTagsCollection } = await import('/src/lib/collections.ts');
+      await noteTagsCollection.stateWhenReady();
+      return noteTagsCollection._state.syncedData.get(id)?.primaryTagId;
+    }, id);
+  await expect.poll(fromServer).toBeNull();
+  await expect(tagOn(page, 'Health')).toHaveCount(0);
+
+  // A plain color. What another device chooses right after shows at once, although this one
+  // sends nothing more, and still does on the next page.
+  await chooseElsewhere(health);
+  await expect(tagOn(page, 'Health')).toBeVisible();
+  await setColor('red');
+  await expect(tagOn(page, 'Health')).toHaveCount(0);
+  await waitForQueue(page);
+  await chooseElsewhere(ideas);
+  await expect(tagOn(page, 'Ideas')).toBeVisible();
+  await page.reload();
+  await expect(tagOn(page, 'Ideas')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+
+  // The app closes after the server took a color, before that streams back.
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  await setColor('green');
+  await waitForQueue(page, 80_000);
+  const reopened = await reopenOffline(page);
+  await expect(card(reopened, 'Dentist')).toHaveAttribute('data-note-color', 'green', {
+    timeout: APP_LOAD_TIMEOUT,
+  });
+  await expect(tagOn(reopened, 'Ideas')).toHaveCount(0);
+});
+
 test('a vault note’s edit is kept sealed, and shows once unlocked after a restart offline', async ({
   page,
   isMobile,

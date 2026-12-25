@@ -117,6 +117,10 @@ note content and outbox payloads keep their format and replay losslessly after u
 new collections start at schemaVersion 1. Explicit note color PATCH requests atomically clear
 any current primary while preserving secondaries, including queued pre-tag color writes.
 They remain plain-color choices; an explicit primary assignment is a separate queued write.
+Every supported server does this, so a client that sends a color does not ask for the primary to
+be cleared as well: that request would change nothing, or clear one that another device had just
+chosen. It still asks when no color is sent, as when No color is chosen on a note that only had
+its tag's, or when new content goes with the color, which the server can turn down whole.
 This server adapter preserves their intent without changing or resetting device data.
 The assignment normalization and search refinements are part of this unpublished
 protocol-2 feature; they require no additional protocol or shape-version bump. Existing
