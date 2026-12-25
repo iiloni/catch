@@ -1,12 +1,17 @@
 import { Capacitor } from '@capacitor/core';
 import { Network } from '@capacitor/network';
-import type { PersistedCollectionPersistence } from '@tanstack/db-sqlite-persistence-core';
+import type {
+  PersistedCollectionPersistence,
+  PersistedTx,
+  PersistenceAdapter,
+} from '@tanstack/db-sqlite-persistence-core';
 import {
   IndexedDBAdapter,
   type OnlineDetector,
   type StorageAdapter,
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
+import { isPast, resumeState } from './shapeLog';
 import { getSyncStatus, subscribeToSyncStatus } from './syncStatus';
 
 /**
@@ -213,6 +218,93 @@ async function openInTurn<T>(open: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Runs a collection's saves one at a time, in every page that has the database open. */
+type SaveQueue = (collectionId: string, save: () => Promise<void>) => Promise<void>;
+
+/**
+ * Makes an adapter keep a collection's saved rows those of the offset saved with them, whichever
+ * tabs save.
+ * Every tab saves what it streams. Left to itself the package drops a save that another tab
+ * numbered alike, and lets a slow tab put older rows back. The next offset saved would then
+ * claim rows the device does not have, and Electric would never send them again.
+ *
+ * It relies on the collections syncing eagerly, so that every full snapshot truncates, and on each
+ * save naming the offset of its own rows (`ShapeLogs.fetchFor`).
+ */
+function saveInOrder(
+  adapter: PersistenceAdapter,
+  inTurn: SaveQueue,
+  /** Collections of which this page streamed rows that were not saved. */
+  behind: Set<string>,
+) {
+  const apply = adapter.applyCommittedTx.bind(adapter);
+  const load = adapter.loadCollectionMetadata?.bind(adapter);
+
+  async function save(id: string, transaction: PersistedTx) {
+    const next = resumeState(transaction.collectionMetadataMutations);
+    const saved = next && resumeState(await load?.(id));
+    // A page that starts over from a snapshot says so before it has one. Of rows with tags no
+    // page ever resumes, so nothing is gained by saving that, and the tab that kept them up to
+    // date could not go on if this page closed first.
+    if (
+      next?.kind === 'reset' &&
+      saved?.kind === 'resume' &&
+      saved.requiresTagState !== false &&
+      transaction.mutations.length === 0 &&
+      !transaction.truncate
+    )
+      return;
+    if (next?.kind === 'resume') {
+      const sameLog = saved?.kind === 'resume' && saved.handle === next.handle;
+      if (sameLog && !isPast(next.offset, saved.offset)) {
+        behind.delete(id);
+        return;
+      }
+      if (!transaction.truncate && (!sameLog || behind.has(id))) {
+        behind.add(id);
+        return;
+      }
+    }
+    const position = await adapter.getStreamPosition?.(id);
+    await apply(id, {
+      ...transaction,
+      ...(position && {
+        term: Math.max(position.latestTerm, 1),
+        seq: position.latestSeq + 1,
+        rowVersion: position.latestRowVersion + 1,
+      }),
+    });
+    if (transaction.truncate) behind.delete(id);
+  }
+
+  adapter.applyCommittedTx = async (id, transaction) => {
+    try {
+      await inTurn(id, () => save(id, transaction));
+    } catch (error) {
+      // They are on screen all the same, and the next start streams them again.
+      behind.add(id);
+      console.warn('Could not keep rows on this device.', error);
+    }
+  };
+}
+
+/** The collections' adapters, each made to save in order. The packages make one per schema version. */
+function orderedAdapters(persistence: PersistedCollectionPersistence, inTurn: SaveQueue) {
+  const ordered = new Set<PersistenceAdapter>();
+  const behind = new Set<string>();
+  const resolve = (
+    options: Parameters<
+      NonNullable<PersistedCollectionPersistence['resolvePersistenceForCollection']>
+    >[0],
+  ) => {
+    const resolved = persistence.resolvePersistenceForCollection?.(options) ?? persistence;
+    if (!ordered.has(resolved.adapter)) saveInOrder(resolved.adapter, inTurn, behind);
+    ordered.add(resolved.adapter);
+    return resolved;
+  };
+  return resolve;
+}
+
 async function openBrowserDatabase(name: string): Promise<LocalDatabase> {
   const {
     BrowserCollectionCoordinator,
@@ -232,7 +324,6 @@ async function openBrowserDatabase(name: string): Promise<LocalDatabase> {
     if (!adapter) throw new Error(`No persistence adapter for ${collectionId}`);
     return adapter;
   }
-  // Tabs share the database: one leader writes to it and relays changes to the others.
   // The package otherwise gives the coordinator the last-created schema adapter, which
   // resets unrelated collections when their schema versions differ. Route by collection.
   const coordinator = new BrowserCollectionCoordinator({
@@ -254,12 +345,21 @@ async function openBrowserDatabase(name: string): Promise<LocalDatabase> {
         },
     },
   });
+  // Every tab follows the server's rows by itself. Told what another tab saved, it would put
+  // older rows over newer ones, and it could not tell which of its rows are newer than a change
+  // it sent. A tab on an older build still tells, so what comes in is ignored too.
+  coordinator.publish = () => {};
+  const subscribe = coordinator.subscribe.bind(coordinator);
+  coordinator.subscribe = (collectionId) => subscribe(collectionId, () => {});
+  const resolve = orderedAdapters(persistence, (id, save) =>
+    navigator.locks.request(`${name}:${id}:save`, save),
+  );
   return {
     persistence: {
       ...persistence,
       coordinator,
       resolvePersistenceForCollection: (options) => {
-        const resolved = persistence.resolvePersistenceForCollection?.(options) ?? persistence;
+        const resolved = resolve(options);
         adapters.set(options.collectionId, resolved.adapter);
         return { ...resolved, coordinator };
       },
@@ -286,8 +386,17 @@ async function openNativeDatabase(name: string): Promise<LocalDatabase> {
     ? await sqlite.retrieveConnection(name, false)
     : await sqlite.createConnection(name, false, 'no-encryption', 1, false);
   if (!(await connection.isDBOpen()).result) await connection.open();
+  const persistence = createCapacitorSQLitePersistence({ database: connection });
+  // The app is one page, so saves only wait for one another here. Live reload serves it from an
+  // origin without Web Locks.
+  const saving = new Map<string, Promise<void>>();
+  const resolve = orderedAdapters(persistence, (id, save) => {
+    const saved = (saving.get(id) ?? Promise.resolve()).then(save, save);
+    saving.set(id, saved);
+    return saved;
+  });
   return {
-    persistence: createCapacitorSQLitePersistence({ database: connection }),
+    persistence: { ...persistence, resolvePersistenceForCollection: resolve },
     destroy: async () => {
       await connection.delete();
       await sqlite.closeConnection(name, false);

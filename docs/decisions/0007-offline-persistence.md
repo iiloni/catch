@@ -40,6 +40,18 @@ We patch the SQLite core's schema reset to delete that collection's sync metadat
 same transaction as its cached rows. Otherwise Electric resumes after the removed rows
 instead of fetching a new snapshot. Other collections and the outbox stay intact.
 
+**Saved rows are those of the offset saved with them.** Every tab streams and saves by itself, and
+the persistence package numbers saves per tab. Two tabs could number a save alike, and the second
+was dropped, or a slow tab could put older rows back after a newer save; the offset saved next then
+claimed rows the device did not have, and Electric never sent them again. `saveInOrder` in
+`lib/localStore.ts` runs a collection's saves one at a time across tabs (a Web Lock), numbers them
+itself, and takes only a save whose offset is past the saved one in the same log. A save that fails,
+or that does not follow the saved rows, is not made, and that tab saves no more of the collection
+until it starts again or takes a new snapshot: its screen stays right, and the next start streams
+the rest from the older offset. This relies on collections syncing eagerly, since every full snapshot
+then truncates. Tabs do not relay rows to each other, because a relayed row could be older than the
+one shown; schema resets stay with each collection's adapter.
+
 **HTTP development uses short polls.** With six or more collections, live long polls occupy all six
 HTTP/1.1 browser connections to the dev server. Lazy pages, HMR and writes then wait for a
 20-second sync timeout. `lib/shapeFetch.ts` makes live requests to an HTTP development
