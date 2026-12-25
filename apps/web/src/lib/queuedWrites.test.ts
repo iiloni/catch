@@ -213,5 +213,16 @@ describe('a write the server has taken', () => {
       closeConnections();
       await vi.waitFor(async () => expect(await left()).toEqual([]));
     });
+
+    it('nor does a queued write that is stored again, or a write that is forgotten', async () => {
+      const taken = await kept();
+      const outbox = createOutboxStorage('ada', () => isSigningOut);
+      closeConnections();
+      deleteOutbox('ada');
+      await outbox.set('tx:2', 'corrected').catch(() => {});
+      await taken.forget('1').catch(() => {});
+      closeConnections();
+      await vi.waitFor(async () => expect(await left()).toEqual([]));
+    });
   });
 });

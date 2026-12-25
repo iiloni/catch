@@ -137,6 +137,7 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   }
 
   override async set(key: string, value: string) {
+    this.refuseWhileSigningOut();
     if (!this.gone.has(key)) await super.set(key, value);
   }
 
@@ -147,8 +148,7 @@ class IndexedDBOutbox extends IndexedDBAdapter {
 
   readonly taken: TakenStore = {
     take: async (id, value) => {
-      // The outbox may be deleted by now, and opening it again would make it anew.
-      if (this.isSigningOut()) throw new Error('This account is signing out.');
+      this.refuseWhileSigningOut();
       this.gone.add(QUEUED + id);
       // biome-ignore lint/complexity/useLiteralKeys: private.
       const store = await this['getStore']('readwrite');
@@ -165,8 +165,16 @@ class IndexedDBOutbox extends IndexedDBAdapter {
       );
       return kept.flatMap(({ id, value }) => (value === null ? [] : [{ id, value }]));
     },
-    forget: (id) => this.delete(TAKEN + id),
+    forget: async (id) => {
+      this.refuseWhileSigningOut();
+      await this.delete(TAKEN + id);
+    },
   };
+
+  /** The outbox may be deleted by then, and opening it again would make it anew. */
+  private refuseWhileSigningOut() {
+    if (this.isSigningOut()) throw new Error('This account is signing out.');
+  }
 
   private read<T>(ask: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const attempt = async () => {
