@@ -120,7 +120,9 @@ the device had read of it before it sent the write is older. The record holds th
 (`sentAt`), the further of what this tab had streamed and what any tab had saved, which moves along with the stream until the write's own transaction arrives. A page
 shows a write that an earlier one left only when its saved rows are in the same log and no further
 along than that. If that cannot be told, the server's row stands and the record is dropped. Only a
-device database that fails or is slow to answer leaves it for later. Shown are the fields the request
+device database that fails or is slow to answer leaves it for later. Electric does not stream a
+transaction that changed nothing, so such a write never arrives: it ends when a later write to the same
+row does, and otherwise 30 seconds after the stream has caught up. Shown are the fields the request
 set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the
 record holds only what is sealed. A change the server makes along with another, such as a deleted
 tag leaving its notes, may not happen there, so it shows only until the stream goes on.
@@ -128,7 +130,8 @@ tag leaving its notes, may not happen there, so it shows only until the stream g
 A queued write holds the whole row as its page had it, so it also gets the fields a taken one set,
 on the device too. When the server refuses it, those are what its row goes back to. Taken
 writes do not count as unsynced changes when signing out, which deletes them with the account's
-outbox. If a sign-out is cut short after it deleted the rows, a record that is left has no rows it
+outbox. Neither they nor queued writes are
+stored once an account is signing out, since that could make its deleted outbox anew. If a sign-out is cut short after it deleted the rows, a record that is left has no rows it
 fits, and is dropped.
 
 **Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401
@@ -181,7 +184,9 @@ stop waiting once the device's copy has something to show, or when offline
   fields an older change set are copied into the newer ones that left them alone, and taken out
   again, on the device too, if the server refuses that change. A vault note is sealed whole, so
   there the newer change replaces the older one (ADR 0020).
-- Some cases are accepted. If the page closes between the server's answer and the move to `taken:`,
+- Some cases are accepted. Postgres numbers transactions as they start, so of two that change a row
+  at once, from two tabs, the lower can be committed last. Once the higher has streamed, the lower
+  one's change is not shown until it streams too, a moment later. If the page closes between the server's answer and the move to `taken:`,
   the write is sent again, and one of several changes from its start if the page closes while they
   are being sent. One that is replayed and answered `{ txid: null }` is not kept as taken,
   since nothing says where in the log it is. An older build neither sends nor loses taken writes,

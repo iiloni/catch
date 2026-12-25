@@ -59,8 +59,12 @@ export async function openLocalDatabase(
  * Where the outbox of writes that have not reached the server is kept: IndexedDB, per user.
  * Signed out there is nothing to write, so it stays in memory.
  */
-export function createOutboxStorage(userId: string | null): OutboxStorage {
-  return userId ? new IndexedDBOutbox(outboxName(userId), 'transactions') : new MemoryStorage();
+export function createOutboxStorage(
+  userId: string | null,
+  isSigningOut = () => false,
+): OutboxStorage {
+  if (!userId) return new MemoryStorage();
+  return new IndexedDBOutbox(outboxName(userId), 'transactions', isSigningOut);
 }
 
 type OutboxStorage = StorageAdapter & {
@@ -83,7 +87,11 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   /** Queued writes that have left. One stored again, with its rows corrected, would be resent. */
   private readonly gone = new Set<string>();
 
-  constructor(dbName: string, storeName: string) {
+  constructor(
+    dbName: string,
+    storeName: string,
+    private readonly isSigningOut: () => boolean,
+  ) {
     super(dbName, storeName);
     // Calls that overlap share one connection: one nobody kept could never be closed, and would
     // hold up deleting the outbox.
@@ -129,6 +137,7 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   }
 
   override async set(key: string, value: string) {
+    this.refuseWhileSigningOut();
     if (!this.gone.has(key)) await super.set(key, value);
   }
 
@@ -139,6 +148,7 @@ class IndexedDBOutbox extends IndexedDBAdapter {
 
   readonly taken: TakenStore = {
     take: async (id, value) => {
+      this.refuseWhileSigningOut();
       this.gone.add(QUEUED + id);
       // biome-ignore lint/complexity/useLiteralKeys: private.
       const store = await this['getStore']('readwrite');
@@ -155,8 +165,16 @@ class IndexedDBOutbox extends IndexedDBAdapter {
       );
       return kept.flatMap(({ id, value }) => (value === null ? [] : [{ id, value }]));
     },
-    forget: (id) => this.delete(TAKEN + id),
+    forget: async (id) => {
+      this.refuseWhileSigningOut();
+      await this.delete(TAKEN + id);
+    },
   };
+
+  /** The outbox may be deleted by then, and opening it again would make it anew. */
+  private refuseWhileSigningOut() {
+    if (this.isSigningOut()) throw new Error('This account is signing out.');
+  }
 
   private read<T>(ask: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const attempt = async () => {
