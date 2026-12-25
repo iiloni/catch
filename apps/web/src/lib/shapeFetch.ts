@@ -1,8 +1,14 @@
 import { uuidv7 } from 'uuidv7';
 import { compatibleShapeFetch } from './compatibility';
 
-/** Keep HTTP development sync from occupying every browser connection (ADR 0007). */
-export const shapeFetch: typeof fetch = async (input, init) => {
+/**
+ * Reads a shape past the browser's cache. An answer kept from an earlier start says "up to date"
+ * without the rows added since, so a collection would be ready without a note that exists.
+ *
+ * It also keeps HTTP development sync from occupying every browser connection (ADR 0007).
+ */
+export const shapeFetch: typeof fetch = async (input, options) => {
+  const init: RequestInit = { ...options, cache: 'no-store' };
   if (!import.meta.env.DEV) return compatibleShapeFetch(input, init);
   const url = new URL(input instanceof Request ? input.url : input.toString(), location.href);
   if (url.protocol !== 'http:' || url.searchParams.get('live') !== 'true')
@@ -31,7 +37,7 @@ export const shapeFetch: typeof fetch = async (input, init) => {
   const cursor = uuidv7();
   url.searchParams.set('cache-buster', cursor);
   const request = input instanceof Request ? new Request(url, input) : url;
-  const response = await compatibleShapeFetch(request, { ...init, cache: 'no-store' });
+  const response = await compatibleShapeFetch(request, init);
   if (!response.ok) return response;
   // Electric validates this header for live requests. Non-live reads omit it, so supply
   // an opaque cache cursor while keeping the actual shape handle and offset unchanged.

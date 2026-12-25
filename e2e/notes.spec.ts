@@ -111,6 +111,49 @@ test('a reload shows an edit that two tabs were saving at the same time', async 
   await expect(card(page, 'Groceries')).toContainText('and eggs', crossTab);
 });
 
+test('a note made elsewhere opens by its address just after an earlier start', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'What a page knows of its notes as it starts does not depend on the layout.');
+  test.slow();
+  const caughtUp = (from: (offset: string | null) => boolean) =>
+    page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === '/api/shapes/notes' &&
+        !url.searchParams.has('cache-buster') &&
+        from(url.searchParams.get('offset')) &&
+        'electric-up-to-date' in response.headers()
+      );
+    });
+  const first = caughtUp(() => true);
+  await signUp(page);
+  await first;
+  // This start goes on from the place the device saved, as the next one does with nothing new.
+  await expect(async () => {
+    const resumed = caughtUp((offset) => offset === '0_inf');
+    resumed.catch(() => {});
+    await page.reload();
+    await Promise.race([
+      resumed,
+      page.waitForTimeout(5000).then(() => expect(false, 'The place was saved').toBe(true)),
+    ]);
+  }).toPass();
+
+  const token = await page.evaluate(() => localStorage.getItem('catch-auth-token'));
+  const id = crypto.randomUUID().replace(/^(.{14})./, '$17');
+  const made = await page.request.post('/api/notes', {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { id, content: [{ type: 'paragraph', content: 'From the phone' }] },
+  });
+  expect(made.ok()).toBe(true);
+
+  await page.goto(`/?note=${id}`);
+  const editor = page.getByRole('dialog', { name: 'Edit note' });
+  await expect(editor.getByRole('textbox')).toContainText('From the phone', { timeout: 15_000 });
+});
+
 test('swiping the quick-note handle up expands after the release threshold', async ({
   page,
   isMobile,

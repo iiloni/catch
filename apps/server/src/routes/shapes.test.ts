@@ -1,7 +1,9 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { describe, expect, it, vi } from 'vitest';
-import { fetchShape } from './shapes';
+import { Hono } from 'hono';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AppEnv } from '../context';
+import { fetchShape, shapeRoutes } from './shapes';
 
 describe('fetchShape', () => {
   const url = new URL('http://electric:3000/v1/shape?table=notes&offset=-1');
@@ -74,5 +76,40 @@ describe('fetchShape', () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(answer);
     expect(await fetchShape(url, fetcher)).toBe(answer);
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('shapeRoutes', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('lets nothing keep an answer, which would pass for up to date later', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(
+        new Response('[]', {
+          headers: {
+            'cache-control': 'public, max-age=60, s-maxage=3600, stale-while-revalidate=300',
+            'electric-up-to-date': '',
+          },
+        }),
+      ),
+    );
+    const app = new Hono<AppEnv>()
+      .use(async (c, next) => {
+        c.set('user', { id: 'user' } as AppEnv['Variables']['user']);
+        await next();
+      })
+      .route('/shapes', shapeRoutes);
+    const answer = await app.request('/shapes/notes?offset=0_inf&handle=notes');
+    expect(answer.status).toBe(200);
+    expect(answer.headers.get('cache-control')).toBe('no-store');
+    expect(answer.headers.get('vary')).toBe('cookie, authorization');
+    expect(answer.headers.has('electric-up-to-date')).toBe(true);
+
+    const refused = await new Hono<AppEnv>()
+      .route('/shapes', shapeRoutes)
+      .request('/shapes/notes?offset=-1');
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
   });
 });
