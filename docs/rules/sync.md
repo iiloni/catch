@@ -1,0 +1,77 @@
+---
+paths:
+  - "apps/web/src/lib/**"
+  - "apps/web/src/routes/**"
+  - "apps/server/src/db/**"
+  - "apps/server/src/lib/**"
+  - "apps/server/src/routes/**"
+  - "apps/server/drizzle/**"
+  - "packages/shared/src/**"
+---
+
+# Sync, the outbox and the device's database
+
+## How data flows
+
+1. Clients read through **TanStack DB collections** (`apps/web/src/lib/collections.ts`), which
+   Electric keeps in sync with Postgres. Each user's collections are kept in SQLite on the
+   device (`lib/localStore.ts`, ADR 0007), so notes show offline.
+2. Clients never talk to Electric directly. `GET /api/shapes/*` is an auth proxy that pins
+   each shape to the signed-in user's rows and an explicit column list.
+3. Writes are optimistic and queued: `write()` applies them to the collection immediately and
+   stores them in an outbox, which sends them to the REST API in order, retrying until the
+   server has them. The API returns the Postgres `txid` so the optimistic state is dropped
+   once Electric streams that transaction back, or `{ txid: null }` for a replayed write it
+   already applied. A write the server has leaves the outbox at once, and is kept beside it and
+   shown, but never sent again, until its rows are saved on the device (`lib/takenWrites.ts`).
+4. IDs are UUIDv7 and are generated **on the client** so notes can be created offline.
+5. Note content is BlockNote JSON (`blocks`). The server derives `searchText` from it on
+   write; Markdown only appears at import and export boundaries.
+6. Components call the note actions in `apps/web/src/lib/notes.ts` (pin, archive, trash, ...)
+   rather than mutating the collection directly. Those actions wrap their changes in `write()`;
+   collections have no mutation handlers, so a change outside `write()` throws.
+
+Vault notes sync as ciphertext and are not in `notesCollection`: see `vault.md` here.
+
+## Adding a synced table
+
+Add it to the Drizzle schema, generate a migration, add a Zod
+schema to `packages/shared`, add a shape route with a user filter and a column allowlist, add
+write routes that return `{ txid }` (and are safe to replay), then add a persisted collection.
+If clients write to it, add it to `writableCollections` and `send()` in `collections.ts`.
+
+## Collections
+
+- Electric rows skip the collection's Zod schema, so column types that need parsing (such as
+  `timestamptz` into `Date`) go in the `parser` option in `collections.ts`.
+- Bump a collection's `schemaVersion` in `collections.ts` whenever the columns its shape syncs
+  change, or devices keep reading rows of the old shape from their local database.
+- TanStack DB is pre-1.0. Keep its usage inside `src/lib/collections.ts`, `src/lib/localStore.ts`,
+  `src/lib/outboxLeader.ts` (which wraps two private methods of the outbox library),
+  `src/lib/takenWrites.ts` and `src/lib/shapeLog.ts` (which draw over its synced rows and wrap its
+  sync) and route files so upgrades stay contained.
+- Every tab streams and saves rows by itself. `saveInOrder` (`localStore.ts`) keeps the saved rows
+  those of the offset saved with them, which the taken writes rely on (ADR 0007). It needs every
+  collection to sync eagerly and to fetch through `shapeLogs.fetchFor`. A request that sets other
+  fields than the mutation's `changes` needs a case in `sentFields` (`collections.ts`).
+- Collections open the signed-in user's local database when the module loads (top-level
+  await), so signing in does a full page load. Offline, collections never become ready (that
+  needs the server); pages wait with `useAwaitingSync`, not `isLoading`.
+
+## Several accounts on one device
+
+A device can hold several signed-in accounts (ADR 0019, `lib/auth.ts`, `lib/accounts.ts`).
+
+- `getAuthToken` and `getSignedInUser` answer for the account the page loaded for; changing
+  it is a full page load (`switchAccount`). Each tab keeps its own account, so two tabs can
+  show different ones: never read the device's active session to decide whose data this is.
+- Anything kept on the device for a user is named after the user id, and `signOutAccount` must
+  delete it for an account that is not in use.
+- Addresses can carry the account's number: see "Addresses" in `web-ui.md` here.
+
+## Importers
+
+- Importers (Settings > Data Management) read exports on the device and add notes with
+  `importNotes`, giving each a UUIDv7 derived from its source so importing again skips it
+  (`importedNoteId`, ADR 0008).
+- Read archives with `lib/zip.ts`, which never loads a whole file.

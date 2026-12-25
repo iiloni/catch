@@ -122,10 +122,10 @@ Before the first test, `scripts/prepare-shapes.mjs` has Electric set up every ta
 server's `SHAPES`. The first shape on a table locks it, and on a fresh stack that could deadlock
 with a test's write and fail it with a 500.
 
-CI splits each Playwright project over two runners (`--shard=1/2` and `--shard=2/2`), each
+CI splits each Playwright project over three runners (`--shard=1/3` to `--shard=3/3`), each
 with its own stack and one worker; the `api` project (tests that only call the server) runs
-whole beside desktop's first half. The job names say which half failed. To reproduce it, run that half the same
-way: `./scripts/dev.sh e2e --project=android --shard=2/2 --workers=1`.
+whole beside Android's last shard. The job names say which shard failed. To reproduce it, run that
+shard the same way: `./scripts/dev.sh e2e --project=android --shard=2/3 --workers=1`.
 
 ## Shared settings
 
