@@ -297,9 +297,13 @@ function keepUnderNewer(restored: Transaction, older: PendingMutation) {
  * whole row as it was when it was made, so it would show the refused values, and where rows are
  * sent whole, bring them back or be refused for them in turn. Call it before the refused write
  * leaves the outbox: none of the others is sent until then, and a page that closes in between
- * finds both.
+ * finds both. The server has the changes to the rows it `accepted`, so those stay.
  */
-export async function dropRefused(executor: OfflineExecutor, id: string) {
+export async function dropRefused(
+  executor: OfflineExecutor,
+  id: string,
+  accepted: ReadonlySet<string> = new Set(),
+) {
   const queue = queuedWrites(executor);
   const place = queue.findIndex((transaction) => transaction.id === id);
   // One sent without the outbox.
@@ -307,14 +311,22 @@ export async function dropRefused(executor: OfflineExecutor, id: string) {
   const [refused, ...later] = queue.slice(place);
   const corrected = new Set<OfflineTransaction>();
   for (const update of refused?.mutations ?? []) {
-    if (update.type !== 'update') continue;
+    if (update.type !== 'update' || accepted.has(update.globalKey)) continue;
     // What the server has, as far as this device knows: also what it took and has not streamed.
-    const { syncedData, transactions } = update.collection._state;
+    const { syncedData, pendingSyncedTransactions, transactions } = update.collection._state;
+    const taken = transactions.get(overlayId(update.globalKey))?.mutations[0];
     const row: Record<string, unknown> = {
       ...update.original,
       ...syncedData.get(update.key),
-      ...transactions.get(overlayId(update.globalKey))?.mutations[0]?.modified,
+      ...taken?.modified,
     };
+    // Rows that streamed wait here for as long as any write to their collection is queued.
+    for (const { operations } of pendingSyncedTransactions)
+      for (const operation of operations)
+        if ('value' in operation && operation.type !== 'delete' && operation.key === update.key)
+          Object.assign(row, operation.value);
+    // What is still shown as taken has not streamed, so it is newer than those.
+    Object.assign(row, taken?.changes);
     const before = Object.fromEntries(
       Object.keys(update.changes).map((field) => [field, row[field]]),
     );

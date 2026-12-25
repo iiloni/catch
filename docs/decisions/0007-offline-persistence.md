@@ -104,12 +104,12 @@ outbox until it streamed back, it was sent again by the next start over anything
 instead, a page that opened offline showed the rows from before it, and the next edit of a note's
 content, which is saved whole, put the older text over the newer. So `pushWrites` moves it, in one
 IndexedDB transaction, from its `tx:` key to a record of its own under `taken:` in the same store
-(`lib/takenWrites.ts`). Pages show it over the synced rows and under every write that is still
+(`lib/takenWrites.ts`). So does the part it accepted of a write it then refused. Pages show it over the synced rows and under every write that is still
 queued, and never send it.
 
 It must not cover anything newer than itself. Electric's log is in the order of commits, so all that
 the device had read of it before it sent the write is older. The record holds that place
-(`sentAt`), which moves along with the stream until the write's own transaction arrives. A page
+(`sentAt`), the further of what this tab had streamed and what any tab had saved, which moves along with the stream until the write's own transaction arrives. A page
 shows a write that an earlier one left only when its saved rows are in the same log and no further
 along than that. If that cannot be told, the server's row stands and the record is dropped. Only a
 device database that fails or is slow to answer leaves it for later. Shown are the fields the request

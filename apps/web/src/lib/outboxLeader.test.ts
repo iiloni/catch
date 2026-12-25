@@ -196,6 +196,7 @@ describe('taking the outbox over', () => {
       keys: async () => [...stored.keys()],
       clear: async () => stored.clear(),
     };
+    let stream = (_: Row) => {};
     const rows = createCollection<Row, string>({
       id: 'rows',
       getKey: (row) => row.id,
@@ -206,6 +207,11 @@ describe('taking the outbox over', () => {
           write({ type: 'insert', value: { id: 'synced', text: 'old', color: 'none' } });
           commit();
           markReady();
+          stream = (value) => {
+            begin();
+            write({ type: 'update', value });
+            commit();
+          };
         },
       },
     });
@@ -244,6 +250,7 @@ describe('taking the outbox over', () => {
     const whole: Partial<Row>[] = [];
     let reachable = true;
     let refused: string[] = [];
+    let accepted: ReadonlySet<string> | undefined;
     let goOnline = () => {};
     let answered = Promise.resolve();
     const hold = () => {
@@ -261,7 +268,7 @@ describe('taking the outbox over', () => {
         const { text, color, size } = modified as Row;
         whole.push({ text, color, ...(size && { size }) });
         if ([text, color].some((value) => value && refused.includes(value))) {
-          await dropRefused(executor, transaction.id);
+          await dropRefused(executor, transaction.id, accepted);
           throw new NonRetriableError('Refused');
         }
       }
@@ -296,6 +303,10 @@ describe('taking the outbox over', () => {
     const refuse = (...values: string[]) => {
       refused = values;
     };
+    /** The server has these rows of the write it refuses. */
+    const accept = (...globalKeys: string[]) => {
+      accepted = new Set(globalKeys);
+    };
     const change = (mutate: () => void) => {
       const transaction = createWrite(executor, leader, push, {
         mutationFnName: 'push',
@@ -309,6 +320,8 @@ describe('taking the outbox over', () => {
     const update = (id: string, changes: Partial<Row>) =>
       change(() => void rows.update(id, (draft) => void Object.assign(draft, changes)));
     return {
+      accept,
+      change,
       executor,
       goOnline: () => goOnline(),
       hold,
@@ -320,6 +333,7 @@ describe('taking the outbox over', () => {
       setReachable,
       setReadable,
       storage,
+      stream: (row: Row) => stream(row),
       update,
       whole,
       write,
@@ -564,6 +578,39 @@ describe('taking the outbox over', () => {
       reconnect(tab);
       await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(0));
       expect(tab.whole.at(-1)).toEqual({ text: 'old', color: 'blue' });
+    });
+
+    it('goes back from a refused change to a row that streamed while it was queued', async () => {
+      const tab = openTab(new Map(), true, ({ setReachable }) => setReachable(false));
+      await tab.executor.waitForInit();
+      void tab.update('synced', { text: 'refused' }).catch(() => {});
+      void tab.update('synced', { color: 'blue' }).catch(() => {});
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(2));
+      tab.stream({ id: 'synced', text: 'streamed' });
+      expect(tab.rows._state.syncedData.get('synced')?.text).toBe('old');
+      tab.refuse('refused');
+      reconnect(tab);
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(0));
+      expect(tab.whole.at(-1)).toEqual({ text: 'streamed', color: 'blue' });
+    });
+
+    it('keeps what the server accepted of a write it refused', async () => {
+      const tab = openTab(new Map(), true, ({ setReachable }) => setReachable(false));
+      await tab.executor.waitForInit();
+      void tab
+        .change(() => {
+          tab.rows.update('synced', (draft) => void Object.assign(draft, { text: 'accepted' }));
+          tab.rows.insert({ id: 'other', text: 'refused' });
+        })
+        .catch(() => {});
+      void tab.update('synced', { color: 'blue' }).catch(() => {});
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(2));
+      const { globalKey } = [...tab.rows._state.transactions.values()][0]?.mutations[0] ?? {};
+      tab.accept(String(globalKey));
+      tab.refuse('refused');
+      reconnect(tab);
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(0));
+      expect(tab.whole.at(-1)).toEqual({ text: 'accepted', color: 'blue' });
     });
 
     it('keeps a row deleted that it changed since, also after a reload', async () => {

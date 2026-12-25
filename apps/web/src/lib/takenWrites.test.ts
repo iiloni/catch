@@ -1,7 +1,7 @@
 import { createCollection, type PendingMutation } from '@tanstack/react-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type LogPosition, RESUME_KEY, ShapeLogs } from './shapeLog';
-import { GIVE_UP_MS, LOOK_MS, type TakenStore, TakenWrites } from './takenWrites';
+import { GIVE_UP_MS, LOOK_MS, PLACE_MS, type TakenStore, TakenWrites } from './takenWrites';
 
 type Row = { id: string; text: string; color?: string };
 type Params = {
@@ -103,10 +103,11 @@ function device() {
     return {
       stream,
       writes,
-      take: (id: string, text: string, txid: number, type?: string, implied?: boolean) =>
-        writes.take(id, [
-          { mutation: mutation(text, type), txid, sentAt: logs.of('notes').position, implied },
-        ]),
+      take: async (id: string, text: string, txid: number, type?: string, implied?: boolean) => {
+        const sentAt = await writes.placeOf('notes');
+        return writes.take(id, [{ mutation: mutation(text, type), txid, sentAt, implied }]);
+      },
+      mutation,
       /** Nothing used the collection for a while, and then something does. */
       restart: async () => {
         await collection.cleanup();
@@ -284,6 +285,68 @@ it('is still newer than what was saved while it was on its way', async () => {
   expect(next.text()).toBe('mine');
 });
 
+it('is still newer than what another tab had saved before it was sent', async () => {
+  const kept = device();
+  kept.saved.position = at('10_0');
+  // This tab's stream is behind.
+  const page = kept.open();
+  kept.saved.position = at('20_0');
+  await page.take('w', 'mine', 30);
+  const next = kept.open();
+  await next.writes.restore();
+  expect(next.text()).toBe('mine');
+  // Rows saved further along may be newer than it.
+  kept.saved.position = at('40_0');
+  const later = kept.open();
+  await later.writes.restore();
+  expect(later.text()).toBe('old');
+});
+
+it('takes its place from this tab when the device does not say or has another log', async () => {
+  const kept = device();
+  kept.saved.position = at('10_0');
+  const { writes } = kept.open();
+  kept.saved.position = at('20_0', 'other');
+  expect(await writes.placeOf('notes')).toEqual(at('10_0'));
+  kept.saved.position = at('20_0');
+  let answer = () => {};
+  kept.lookAfter(
+    new Promise<void>((resolve) => {
+      answer = resolve;
+    }),
+  );
+  const place = writes.placeOf('notes');
+  await vi.advanceTimersByTimeAsync(PLACE_MS);
+  expect(await place).toEqual(at('10_0'));
+  // The next request does not wait as long again.
+  expect(await writes.placeOf('notes')).toEqual(at('10_0'));
+  answer();
+  await settle();
+  expect(await writes.placeOf('notes')).toEqual(at('20_0'));
+});
+
+it('is kept once for all of its changes as the log goes on', async () => {
+  const kept = device();
+  kept.saved.position = at('10_0');
+  const page = kept.open();
+  const take = vi.spyOn(kept.store, 'take');
+  await page.writes.take(
+    'w',
+    ['one', 'two', 'three'].map((text) => ({
+      mutation: page.mutation(text),
+      txid: 7,
+      sentAt: at('10_0'),
+    })),
+  );
+  expect(take).toHaveBeenCalledTimes(1);
+  page.stream(at('15_0'), { id: 'a', text: 'old' }, 6);
+  await settle();
+  expect(take).toHaveBeenCalledTimes(2);
+  const next = kept.open();
+  await next.writes.restore();
+  expect(next.text()).toBe('three');
+});
+
 it('covers no other field that another device changed in the meantime', async () => {
   const kept = await closedInBetween();
   Object.assign(kept.saved, { row: { id: 'a', text: 'old', color: 'blue' } });
@@ -416,4 +479,7 @@ it('knows what it has taken, and which rows wait for their change', async () => 
   await settle();
   expect(page.writes.isWaiting('a')).toBe(false);
   expect(page.writes.hasTaken('w')).toBe(true);
+  // The server refused the rest of this one.
+  await page.writes.take('part', [], false);
+  expect(page.writes.hasTaken('part')).toBe(false);
 });

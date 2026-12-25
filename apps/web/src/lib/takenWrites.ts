@@ -27,7 +27,7 @@ export type TakenMutation = {
   mutation: PendingMutation;
   /** The transaction the server made of it. */
   txid: number;
-  /** How far this device has read the collection's log without it: as it was sent, or since. */
+  /** How far this device had read the collection's log without it: as it was sent, or since. */
   sentAt: LogPosition | null;
   /**
    * Whether the server makes this change by itself, as part of another. It may find nothing to
@@ -58,7 +58,7 @@ export interface SavedRows {
 type Streamed = { utils: { awaitTxId: (txid: number, timeout: number) => Promise<boolean> } };
 
 type Held = TakenMutation & { shown: boolean; over: boolean };
-type Entry = { held: Held[]; kept: Promise<void> };
+type Entry = { held: Held[]; kept: Promise<void>; keepingAgain?: boolean };
 /** What is drawn over a row, and what it was made from. */
 type Overlay = { transaction: Transaction; row: object | undefined; from: Held[] };
 
@@ -68,6 +68,8 @@ const FOREVER = 2 ** 31 - 1;
 export const GIVE_UP_MS = 30_000;
 /** How long a page that opens waits to learn how far its saved rows are. */
 export const LOOK_MS = 5000;
+/** How long a write waits to be sent for the same. */
+export const PLACE_MS = 1000;
 
 const keptSchema = z.object({
   write: z.string(),
@@ -91,6 +93,8 @@ export class TakenWrites {
   private readonly overlays = new Map<string, Overlay>();
   private readonly serializer: TransactionSerializer;
   private readonly taken = new Set<string>();
+  /** Collections whose saved position the device is slow to say. */
+  private readonly slow = new Set<string>();
 
   constructor(
     private readonly logs: ShapeLogs,
@@ -103,10 +107,38 @@ export class TakenWrites {
     this.serializer = new TransactionSerializer(collections);
   }
 
-  /** Whether the write is now on the device, and out of the outbox. */
-  async take(id: string, mutations: readonly TakenMutation[]) {
+  /**
+   * How far the collection's log had been read before a write that is sent after this. Another tab
+   * may have saved more of it than this one has streamed. A later page finds those rows, which are
+   * older than the write too.
+   */
+  async placeOf(collectionId: string): Promise<LogPosition | null> {
+    const { device, slow } = this;
+    const streamed = await this.logs.of(collectionId).positionNow();
+    if (!streamed || !device || slow.has(collectionId)) return streamed;
+    const asking = device.rows.savedPosition(collectionId).catch(() => null);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLong = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        // Not asked again before it answers, or each request of a large write would wait as long.
+        slow.add(collectionId);
+        void asking.then(() => slow.delete(collectionId));
+        resolve(null);
+      }, PLACE_MS);
+    });
+    const saved = await Promise.race([asking, tooLong]);
+    clearTimeout(timer);
+    const isFurther = saved?.handle === streamed.handle && isPast(saved.offset, streamed.offset);
+    return isFurther ? saved : streamed;
+  }
+
+  /**
+   * Whether the write is now on the device, and out of the outbox. It is not `whole` when the
+   * server refused the rest of it.
+   */
+  async take(id: string, mutations: readonly TakenMutation[], whole = true) {
     const { device } = this;
-    this.taken.add(id);
+    if (whole) this.taken.add(id);
     const kept = device
       ? // In a promise, so that what cannot be written down is only not kept.
         Promise.resolve().then(() => device.store.take(id, this.serialize(id, mutations)))
@@ -118,7 +150,7 @@ export class TakenWrites {
     );
   }
 
-  /** Whether this page had the server take the write. */
+  /** Whether this page had the server take the whole write. */
   hasTaken(id: string) {
     return this.taken.has(id);
   }
@@ -221,9 +253,13 @@ export class TakenWrites {
 
   /** Keeps how far the log was read without it. What is kept already is right, only earlier. */
   private keepAgain(id: string, entry: Entry) {
-    entry.kept = entry.kept.then(() =>
-      this.device?.store.take(id, this.serialize(id, entry.held)).catch(() => {}),
-    );
+    // Each of its changes asks for this as the log goes on. Once does for all of them.
+    if (entry.keepingAgain) return;
+    entry.keepingAgain = true;
+    entry.kept = entry.kept.then(nextTask).then(() => {
+      entry.keepingAgain = false;
+      return this.device?.store.take(id, this.serialize(id, entry.held)).catch(() => {});
+    });
     entry.kept.catch(() => {});
   }
 

@@ -82,14 +82,16 @@ function watchWrites(page: Page) {
   return sent;
 }
 
-test.beforeEach(({ isMobile }) => {
-  test.skip(isMobile, 'What the device keeps does not depend on the layout.');
-  test.slow();
-});
+const NOT_LAYOUT =
+  'What the device keeps does not depend on the layout; the edit below runs on both.';
+
+test.beforeEach(() => test.slow());
 
 test('a change the server took is not sent again over a newer one after a restart', async ({
   page,
+  isMobile,
 }) => {
+  test.skip(isMobile, NOT_LAYOUT);
   await signUp(page);
   await seedNotes(page, ['Pinned here']);
   await waitForSyncedRow(page, 'Pinned here');
@@ -159,7 +161,9 @@ test('an edit the server has is kept when the note is next edited offline', asyn
 
 test('a change the server has is not sent again when its tab closes and another takes over', async ({
   page,
+  isMobile,
 }) => {
+  test.skip(isMobile, NOT_LAYOUT);
   await signUp(page);
   await seedNotes(page, ['Pinned and unpinned']);
   const tab = await page.context().newPage();
@@ -183,7 +187,11 @@ test('a change the server has is not sent again when its tab closes and another 
   await expect(pinnedHeading(tab)).toBeHidden();
 });
 
-test('a tag and a reminder the server has show after a restart offline', async ({ page }) => {
+test('a tag and a reminder the server has show after a restart offline', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, NOT_LAYOUT);
   await signUp(page);
   await seedNotes(page, ['Dentist']);
   await waitForSyncedRow(page, 'Dentist');
@@ -192,6 +200,11 @@ test('a tag and a reminder the server has show after a restart offline', async (
     const { getSignedInUser } = await import('/src/lib/auth.ts');
     const tag = { name: 'Health', color: null, icon: null, parentId: null };
     await createTag(getSignedInUser().id, tag).transaction.isPersisted.promise;
+    const { notesCollection } = await import('/src/lib/collections.ts');
+    const { setReminder } = await import('/src/lib/reminders.ts');
+    const [note] = [...notesCollection.values()];
+    const later = { startsAt: '2036-05-05T09:30', timeZone: 'Europe/Helsinki' };
+    await setReminder(note, { ...later, floating: false, recurrence: null }).isPersisted.promise;
   });
   await page.route('**/api/shapes/**', (route) => route.abort());
   const startsAt = await page.evaluate(async () => {
@@ -219,16 +232,20 @@ test('a tag and a reminder the server has show after a restart offline', async (
     return {
       tag: tagsCollection.get(noteTagsCollection.get(id)?.primaryTagId)?.name,
       startsAt: remindersCollection.get(id)?.startsAt,
+      // What it rings by, which the server works out.
+      nextAt: remindersCollection.get(id)?.nextAt,
       // Signing out would lose nothing.
       unsynced: await unsyncedChanges({ user: getSignedInUser() }),
     };
   });
-  expect(state).toEqual({ tag: 'Health', startsAt, unsynced: 0 });
+  expect(state).toEqual({ tag: 'Health', startsAt, nextAt: startsAt, unsynced: 0 });
 });
 
 test('a vault note’s edit is kept sealed, and shows once unlocked after a restart offline', async ({
   page,
+  isMobile,
 }) => {
+  test.skip(isMobile, NOT_LAYOUT);
   const password = 'correct horse battery';
   await signUp(page);
   await page.getByRole('button', { name: 'Open the vault' }).click();

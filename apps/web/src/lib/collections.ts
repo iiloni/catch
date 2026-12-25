@@ -464,6 +464,7 @@ async function pushWrites({
   idempotencyKey,
 }: Parameters<OfflineConfig['mutationFns'][string]>[0]) {
   const taken: TakenMutation[] = [];
+  let addImplied = () => {};
   const waits: { collection: WritableCollection; txid: number }[] = [];
   try {
     const { requests, implied } = requestsFor(transaction.mutations, {
@@ -473,6 +474,13 @@ async function pushWrites({
     const impliedAt = new Map<string, LogPosition | null>();
     for (const { collection } of implied)
       impliedAt.set(collection.id, await placeOf(writableOf(collection.id)));
+    addImplied = () => {
+      for (const mutation of implied) {
+        const cause = taken.findLast((each) => isCause(each.mutation, mutation));
+        const sentAt = impliedAt.get(mutation.collection.id) ?? null;
+        if (cause) taken.push({ mutation, txid: cause.txid, sentAt, implied: true });
+      }
+    };
     // Notes and parents must exist before dependent rows. Preserve mutation order,
     // also during a retry after only the first requests reached the server.
     for (const { mutations, request } of requests) {
@@ -484,17 +492,20 @@ async function pushWrites({
       for (const mutation of mutations)
         taken.push({ mutation: { ...mutation, changes: sentFields(mutation) }, txid, sentAt });
     }
-    for (const mutation of implied) {
-      const cause = taken.findLast((each) => isCause(each.mutation, mutation));
-      const sentAt = impliedAt.get(mutation.collection.id) ?? null;
-      if (cause) taken.push({ mutation, txid: cause.txid, sentAt, implied: true });
-    }
+    addImplied();
   } catch (error) {
     const classified = classifyWriteError(error);
     if (classified instanceof NonRetriableError) {
-      await dropRefused(executor, transaction.id).catch((problem) =>
+      addImplied();
+      const accepted = new Set(taken.map(({ mutation }) => mutation.globalKey));
+      await dropRefused(executor, transaction.id, accepted).catch((problem) =>
         console.warn('The writes after a refused one could not be corrected.', problem),
       );
+      // The server has the changes it took before the one it refused, and this write is undone whole.
+      if (!isSigningOut() && taken.length > 0) {
+        await takenWrites.take(transaction.id, taken, false);
+        takenWrites.show(transaction.id);
+      }
       settlePendingWrite(transaction.id);
     }
     throw classified;
@@ -524,10 +535,10 @@ function writableOf(collectionId: string | undefined): WritableCollection {
   return found;
 }
 
-/** How far the collection's stream has read, also of one that nothing has used yet. */
+/** How far the collection has been read before a write is sent, also of one nothing has used yet. */
 function placeOf(collection: WritableCollection) {
   collection.startSyncImmediate();
-  return shapeLogs.of(collection.id).positionNow();
+  return takenWrites.placeOf(collection.id);
 }
 
 /** Whether the server made the second change because of the first. */
@@ -545,7 +556,9 @@ function sentFields(mutation: PendingMutation): Record<string, unknown> {
   if (type === 'delete') return {};
   const own = (sent: object) =>
     Object.fromEntries(Object.keys(sent).map((field) => [field, modified[field]]));
-  if (collection.id === remindersCollection.id) return own(saveReminderSchema.parse(modified));
+  // The server works out `nextAt` from what it is sent, as this page did.
+  if (collection.id === remindersCollection.id)
+    return own({ ...saveReminderSchema.parse(modified), nextAt: null });
   if (collection.id === noteTagsCollection.id) return own(noteTagsRequest(mutation));
   if (type === 'insert') return {};
   if (collection.id === vaultNotesCollection.id) return own(updateVaultNoteSchema.parse(modified));
