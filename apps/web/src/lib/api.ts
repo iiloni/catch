@@ -49,16 +49,34 @@ import type {
   UsersResponse,
   VersionInfo,
 } from '@catch/shared';
+import { z } from 'zod';
 import { getAuthToken } from './auth';
-import { compatibleFetch, compatibleFetchAsOther } from './compatibility';
+import { compatibleFetch, compatibleFetchAsOther, mayBeOwnAnswer } from './compatibility';
 import { getServerUrl } from './serverUrl';
 
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /**
+     * Whether Catch's server itself turned the request down. A proxy or a firewall in front of it,
+     * or a server without the route, says nothing about the request.
+     */
+    readonly refused = false,
   ) {
     super(message);
+  }
+}
+
+/** Every refusal of Catch's says why: as text, or as the validator's issues. */
+const refusal = z.object({ error: z.union([z.string(), z.looseObject({})]) });
+
+function isRefusal(response: Response, body: string) {
+  if (!mayBeOwnAnswer(response)) return false;
+  try {
+    return refusal.safeParse(JSON.parse(body)).success;
+  } catch {
+    return false;
   }
 }
 
@@ -85,7 +103,10 @@ async function request<T>(path: string, init: RequestInit & { as?: string }): Pr
       ...options.headers,
     },
   });
-  if (!response.ok) throw new ApiError(response.status, await response.text());
+  if (!response.ok) {
+    const body = await response.text();
+    throw new ApiError(response.status, body, isRefusal(response, body));
+  }
   return response.json() as Promise<T>;
 }
 

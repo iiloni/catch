@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 /** Change only for incompatible API/sync contracts; see docs/decisions/0013-api-compatibility.md. */
 export const API_PROTOCOL_VERSION = 6;
+/** On a request, the protocol the client speaks. On an answer, the mark that Catch itself gave it. */
 export const API_PROTOCOL_HEADER = 'X-Catch-Protocol';
 
 export const protocolRangeSchema = z

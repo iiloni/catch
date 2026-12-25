@@ -9,7 +9,7 @@ import { isRestoring } from './backups/service';
 import type { AppEnv } from './context';
 import { env, NATIVE_APP_ORIGINS } from './env';
 import { CLIENT_IP_HEADER, clientIp, proxyList } from './lib/clientIp';
-import { requireCompatibleProtocol } from './lib/protocol';
+import { markAnswer, requireCompatibleProtocol } from './lib/protocol';
 import { adminRoutes } from './routes/admin';
 import { attachmentRoutes } from './routes/attachments';
 import { backupDownloadRoutes } from './routes/backups';
@@ -90,9 +90,12 @@ export function createApp() {
         'electric-up-to-date',
         'content-range',
         'accept-ranges',
+        API_PROTOCOL_HEADER,
       ],
     }),
   );
+
+  app.use('/api/*', markAnswer);
 
   // A restore replaces every table. Requests wait it out with a retryable error instead of
   // reading half of it, and Electric gets no new shape to snapshot in the middle.

@@ -142,12 +142,29 @@ fits, and is dropped.
 
 **Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401
 waits for the user to sign in again (the indicator offers it; the device keeps its data and
-queue, so signing in as the same user sends them). Any other 4xx, or a change that fails
-the shared schema, can never succeed: it is dropped, rolled back and reported with a toast.
+queue, so signing in as the same user sends them). Any other refusal by Catch's own server, or a
+change that fails the shared schema, can never succeed: it is dropped, rolled back and reported
+with a toast. ADR 0013 says how the device knows the server's own answers.
 The outbox itself gives up on errors whose message mentions some 4xx codes, so retried
 errors get fixed messages.
 Shape requests also pause on a 401 instead of putting the collection in a terminal error
 state, so cached notes stay readable and editable while the sign-in indicator is shown.
+
+**A change that something in front of the server refuses is kept.** A proxy, firewall or tunnel can
+answer 403, 404 or 413 to a request the server never saw: while the server restarts, or for good, when
+a rule dislikes the text or a file is over the proxy's limit. The change stays first in the outbox and
+is tried again, up to a minute apart. It is not skipped, since the ones after it may build on it. So
+the header's cloud says “Blocked”, names the change and lets the user discard it, after saying what is
+lost. Without that, one change that can never get through would hold up the outbox until the user
+signs out, which deletes all of it. A vault note's change is called just that: its text and its files'
+names stay in the vault. A tab without the outbox cannot keep the change: it undoes it and says why.
+
+Discarding (`lib/discardBlocked.ts`) drops that one write as a refusal does, and what was built on it
+goes too, as the server would refuse it change by change (`withoutGone` in `lib/blockedWrites.ts`):
+the later edits, reminder, tags, link, versions and files of a new note, and the copies of a file. A new
+tag only comes off notes and other tags, which keep their other changes. If the server turns out to
+have the row, nothing else goes. A file also leaves the text of its note, by a change queued after the
+others that tells the server to delete the file's row, which it can have without its bytes.
 
 **Replays are safe.** A write can reach the server twice, when a response is lost or the
 stream is slow to confirm it. Creating a note or column whose id the user already has, and
@@ -167,7 +184,8 @@ clock.
 server did not answer), and whether the session was refused. Writes alone cannot tell that the
 server is gone: the outbox sends one at a time and holds the next until the last one streams
 back. So a shape request that fails makes the device ask `/api/compatibility`, and no answer
-there means offline (`lib/compatibility.ts`). The page headers show a cloud
+there means offline (`lib/compatibility.ts`). `blocked` is the change that something in front of the
+server refuses, known only to the tab with the outbox. The page headers show a cloud
 button while changes cannot reach the server, with the number waiting; the editor says
 "Saved on this device" instead of spinning. Pages that waited for collections to be ready
 stop waiting once the device's copy has something to show, or when offline

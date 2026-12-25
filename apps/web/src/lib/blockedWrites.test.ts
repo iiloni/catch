@@ -1,0 +1,625 @@
+import type { Attachment, Note, NoteTags, Tag } from '@catch/shared';
+import type { PendingMutation } from '@tanstack/react-db';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describeWrite } from './blockedWrites';
+
+const USER = 'user-1';
+const mocks = vi.hoisted(() => ({
+  toast: vi.fn(),
+  /** Counts the pages: one that closed sends nothing more. */
+  page: 0,
+  /** Every request, by the name of the API's function. */
+  request: vi.fn<(name: string, ...args: unknown[]) => Promise<unknown>>(),
+  forget: vi.fn(async (_id: string) => {}),
+}));
+
+vi.mock('sonner', () => ({ toast: { error: mocks.toast } }));
+vi.mock('./serverUrl', () => ({ getServerUrl: () => 'https://catch.example' }));
+vi.mock('./auth', () => ({
+  getAuthToken: () => 'token',
+  getSignedInUser: () => ({ id: USER }),
+  resolveSignedInUser: async () => ({ id: USER, name: 'Ada', email: 'ada@example.com' }),
+  removedKey: (userId: string) => `removed:${userId}`,
+}));
+vi.mock('./shapeFetch', () => ({ shapeFetch: () => new Promise<Response>(() => {}) }));
+vi.mock('./noteHistory', () => ({ startHistory: async () => {} }));
+vi.mock('./localStore', async (original) => ({
+  ...(await original<typeof import('./localStore')>()),
+  openLocalDatabase: async () => null,
+}));
+vi.mock('./attachmentFiles', async (original) => ({
+  ...(await original<typeof import('./attachmentFiles')>()),
+  getAttachmentBlob: async () => new Blob(['four']),
+  storeAttachmentBlob: async () => {},
+  markAttachmentUploaded: async () => {},
+  forgetAttachmentBlob: mocks.forget,
+}));
+vi.mock('./api', async (original) => {
+  const module = await original<typeof import('./api')>();
+  const { page } = mocks;
+  const api = Object.fromEntries(
+    Object.keys(module.api).map((name) => [
+      name,
+      (...args: unknown[]) =>
+        page === mocks.page ? mocks.request(name, ...args) : new Promise(() => {}),
+    ]),
+  );
+  return { ...module, api };
+});
+
+let collections: typeof import('./collections');
+let status: typeof import('./syncStatus');
+let isLeader = true;
+
+/** Opens the app, as a page that loads does. */
+async function load() {
+  vi.resetModules();
+  mocks.page += 1;
+  collections = await import('./collections');
+  status = await import('./syncStatus');
+}
+
+beforeEach(async () => {
+  isLeader = true;
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  // Each page has the outbox at once: those before it are gone as far as the lock is concerned.
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: (
+        name: string,
+        options: { ifAvailable?: boolean },
+        run: (lock: object | null) => unknown,
+      ) => {
+        if (isLeader || !name.startsWith('catch-outbox-')) return Promise.resolve(run({}));
+        return options.ifAvailable ? Promise.resolve(run(null)) : new Promise(() => {});
+      },
+      query: async () => ({ held: [] }),
+    },
+  });
+  mocks.request.mockReset().mockResolvedValue({ txid: null });
+  mocks.toast.mockReset();
+  mocks.forget.mockClear();
+  await load();
+});
+afterEach(() => vi.unstubAllGlobals());
+
+/** An answer to a write: a refusal of Catch's server, or of something in front of it. */
+async function answer(code: number, { refused }: { refused: boolean }) {
+  const { ApiError } = await import('./api');
+  return new ApiError(code, '{"error":"Refused"}', refused);
+}
+
+const uuid = (last: string) => `019bd4c0-0000-7000-8000-${last.padStart(12, '0')}`;
+const [first, second, third, fourth] = ['1', '2', '3', '4'].map(uuid) as [
+  string,
+  string,
+  string,
+  string,
+];
+const text = (value: string) => [
+  { id: 'a', type: 'paragraph', props: {}, content: [{ type: 'text', text: value, styles: {} }] },
+];
+const note = (id: string, value = 'Milk'): Note => ({
+  id,
+  userId: USER,
+  content: text(value) as Note['content'],
+  color: 'default',
+  status: null,
+  isPinned: false,
+  isArchived: false,
+  position: 'a0',
+  hiddenLinks: [],
+  galleryPreviewUrl: null,
+  createdAt: new Date('2026-12-01T08:00:00.000Z'),
+  updatedAt: new Date('2026-12-01T08:00:00.000Z'),
+  deletedAt: null,
+});
+const tag = (id: string, name: string, parentId: string | null = null): Tag => ({
+  id,
+  userId: USER,
+  name,
+  parentId,
+  icon: null,
+  color: null,
+});
+const file = (id: string, noteId: string, sourceId: string | null = null): Attachment => ({
+  id,
+  noteId,
+  userId: USER,
+  name: 'receipt.pdf',
+  mimeType: 'application/pdf',
+  size: 4,
+  kind: 'file',
+  status: 'pending',
+  sourceId,
+  createdAt: new Date('2026-12-01T08:00:00.000Z'),
+  deletedAt: null,
+});
+
+/** Puts a row in a collection as if the server had it. */
+const sync = (collection: object, row: { id: string }) => {
+  const { _state } = collection as {
+    _state: { syncedData: Map<string, object>; recomputeOptimisticState(all: boolean): void };
+  };
+  _state.syncedData.set(row.id, row);
+  _state.recomputeOptimisticState(true);
+};
+
+function write(mutate: () => void) {
+  const transaction = collections.write(mutate);
+  transaction.isPersisted.promise.catch(() => {});
+  return transaction;
+}
+const createTag = (id: string, name: string) =>
+  write(() => collections.tagsCollection.insert(tag(id, name)));
+const names = () => [...collections.tagsCollection.values()].map(({ name }) => name).sort();
+const sent = () => mocks.request.mock.calls.map(([name]) => name);
+const blocked = () => status.getSyncStatus().blocked;
+const stored = async () => (await import('./localStore')).createOutboxStorage(USER).keys();
+const isBlocked = () => vi.waitFor(() => expect(blocked()).not.toBeNull());
+const isDone = () =>
+  vi.waitFor(async () => {
+    expect(status.getSyncStatus().pending).toBe(0);
+    expect(await stored()).toEqual([]);
+  });
+const retry = () => window.dispatchEvent(new Event('online'));
+const discard = async () => {
+  const { discardBlocked } = await import('./discardBlocked');
+  await discardBlocked(blocked()?.id ?? '');
+};
+
+/** Has something in front of the server refuse these requests, and the server take the others. */
+async function block(...requests: string[]) {
+  const refusal = await answer(403, { refused: false });
+  mocks.request.mockImplementation(async (name) => {
+    if (requests.includes(name)) throw refusal;
+    return { txid: null };
+  });
+}
+
+describe('a change that something in front of the server refuses', () => {
+  it.each([400, 403, 404, 413, 422])('is kept, and sent before the next (%i)', async (code) => {
+    mocks.request.mockRejectedValue(await answer(code, { refused: false }));
+    createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    await vi.waitFor(() => expect(blocked()?.label).toBe('Tag “Kitchen”'));
+    expect(await stored()).toHaveLength(2);
+
+    await load();
+    expect(names()).toEqual(['Garden', 'Kitchen']);
+    await vi.waitFor(() => expect(blocked()?.label).toBe('Tag “Kitchen”'));
+    for (const [, body] of mocks.request.mock.calls) expect(body).toMatchObject({ id: first });
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+    retry();
+    await isDone();
+    expect(mocks.request.mock.calls.map(([, body]) => (body as Tag).id)).toEqual([first, second]);
+    expect(status.getSyncStatus()).toMatchObject({ blocked: null, offline: false });
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it.each([{ status: 'ok' }, null, []])(
+    'is kept when that says it went well, in words of its own (%j)',
+    async (foreign) => {
+      mocks.request.mockResolvedValueOnce(foreign);
+      createTag(first, 'Kitchen');
+      await isBlocked();
+      expect(await stored()).toHaveLength(1);
+      retry();
+      await isDone();
+      expect(sent()).toEqual(['createTag', 'createTag']);
+    },
+  );
+
+  it('is still dropped when the server itself refuses it, which says why', async () => {
+    mocks.request.mockRejectedValueOnce(await answer(413, { refused: true }));
+    createTag(first, 'Kitchen');
+    await isDone();
+    expect(names()).toEqual([]);
+    expect(blocked()).toBeNull();
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('A change could not be saved', {
+      description: 'Refused',
+    });
+  });
+
+  it('is offline rather than blocked once the connection is gone', async () => {
+    mocks.request.mockRejectedValueOnce(await answer(403, { refused: false }));
+    mocks.request.mockRejectedValue(new TypeError('Failed to fetch'));
+    createTag(first, 'Kitchen');
+    await isBlocked();
+    retry();
+    await vi.waitFor(() =>
+      expect(status.getSyncStatus()).toMatchObject({ blocked: null, offline: true }),
+    );
+  });
+
+  it('is undone, and says so, in a tab that cannot keep it', async () => {
+    isLeader = false;
+    await load();
+    mocks.request.mockRejectedValue(await answer(403, { refused: false }));
+    await expect(createTag(first, 'Kitchen').isPersisted.promise).rejects.toThrow();
+    expect(names()).toEqual([]);
+    expect(blocked()).toBeNull();
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('A change could not be saved', {
+      description: 'Something between this device and your server refused it.',
+    });
+  });
+
+  it('is kept if it is a version of a note, which only the server itself can turn down', async () => {
+    const { storeHistoryRecord, getHistoryRecord } = await import('./historyStorage');
+    const capture = {
+      id: third,
+      noteId: first,
+      kind: 'note' as const,
+      epoch: first,
+      originId: second,
+      capturedAt: new Date(),
+      reason: 'edit' as const,
+      representation: 'snapshot' as const,
+      parentId: null,
+      depth: 0,
+      contentKey: 'a'.repeat(64),
+      payloadKey: 'a'.repeat(64),
+      readingKey: null,
+      sourceKey: null,
+      format: 1 as const,
+      data: 'AAAA',
+    };
+    await storeHistoryRecord({
+      id: third,
+      noteId: first,
+      epoch: first,
+      capture,
+      fallback: null,
+      version: null,
+      pending: true,
+      rejected: false,
+      cachedAt: 0,
+    });
+    mocks.request.mockRejectedValue(await answer(413, { refused: false }));
+    write(() =>
+      collections.noteHistoryCollection.insert({
+        id: first,
+        userId: USER,
+        kind: 'note',
+        epoch: first,
+        contentToken: first,
+        latestCaptureId: third,
+        versionCount: 0,
+        updatedAt: new Date(),
+      }),
+    );
+    await vi.waitFor(() => expect(blocked()?.label).toBe('Earlier version of a note'));
+    expect((await getHistoryRecord(third))?.rejected).toBe(false);
+    await discard();
+    await isDone();
+    // Or it would be queued again as the app starts.
+    expect((await getHistoryRecord(third))?.rejected).toBe(true);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+});
+
+describe('discarding a blocked change', () => {
+  it.each(['waiting', 'being sent'])('sends the next (while it is %s)', async (when) => {
+    const refusal = await answer(403, { refused: false });
+    mocks.request.mockRejectedValue(refusal);
+    createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    await isBlocked();
+    let refuse = () => {};
+    if (when === 'being sent') {
+      mocks.request.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          refuse = () => reject(refusal);
+        }),
+      );
+      const tries = sent().length;
+      retry();
+      await vi.waitFor(() => expect(sent()).toHaveLength(tries + 1));
+    }
+    mocks.request.mockClear().mockImplementation(async () => ({ txid: null }));
+    const discarding = discard();
+    refuse();
+    await discarding;
+    await isDone();
+    expect(mocks.request.mock.calls).toEqual([
+      ['createTag', expect.objectContaining({ id: second })],
+    ]);
+    expect(names()).not.toContain('Kitchen');
+    expect(blocked()).toBeNull();
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('does nothing once it got through', async () => {
+    mocks.request.mockRejectedValueOnce(await answer(403, { refused: false }));
+    const { id } = createTag(first, 'Kitchen');
+    await isBlocked();
+    retry();
+    await isDone();
+    await collections.discardBlockedWrite(id);
+    expect(sent()).toEqual(['createTag', 'createTag']);
+  });
+
+  /** A new note that is blocked, with what a user does to it and to others after. */
+  async function changeNewNote() {
+    const { notesCollection, noteTagsCollection, remindersCollection, attachmentsCollection } =
+      collections;
+    sync(notesCollection, note(second, 'Eggs'));
+    await block('createNote');
+    write(() => notesCollection.insert(note(first)));
+    write(() =>
+      notesCollection.update(first, (draft) => {
+        draft.isPinned = true;
+      }),
+    );
+    // One change to both.
+    write(() =>
+      notesCollection.update([first, second], (drafts) => {
+        for (const draft of drafts) draft.isArchived = true;
+      }),
+    );
+    write(() => {
+      noteTagsCollection.insert({
+        id: first,
+        userId: USER,
+        primaryTagId: null,
+        secondaryTagIds: [],
+      });
+    });
+    write(() =>
+      remindersCollection.insert({
+        noteId: first,
+        userId: USER,
+        kind: 'time',
+        startsAt: '2027-01-01T08:00',
+        timeZone: 'UTC',
+        floating: false,
+        recurrence: null,
+        snoozedUntil: null,
+        nextAt: '2027-01-01T08:00',
+        firedAt: null,
+      }),
+    );
+    const upload = write(() => attachmentsCollection.insert(file(third, first)));
+    write(() => attachmentsCollection.insert(file(fourth, second, third)));
+    await isBlocked();
+    return upload;
+  }
+
+  it.each(['the same page', 'the next page'])(
+    'takes what was done to a new note since with it, and nothing else (on %s)',
+    async (page) => {
+      const upload = await changeNewNote();
+      if (page === 'the next page') {
+        await load();
+        sync(collections.notesCollection, note(second, 'Eggs'));
+        await isBlocked();
+      }
+      expect(blocked()).toMatchObject({ label: 'Note “Milk”' });
+      mocks.request.mockClear();
+      await discard();
+      await isDone();
+      expect(collections.notesCollection.has(first)).toBe(false);
+      expect(mocks.request.mock.calls.filter(([name]) => name !== 'updateAttachment')).toEqual([
+        ['updateNote', second, expect.objectContaining({ isArchived: true })],
+        // The other note loses the block of its copy of the file.
+        ...mocks.request.mock.calls.filter(
+          ([name, , body]) => name === 'updateNote' && 'content' in (body as object),
+        ),
+      ]);
+      // Nothing of the note is sent, and what the server is told of its files does no harm.
+      for (const [name, id] of mocks.request.mock.calls)
+        if (name !== 'updateAttachment') expect(id).toBe(second);
+      expect(mocks.toast).not.toHaveBeenCalled();
+      expect(mocks.forget.mock.calls.map(([id]) => id)).toEqual(
+        expect.arrayContaining([third, fourth]),
+      );
+      if (page === 'the same page') await expect(upload.isPersisted.promise).rejects.toThrow();
+    },
+  );
+
+  it('leaves what was done to a note that the server has after all', async () => {
+    await changeNewNote();
+    sync(collections.notesCollection, note(first));
+    await discard();
+    await isDone();
+    expect(sent()).toEqual(expect.arrayContaining(['saveReminder', 'createAttachment']));
+  });
+
+  it('takes a new tag off notes and other tags, and leaves the rest of them', async () => {
+    const { notesCollection, noteTagsCollection, tagsCollection } = collections;
+    for (const id of [first, second, third]) sync(notesCollection, note(id));
+    const [garden, kitchen, spices] = ['a', 'b', 'c'].map(uuid) as [string, string, string];
+    sync(tagsCollection, tag(garden, 'Garden'));
+    const assigned = (id: string, secondaryTagIds: string[]): NoteTags => ({
+      id,
+      userId: USER,
+      primaryTagId: null,
+      secondaryTagIds,
+    });
+    sync(noteTagsCollection, assigned(second, []));
+    sync(noteTagsCollection, assigned(third, []));
+    await block('createTag');
+    createTag(kitchen, 'Kitchen');
+    // One tag row that is new, two that are not.
+    write(() => noteTagsCollection.insert(assigned(first, [kitchen, garden])));
+    write(() =>
+      noteTagsCollection.update(second, (draft) => {
+        draft.primaryTagId = kitchen;
+      }),
+    );
+    write(() =>
+      noteTagsCollection.update(second, (draft) => {
+        draft.secondaryTagIds = [garden];
+      }),
+    );
+    write(() =>
+      noteTagsCollection.update(third, (draft) => {
+        draft.secondaryTagIds = [kitchen];
+      }),
+    );
+    write(() =>
+      tagsCollection.update(kitchen, (draft) => {
+        draft.name = 'Pantry';
+      }),
+    );
+    write(() =>
+      tagsCollection.update(garden, (draft) => {
+        draft.name = 'Yard';
+        draft.parentId = kitchen;
+      }),
+    );
+    write(() => tagsCollection.insert(tag(spices, 'Spices', kitchen)));
+    await isBlocked();
+    // The server has the rest from here on.
+    const { id } = blocked()!;
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+    // Not discarded by its next try being let through.
+    await collections.discardBlockedWrite(id);
+    await isDone();
+    expect(mocks.request.mock.calls).toEqual([
+      ['updateNoteTags', first, { secondaryTagIds: [garden] }],
+      ['updateNoteTags', second, { secondaryTagIds: [garden] }],
+      ['updateTag', garden, { name: 'Yard' }],
+      ['createTag', expect.objectContaining({ id: spices, parentId: null })],
+    ]);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('shows none of a discarded tag in the changes that still wait', async () => {
+    const { notesCollection, noteTagsCollection } = collections;
+    const [kitchen, garden] = [uuid('a'), uuid('b')];
+    sync(notesCollection, note(first));
+    sync(noteTagsCollection, {
+      id: first,
+      userId: USER,
+      primaryTagId: null,
+      secondaryTagIds: [],
+    } as NoteTags);
+    mocks.request.mockRejectedValue(await answer(403, { refused: false }));
+    createTag(kitchen, 'Kitchen');
+    createTag(garden, 'Garden');
+    write(() =>
+      noteTagsCollection.update(first, (draft) => {
+        draft.primaryTagId = kitchen;
+      }),
+    );
+    write(() =>
+      noteTagsCollection.update(first, (draft) => {
+        draft.secondaryTagIds = [garden];
+      }),
+    );
+    await isBlocked();
+    await discard();
+    await vi.waitFor(() => expect(blocked()?.label).toBe('Tag “Garden”'));
+    expect(noteTagsCollection.get(first)).toMatchObject({
+      primaryTagId: null,
+      secondaryTagIds: [garden],
+    });
+  });
+
+  it.each(['createAttachment', 'uploadAttachment'])(
+    'takes a file out of its note, and the copies of it (%s refused)',
+    async (refused) => {
+      const { notesCollection, attachmentsCollection } = collections;
+      const { fileBlock } = await import('./attachments');
+      const withFile = (row: Attachment) =>
+        [...text('Milk'), { ...fileBlock(row), id: 'f' }] as Note['content'];
+      sync(notesCollection, note(first));
+      sync(notesCollection, note(second));
+      await block(refused);
+      const [original, copy] = [file(third, first), file(fourth, second, third)];
+      write(() => attachmentsCollection.insert(original));
+      write(() =>
+        notesCollection.update(first, (draft) => {
+          draft.content = withFile(original);
+        }),
+      );
+      write(() =>
+        notesCollection.update(second, (draft) => {
+          draft.content = withFile(copy);
+        }),
+      );
+      write(() => attachmentsCollection.insert(copy));
+      await vi.waitFor(() => expect(blocked()?.label).toBe('File “receipt.pdf”'));
+      await discard();
+      await isDone();
+      const last = (id: string) =>
+        mocks.request.mock.calls.findLast(
+          ([name, key]) => name === 'updateNote' && key === id,
+        )?.[2];
+      for (const id of [first, second])
+        expect(JSON.stringify(last(id)), 'the block of the file').not.toContain('receipt.pdf');
+      // The server may have its row, which counts against the account's storage.
+      expect(mocks.request).toHaveBeenCalledWith('updateAttachment', third, {
+        deletedAt: expect.any(Date),
+      });
+      expect(mocks.request).not.toHaveBeenCalledWith(
+        'createAttachment',
+        expect.objectContaining({ id: fourth }),
+      );
+      expect(mocks.forget.mock.calls.map(([id]) => id)).toEqual(
+        expect.arrayContaining([third, fourth]),
+      );
+      expect(mocks.toast).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('the name of a blocked change', () => {
+  const look = {
+    note: (id: string) => (id === first ? note(first, 'Milk\nand eggs') : undefined),
+    isVaultNote: (id: string) => id === second,
+  };
+  const change = (
+    collection: string,
+    type: 'insert' | 'update' | 'delete',
+    key: string,
+    row: object = {},
+  ) =>
+    ({
+      collection: { id: collection },
+      type,
+      key,
+      original: type === 'insert' ? {} : row,
+      modified: row,
+    }) as unknown as PendingMutation;
+
+  it.each([
+    [
+      change('notes', 'update', first, note(first, `${'Bread '.repeat(20)}`)),
+      /^Note “Bread .{50,}…”$/,
+    ],
+    [change('notes', 'insert', first, { content: [] }), /^Note$/],
+    [change('tags', 'delete', first, { name: 'Kitchen' }), /^Tag “Kitchen”$/],
+    [change('board-columns', 'insert', 'x', { name: 'Later' }), /^Column “Later”$/],
+    [change('attachments', 'insert', third, file(third, first)), /^File “receipt.pdf”$/],
+    [change('note-tags', 'update', first), /^Tags of “Milk”$/],
+    [change('reminders', 'insert', third), /^Reminder on a note$/],
+    [change('note-shares', 'insert', first), /^Link to “Milk”$/],
+    [change('note-history', 'insert', first), /^Earlier version of “Milk”$/],
+  ])('says which it is (%#)', (mutation, label) => {
+    expect(describeWrite([mutation], look)?.label).toMatch(label);
+  });
+
+  it('says how many go with it', () => {
+    const all = [
+      change('tags', 'delete', first, { name: 'Kitchen' }),
+      change('notes', 'update', first),
+    ];
+    expect(describeWrite(all, look)?.label).toBe('Tag “Kitchen” and 1 more');
+  });
+
+  it.each([
+    ['vault-notes', { data: 'c2VjcmV0' }, 'A vault note'],
+    ['attachments', { ...file(third, second), name: 'Vault file' }, 'A file in a vault note'],
+    ['reminders', {}, 'Reminder on a vault note'],
+    ['note-history', {}, 'Earlier version of a vault note'],
+  ])('says nothing of what a vault note holds (%s)', (collection, row, label) => {
+    for (const type of ['insert', 'update', 'delete'] as const) {
+      const described = describeWrite([change(collection, type, second, row)], look);
+      expect(described?.label).toBe(label);
+    }
+  });
+});

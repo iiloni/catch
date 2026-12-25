@@ -56,7 +56,7 @@ const numbers = new Intl.NumberFormat();
  */
 export function ImportProgress() {
   const current = useImport();
-  const { offline, incompatibility } = useSyncStatus();
+  const { offline, incompatibility, blocked } = useSyncStatus();
   if (!current) return null;
 
   const failedLine =
@@ -133,6 +133,11 @@ export function ImportProgress() {
         </p>
       ) : offline ? (
         <p>Waiting for a connection. Prepared files and notes sync once it is back.</p>
+      ) : blocked ? (
+        <p>
+          Something between this device and your server refuses a change. The cloud at the top of
+          the page says which.
+        </p>
       ) : (
         <p>You can leave this page; the import keeps going.</p>
       )}
