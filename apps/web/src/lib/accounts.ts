@@ -26,6 +26,7 @@ import { dropPushSubscription, leavePush, syncPush } from './push';
 import { getServerUrl } from './serverUrl';
 import { clearIncomingShares } from './shareInbox';
 import { getPendingWriteIds, isSettledWrite } from './syncStatus';
+import { forgetUnfinished, rememberUnfinished, unfinishedSignOuts } from './unfinishedSignOuts';
 import { isUpdateReloadBlocked } from './useUpdateReloadBlocked';
 import { forgetVault } from './vaultKeyStore';
 
@@ -127,7 +128,7 @@ export function followAccountChanges() {
     // The tab that signed it out could not delete a database this one had open.
     const cleared =
       user && localStorage.getItem(removedKey(user.id)) === 'true'
-        ? clearLocalData().catch(() => undefined)
+        ? clearLocalData().catch(() => rememberUnfinished(user.id))
         : Promise.resolve();
     // Not a reload: the address names this account, and maybe a note the next does not have.
     void cleared.then(() => window.location.assign('/'));
@@ -184,6 +185,36 @@ async function clearAccountWidgets(userId?: string) {
   }
 }
 
+/** Deletes the data of an account that this page has not opened. Returns whether all of it went. */
+async function deleteAccountData(id: string) {
+  const removed = await Promise.allSettled([
+    deleteLocalDatabase(id),
+    deleteHistoryStorage(id),
+    deleteAttachmentFiles(id),
+    clearIncomingShares(id),
+    forgetVault(id),
+  ]);
+  for (const result of removed) {
+    if (result.status === 'rejected') {
+      console.warn("Some of a signed-out account's data is still on this device.", result.reason);
+    }
+  }
+  deleteOutbox(id);
+  return removed.every(({ status }) => status === 'fulfilled');
+}
+
+/**
+ * Deletes what earlier sign-outs had to leave behind: a database that did not close, or one that
+ * another tab still had open. Nobody could ask for it again, since the account is not listed.
+ */
+export async function finishSignOuts() {
+  for (const userId of unfinishedSignOuts()) {
+    // One that signed in again uses that data.
+    const isListed = getAccounts().some(({ user }) => user.id === userId);
+    if (isListed || (await deleteAccountData(userId))) forgetUnfinished(userId);
+  }
+}
+
 /** Signs an account out of this device and deletes its data here. */
 export async function signOutAccount(account: Account) {
   if (account.user.id === getSignedInUser()?.id) return signOutCurrentAccount();
@@ -201,19 +232,7 @@ export async function signOutAccount(account: Account) {
     signal: AbortSignal.timeout(5000),
   }).catch(() => undefined);
   const { id } = account.user;
-  const removed = await Promise.allSettled([
-    deleteLocalDatabase(id),
-    deleteHistoryStorage(id),
-    deleteAttachmentFiles(id),
-    clearIncomingShares(id),
-    forgetVault(id),
-  ]);
-  for (const result of removed) {
-    if (result.status === 'rejected') {
-      console.warn("Some of a signed-out account's data is still on this device.", result.reason);
-    }
-  }
-  deleteOutbox(id);
+  if (!(await deleteAccountData(id))) rememberUnfinished(id);
   // What the device remembered for this user: a later sign-in starts as on a new device,
   // with notifications off until they are turned on.
   for (const key of [
@@ -246,7 +265,11 @@ export async function signOutCurrentAccount() {
   await nativeReminders.clear(user?.id).catch(() => undefined);
   // Offline the server keeps the session until it expires; the device forgets it either way.
   await authClient.signOut().catch(() => undefined);
-  await clearLocalData();
+  await clearLocalData().catch((error: unknown) => {
+    // Staying signed in would keep all of it. What is left goes with a later page.
+    console.warn("Some of a signed-out account's data is still on this device.", error);
+    if (user) rememberUnfinished(user.id);
+  });
   forgetImport();
   clearAuthToken();
   const next = getAccounts()[0];

@@ -375,6 +375,40 @@ describe('opening the database while other tabs do', () => {
     await tab?.destroy();
   });
 
+  it('stops waiting for a database that never closes', async () => {
+    vi.useFakeTimers();
+    try {
+      const removed: string[] = [];
+      mocks.open.mockResolvedValueOnce({
+        execute: async () => [],
+        close: () => new Promise(() => {}),
+      });
+      vi.stubGlobal('navigator', {
+        ...navigator,
+        locks: navigator.locks,
+        storage: {
+          getDirectory: async () => ({
+            keys: async function* () {
+              yield 'catch-one.sqlite';
+              yield 'catch-two.sqlite';
+            },
+            removeEntry: async (name: string) => void removed.push(name),
+          }),
+        },
+      });
+      const tab = await openLocalDatabase('one');
+      const done = vi.fn();
+      void tab?.destroy().then(done, done);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(done).toHaveBeenCalledOnce();
+      expect(removed).toEqual(['catch-one.sqlite']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('opens without Web Locks', async () => {
     vi.stubGlobal('navigator', { storage: navigator.storage });
     mocks.open.mockClear();
