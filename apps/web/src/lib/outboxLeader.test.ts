@@ -15,6 +15,7 @@ import {
   RELOAD_CHECKS,
   RELOAD_MS,
   readOutboxFirst,
+  takeOut,
 } from './outboxLeader';
 import { overlayId } from './takenWrites';
 
@@ -215,6 +216,25 @@ describe('taking the outbox over', () => {
         },
       },
     });
+    let streamOther = (_: Row) => {};
+    const others = createCollection<Row, string>({
+      id: 'others',
+      getKey: (row) => row.id,
+      startSync: true,
+      sync: {
+        sync: ({ begin, write, commit, markReady }) => {
+          begin();
+          write({ type: 'insert', value: { id: 'other', text: 'old' } });
+          commit();
+          markReady();
+          streamOther = (value) => {
+            begin();
+            write({ type: 'update', value });
+            commit();
+          };
+        },
+      },
+    });
     const overlays: Transaction[] = [];
     /** Shows a change to the row that the server has taken, as `TakenWrites` does. */
     const showTaken = (collection: typeof rows) => {
@@ -251,6 +271,7 @@ describe('taking the outbox over', () => {
     let reachable = true;
     let refused: string[] = [];
     let accepted: ReadonlySet<string> | undefined;
+    let dropsAfter = Infinity;
     let goOnline = () => {};
     let answered = Promise.resolve();
     const hold = () => {
@@ -263,7 +284,14 @@ describe('taking the outbox over', () => {
     const push: OfflineConfig['mutationFns'][string] = async ({ transaction }) => {
       await answered;
       if (!reachable) throw new Error('Server unreachable');
-      for (const { key, modified } of transaction.mutations) {
+      const took = new Set<string>();
+      for (const { key, globalKey, modified } of transaction.mutations) {
+        if (took.size === dropsAfter) {
+          dropsAfter = Infinity;
+          takeOut(executor, transaction, took);
+          throw new Error('The connection dropped');
+        }
+        took.add(globalKey);
         sent.push(String(key));
         const { text, color, size } = modified as Row;
         whole.push({ text, color, ...(size && { size }) });
@@ -275,7 +303,7 @@ describe('taking the outbox over', () => {
     };
     const leader = new OutboxLeader('outbox');
     const executor = startOfflineExecutor({
-      collections: { rows },
+      collections: { rows, others },
       mutationFns: { push },
       storage,
       leaderElection: leader,
@@ -307,6 +335,10 @@ describe('taking the outbox over', () => {
     const accept = (...globalKeys: string[]) => {
       accepted = new Set(globalKeys);
     };
+    /** The next write gets this many of its changes to the server, and no answer for the rest. */
+    const dropAfter = (changes: number) => {
+      dropsAfter = changes;
+    };
     const change = (mutate: () => void) => {
       const transaction = createWrite(executor, leader, push, {
         mutationFnName: 'push',
@@ -322,10 +354,12 @@ describe('taking the outbox over', () => {
     return {
       accept,
       change,
+      dropAfter,
       executor,
       goOnline: () => goOnline(),
       hold,
       leader,
+      others,
       refuse,
       remove,
       rows,
@@ -334,6 +368,7 @@ describe('taking the outbox over', () => {
       setReadable,
       storage,
       stream: (row: Row) => stream(row),
+      streamOther: (row: Row) => streamOther(row),
       update,
       whole,
       write,
@@ -650,6 +685,44 @@ describe('taking the outbox over', () => {
       expect(next.whole.at(-1)).toEqual({ text: 'newer', color: 'none' });
     });
   });
+
+  it.each([false, true])(
+    'sends only the rest of a write whose connection dropped halfway (after a reload: %s)',
+    async (reloads) => {
+      const stored = new Map<string, string>();
+      const first = openTab(stored, true, ({ setReachable }) => setReachable(false));
+      await first.executor.waitForInit();
+      void first
+        .change(() => {
+          first.others.update('other', (draft) => void Object.assign(draft, { text: 'taken' }));
+          first.rows.update('synced', (draft) => void Object.assign(draft, { color: 'blue' }));
+        })
+        .catch(() => {});
+      await vi.waitFor(() => expect(stored.size).toBe(1));
+      let tab = first;
+      if (reloads) {
+        first.executor.dispose();
+        tab = openTab(stored, true, ({ setReachable }) => setReachable(false));
+        await tab.executor.waitForInit();
+      }
+      expect(tab.others.get('other')?.text).toBe('taken');
+      tab.dropAfter(1);
+      tab.setReachable(true);
+      tab.goOnline();
+      const queued = () =>
+        [...stored.values()].flatMap((value) =>
+          JSON.parse(value).mutations.map(({ globalKey }: { globalKey: string }) => globalKey),
+        );
+      await vi.waitFor(() => expect(queued()).toEqual(['KEY::rows/synced']));
+      expect(tab.rows.get('synced')?.color).toBe('blue');
+      // The rest does not hold up what streams over the part that is done.
+      tab.streamOther({ id: 'other', text: 'newer' });
+      expect(tab.others.get('other')?.text).toBe('newer');
+      tab.goOnline();
+      await vi.waitFor(() => expect(stored.size).toBe(0));
+      expect(tab.sent).toEqual(['other', 'synced']);
+    },
+  );
 
   it('sends nothing new until it has read what was left', async () => {
     const { closing, next } = await twoTabs();

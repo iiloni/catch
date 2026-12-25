@@ -94,7 +94,14 @@ import {
   openLocalDatabase,
 } from './localStore';
 import { mergeQueuedWrites } from './mergeQueuedWrites';
-import { createWrite, dropRefused, keepTaken, OutboxLeader, readOutboxFirst } from './outboxLeader';
+import {
+  createWrite,
+  dropRefused,
+  keepTaken,
+  OutboxLeader,
+  readOutboxFirst,
+  takeOut,
+} from './outboxLeader';
 import { getServerUrl } from './serverUrl';
 import { shapeFetch } from './shapeFetch';
 import { type LogPosition, ShapeLogs } from './shapeLog';
@@ -464,6 +471,8 @@ async function pushWrites({
   idempotencyKey,
 }: Parameters<OfflineConfig['mutationFns'][string]>[0]) {
   const taken: TakenMutation[] = [];
+  /** The rows whose change the server has, also one it had from an earlier try. */
+  const accepted = new Set<string>();
   let addImplied = () => {};
   const waits: { collection: WritableCollection; txid: number }[] = [];
   try {
@@ -487,6 +496,7 @@ async function pushWrites({
       const collection = writableOf(mutations[0]?.collection.id);
       const sentAt = await placeOf(collection);
       const txid = (await request())?.txid ?? null;
+      for (const { globalKey } of mutations) accepted.add(globalKey);
       if (txid === null) continue;
       waits.push({ collection, txid });
       for (const mutation of mutations)
@@ -495,17 +505,12 @@ async function pushWrites({
     addImplied();
   } catch (error) {
     const classified = classifyWriteError(error);
+    addImplied();
+    await splitTaken(transaction, taken);
     if (classified instanceof NonRetriableError) {
-      addImplied();
-      const accepted = new Set(taken.map(({ mutation }) => mutation.globalKey));
       await dropRefused(executor, transaction.id, accepted).catch((problem) =>
         console.warn('The writes after a refused one could not be corrected.', problem),
       );
-      // The server has the changes it took before the one it refused, and this write is undone whole.
-      if (!isSigningOut() && taken.length > 0) {
-        await takenWrites.take(transaction.id, taken, false);
-        takenWrites.show(transaction.id);
-      }
       settlePendingWrite(transaction.id);
     }
     throw classified;
@@ -524,6 +529,21 @@ async function pushWrites({
     ),
   );
   takenWrites.show(transaction.id);
+}
+
+/** Keeps what the server has of a write that failed as taken, and leaves the rest of it queued. */
+async function splitTaken(
+  transaction: { id: string; mutations: PendingMutation[] },
+  taken: readonly TakenMutation[],
+) {
+  const [first] = taken;
+  if (!first || isSigningOut()) return;
+  const part = `${transaction.id}:${first.txid}`;
+  const kept = takenWrites.take(part, taken, false);
+  // Shown under the write before it is taken out of it, so that it never leaves the screen.
+  takenWrites.show(part);
+  takeOut(executor, transaction, new Set(taken.map(({ mutation }) => mutation.globalKey)));
+  await kept;
 }
 
 /** Nothing of an account may be written down once it is being signed out. */

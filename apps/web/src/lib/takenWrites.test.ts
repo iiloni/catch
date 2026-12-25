@@ -479,7 +479,7 @@ it('knows what it has taken, and which rows wait for their change', async () => 
   await settle();
   expect(page.writes.isWaiting('a')).toBe(false);
   expect(page.writes.hasTaken('w')).toBe(true);
-  // The server refused the rest of this one.
+  // The rest of this one failed.
   await page.writes.take('part', [], false);
   expect(page.writes.hasTaken('part')).toBe(false);
 });

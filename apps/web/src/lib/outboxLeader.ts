@@ -344,6 +344,33 @@ export async function dropRefused(
   await storeAgain(executor, corrected);
 }
 
+/**
+ * Takes the changes to these rows out of a write that failed after the server had taken them. A
+ * retry would send them once more, over anything newer, and a refusal of the rest undo them here.
+ * The outbox stores the write as it is after this.
+ */
+export function takeOut(
+  executor: OfflineExecutor,
+  { id, mutations }: { id: string; mutations: PendingMutation[] },
+  rows: ReadonlySet<string>,
+) {
+  const states = new Set(mutations.map(({ collection }) => collection._state));
+  // The page that made the write shows this same list. One that found it in the outbox shows its own.
+  // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to it.
+  const restored = executor['restorationTransactions'].get(id);
+  const lists: PendingMutation[][] = [mutations, restored?.mutations ?? mutations];
+  for (const list of new Set(lists))
+    list.splice(0, Infinity, ...list.filter(({ globalKey }) => !rows.has(globalKey)));
+  const left = new Set(mutations.map(({ collection }) => collection._state));
+  for (const state of states) {
+    // Nothing would tell a collection that the write has none of its rows left in that it is done,
+    // and the rows that stream would wait for it.
+    if (!left.has(state)) state.transactions.delete(id);
+    state.recomputeOptimisticState(true);
+    if (state.pendingSyncedTransactions.length > 0) state.commitPendingTransactions();
+  }
+}
+
 type Push = OfflineConfig['mutationFns'][string];
 
 /**

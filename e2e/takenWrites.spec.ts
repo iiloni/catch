@@ -124,6 +124,74 @@ test('a change the server took is not sent again over a newer one after a restar
   await expect(pinnedHeading(reopened)).toBeHidden();
 });
 
+test('a write whose connection drops halfway is not sent again from its start', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, NOT_LAYOUT);
+  await signUp(page);
+  await seedNotes(page, ['Second', 'First']);
+  await waitForSyncedRow(page, 'First');
+  await waitForSyncedRow(page, 'Second');
+  const token = await page.evaluate(() => localStorage.getItem('catch-auth-token'));
+  const context = page.context();
+
+  // The server takes the first change of the two, and the second does not reach it.
+  const { first, second } = await page.evaluate(async () => {
+    const { notesCollection } = await import('/src/lib/collections.ts');
+    const id = (text: string) =>
+      [...notesCollection.values()].find((note) => JSON.stringify(note.content).includes(text)).id;
+    return { first: id('First'), second: id('Second') };
+  });
+  await context.route(`**/api/notes/${second}`, (route) => route.abort());
+  const dropped = page.waitForEvent('requestfailed', (request) => request.url().includes(second));
+  await page.evaluate(
+    async (ids) => {
+      const { notesCollection, write } = await import('/src/lib/collections.ts');
+      write(() => {
+        for (const id of ids)
+          notesCollection.update(id, (note) => {
+            note.isPinned = true;
+          });
+      });
+    },
+    [first, second],
+  );
+  await dropped;
+  // What failed is stored for the next try.
+  await page.waitForTimeout(500);
+  const reopened = await context.newPage();
+  await page.close();
+
+  // Another device takes the first pin off again.
+  const unpinned = await reopened.request.patch(`/api/notes/${first}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { isPinned: false },
+  });
+  expect(unpinned.ok()).toBe(true);
+
+  await context.unroute(`**/api/notes/${second}`);
+  const urls: string[] = [];
+  context.on('request', (request) => {
+    if (request.method() === 'PATCH') urls.push(request.url());
+  });
+  await reopened.goto('/');
+  await expect(card(reopened, 'Second')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await waitForQueue(reopened, 40_000);
+  expect(urls.map((url) => url.split('/').at(-1))).toEqual([second]);
+  await expect
+    .poll(() =>
+      reopened.evaluate(
+        async (ids) => {
+          const { notesCollection } = await import('/src/lib/collections.ts');
+          return ids.map((id) => notesCollection.get(id).isPinned);
+        },
+        [first, second],
+      ),
+    )
+    .toEqual([false, true]);
+});
+
 test('an edit the server has is kept when the note is next edited offline', async ({ page }) => {
   await signUp(page);
   await seedNotes(page, [{ title: 'Trip', body: 'AAA' }]);

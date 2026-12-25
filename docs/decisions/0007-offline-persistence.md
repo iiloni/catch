@@ -104,7 +104,8 @@ outbox until it streamed back, it was sent again by the next start over anything
 instead, a page that opened offline showed the rows from before it, and the next edit of a note's
 content, which is saved whole, put the older text over the newer. So `pushWrites` moves it, in one
 IndexedDB transaction, from its `tx:` key to a record of its own under `taken:` in the same store
-(`lib/takenWrites.ts`). So does the part it accepted of a write it then refused. Pages show it over the synced rows and under every write that is still
+(`lib/takenWrites.ts`). A write of several changes that fails after the server has taken some of
+them is split: that part moves, and only the rest is tried again or undone. Pages show it over the synced rows and under every write that is still
 queued, and never send it.
 
 It must not cover anything newer than itself. Electric's log is in the order of commits, so all that
@@ -174,7 +175,8 @@ stop waiting once the device's copy has something to show, or when offline
   again, on the device too, if the server refuses that change. A vault note is sealed whole, so
   there the newer change replaces the older one (ADR 0020).
 - Some cases are accepted. If the page closes between the server's answer and the move to `taken:`,
-  the write is sent again. One that is replayed and answered `{ txid: null }` is not kept as taken,
+  the write is sent again, and one of several changes from its start if the page closes while they
+  are being sent. One that is replayed and answered `{ txid: null }` is not kept as taken,
   since nothing says where in the log it is. An older build neither sends nor loses taken writes,
   but does not show them offline, and counts them as unsynced when signing out. A tab still open on
   an older build saves without regard to the order, and can leave the device's rows behind their

@@ -133,8 +133,8 @@ export class TakenWrites {
   }
 
   /**
-   * Whether the write is now on the device, and out of the outbox. It is not `whole` when the
-   * server refused the rest of it.
+   * Whether the write is now on the device, and out of the outbox. It is not `whole` when it is the
+   * part the server took of one that failed, which has an id of its own.
    */
   async take(id: string, mutations: readonly TakenMutation[], whole = true) {
     const { device } = this;
