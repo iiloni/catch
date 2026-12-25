@@ -59,7 +59,8 @@ silence. The gate keeps the name `validation`, and fails, on a PR without approv
   or relabeled, from another PR or branch with the same commit, or from an earlier attempt;
 - the `waiting for approval` job, which looks for those just before the gate runs, was
   cancelled or could not read them;
-- only the gate was rerun, so nothing looked for them again. **Re-run all jobs** clears this.
+- only the gate was rerun, so nothing looked for them again. **Re-run all jobs** clears this,
+  unless the PR has been approved and passed since; then rerun the approved run instead.
 
 An approved run in which nothing failed also reports `checks before approval`, which clears a
 red one that a draft run left on the same commit. A draft run that a newer one replaced

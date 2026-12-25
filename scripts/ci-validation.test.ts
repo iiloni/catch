@@ -291,7 +291,7 @@ test('before approval the checks that ran decide, and nothing else opts in', () 
   }
 });
 
-test('only a confirmed wait renames the gate; every other path reports validation', () => {
+test('only a confirmed wait renames the gate of a PR; every other path reports validation', () => {
   const guard = expression(/ {2}waiting:\n(?: {4}.*\n)*? {4}if: (.+)\n/);
   assert.match(
     workflow,
