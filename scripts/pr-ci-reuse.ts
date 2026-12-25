@@ -6,6 +6,8 @@ import { z } from 'zod';
 
 export const e2eJobs = ['e2e (desktop)', 'e2e (android)'];
 export const requiredJobs = ['check', ...e2eJobs];
+// These report on approval, not on tests, so their failure must not hide an older full run.
+const approvalJobs = ['validation', 'waiting for approval'];
 
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const id = z.coerce.number().int().positive();
@@ -69,7 +71,7 @@ export async function reusablePrRun(
       recorded.conclusion === 'skipped' &&
       passed(check) &&
       jobs.every(
-        (job) => job.name === 'validation' || passed(job) || job.conclusion === 'skipped',
+        (job) => approvalJobs.includes(job.name) || passed(job) || job.conclusion === 'skipped',
       ) &&
       e2eJobs.every((name) =>
         jobs.some(
@@ -82,7 +84,7 @@ export async function reusablePrRun(
     }
 
     // A newer attempt to test this snapshot takes precedence over an older pass.
-    // Draft validation can fail for lack of approval even when every test job passed.
+    // The gate can fail for lack of approval even when every test job passed.
     const completed = run.conclusion === 'success' || run.conclusion === 'failure';
     return completed &&
       passed(recorded) &&

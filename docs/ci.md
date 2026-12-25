@@ -3,8 +3,9 @@
 Catch's [CI workflow](../.github/workflows/ci.yml) compares the entire PR merge tree
 with its first parent. The required **`validation`** check enforces the selected jobs
 and verifies that the PR is still open, targets the same branch and has `merge on pass`
-on the tested head. Without this label the gate fails even if every test passed.
-`run e2e` requests the full plan on any PR without authorizing a merge.
+on the tested head. Until a PR has that label, it reports
+[`checks before approval`](#before-approval) instead. `run e2e` requests the full plan on
+any PR without authorizing a merge.
 
 Each fresh `check` runs workspace lint, type checking and script tests. The
 [change classifier](../scripts/change-scope.ts) selects package tests and builds
@@ -41,6 +42,31 @@ interrupted runs still show their progress.
 See [What gets merged](#what-gets-merged) for reuse after approval and squash
 merges. [Releases](releases.md) require full CI on the exact tagged commit, or a full PR run
 of the same parent and tree.
+
+### Before approval
+
+A PR without `merge on pass` gets **`checks before approval`** in place of `validation`. It
+passes when the jobs that ran passed and fails when one failed; E2E that nobody has requested
+yet is not a failure. GitHub blocks the merge while the required `validation` has not reported
+("Expected — Waiting for status to be reported"), so a green draft still cannot merge.
+
+GitHub goes by the latest `validation` on a commit, whichever run or PR it came from. A pass
+that is already there therefore has to be answered with a failing `validation`, not with
+silence. The gate keeps the name `validation`, and fails, on a PR without approval when:
+
+- `merge on pass` was just removed;
+- the head commit has any `validation` that did not fail, from this PR before it was reopened
+  or relabeled, from another PR or branch with the same commit, or from an earlier attempt;
+- the `waiting for approval` job, which looks for those just before the gate runs, was
+  cancelled or could not read them.
+
+An approved run in which nothing failed also reports `checks before approval`, which clears a
+red one that a draft run left on the same commit. A draft run that a newer one replaced
+reports nothing.
+
+After approval is withdrawn, `validation` stays red on that commit until the next push or a new
+approval. Pushes, merge groups and manual runs always report `validation`. The gate is never
+skipped under that name, since GitHub counts a skipped check as a pass.
 
 Optional [AI code review](ai-reviews.md) is requested separately with the `ai review`
 label. It can run while a PR is a draft, is advisory, and does not authorize merging.
@@ -180,6 +206,9 @@ Agents assign a reused PR to its author too. A branch still on a worktree placeh
    gh pr checks <number> --watch
    ```
 
+   The checks from before approval can already be green, so a watch that starts before the new
+   run does ends at once. CI has passed only when `validation` has.
+
    Approval means the owner is done testing by hand, so the agent also stops the worktree's
    stack with `./scripts/dev.sh down` while CI runs. If a failure needs local work, it runs `up`
    again and `down` once that is finished.
@@ -210,13 +239,14 @@ Agents assign a reused PR to its author too. A branch still on a worktree placeh
 
 To return to feature iteration, disable any pending auto-merge, make the PR a draft and
 remove `merge on pass`. Removing the label withdraws merge authorization and triggers a
-new run that fails the gate. E2E continues if `run e2e` remains; remove both labels to
+new run that fails `validation`. A pass from before stays until that run reports, so disable
+auto-merge and make the PR a draft first. E2E continues if `run e2e` remains; remove both labels to
 stop requesting the full suite.
 Use **Re-run all jobs** to repeat the plan for the original event and labels without
 PR reuse. To force the full plan, apply `run e2e`. Adding `merge on pass` can reuse a
 completed full run for the same PR, head and exact merge commit. CI verifies that
-`check` and both E2E projects passed even when draft validation failed for lack of
-approval. If the merge commit changed or evidence is missing, CI runs fresh checks.
+`check` and both E2E projects passed, whatever the draft's gate reported. If the merge
+commit changed or evidence is missing, CI runs fresh checks.
 
 ## Targeted Firefox testing
 
@@ -331,8 +361,8 @@ For such a change:
 
 - `check` still runs: lint, type checks, unit tests and builds.
 - `merge on pass` does not start E2E, and `validation` passes on `check` alone. The label
-  is still required, because it records approval, so an unlabeled exempt PR fails
-  `validation` like any other.
+  is still required, because it records approval, so an unlabeled exempt PR reports
+  `checks before approval` and stays blocked like any other.
 - `run e2e` still starts the full suite, and `validation` then waits for it.
 - A single-commit push to `main` skips E2E as well. That run is green without being a full pass, so a
   release tagged on that commit requests the full suite on its tag and waits for it
