@@ -159,6 +159,9 @@ export class OutboxLeader implements LeaderElection {
  * the executor is made: it wraps two private methods, the only place to learn of the read.
  * `open` rejects when the outbox cannot be opened.
  *
+ * What it holds would wait there, unseen, for as long as it is not read. So a read that failed is
+ * tried again when the connection returns, when the app comes back and for a new write.
+ *
  * The older writes also show under those this page made since, which keep what the older ones
  * changed in the same rows. So do the writes the server has `taken`, under all of them: they are
  * read first, since the oldest of the others is sent as soon as it is read.
@@ -182,30 +185,59 @@ export function readOutboxFirst(
     for (const transaction of taken.shown()) showUnderNewer(transaction);
   };
   let unread: Promise<void> | null = null;
+  /** Whether the last read failed. */
+  let failed = false;
+  /** Whether the queue itself was read, also when what followed then failed. */
+  let queueRead = false;
+  /** The queued writes that others took the place of. */
+  let replaced: string[] = [];
+  // biome-ignore lint/complexity/useLiteralKeys: private.
+  const config: OfflineConfig = executor['config'];
+  const { beforeRetry } = config;
+  // The library calls it with what it read, and queues what it returns in the same task.
+  config.beforeRetry = (queued) => {
+    const kept = beforeRetry?.(queued) ?? queued;
+    replaced = queued.filter((each) => !kept.some(({ id }) => id === each.id)).map(({ id }) => id);
+    queueRead = true;
+    return kept;
+  };
   // biome-ignore lint/complexity/useLiteralKeys: private.
   const loadQueued = executor['loadAndReplayTransactions'].bind(executor);
   const load = async () => {
     await taken.restore();
-    await loadQueued();
+    // Not twice: it is being sent by then, and a write that leaves meanwhile would go again.
+    if (!queueRead) await loadQueued();
+    // The library could not remove them all. Left there, the next page would send them.
+    else await Promise.all(replaced.map((id) => executor.removeFromOutbox(id)));
     await keepTaken(executor, taken.shown());
   };
   // biome-ignore lint/complexity/useLiteralKeys: private.
   const persist = executor['persistTransaction'].bind(executor);
   const read = () => {
+    failed = false;
     const reading = open().then(load);
     unread = reading;
     reading.then(
       () => {
         if (unread === reading) unread = null;
       },
-      () => {},
+      () => {
+        if (unread === reading) failed = true;
+      },
     );
     return reading;
   };
-  // biome-ignore lint/complexity/useLiteralKeys: private.
-  executor['loadAndReplayTransactions'] = () =>
-    // The app starts without the outbox, as it does without its database. Writes wait below.
+  // The app starts without the outbox, as it does without its database. Writes wait below.
+  const tryToRead = () =>
     read().catch((error) => console.warn('The outbox could not be read.', error));
+  // biome-ignore lint/complexity/useLiteralKeys: private.
+  executor['loadAndReplayTransactions'] = () => {
+    queueRead = false;
+    return tryToRead();
+  };
+  executor.getOnlineDetector().subscribe(() => {
+    if (failed) void tryToRead();
+  });
   // biome-ignore lint/complexity/useLiteralKeys: private.
   executor['persistTransaction'] = async (transaction: OfflineTransaction) => {
     const unqueued = unqueuedWrites(executor);
@@ -435,15 +467,19 @@ type Push = OfflineConfig['mutationFns'][string];
  * A write for the outbox in the tab that keeps it, or that can have it since no tab does now; one
  * sent straight away in the others. Sent straight away while the outbox is left to a tab that may
  * come back, it would be undone by the older writes in there, which are sent later.
+ * `onSentDirectly` is called for one that goes without the outbox, as it is sent.
  */
 export function createWrite(
   executor: OfflineExecutor,
   leader: OutboxLeader | undefined,
   push: Push,
   options: CreateOfflineTransactionOptions,
+  onSentDirectly: () => void = () => {},
 ) {
-  if (executor.isOfflineEnabled || !leader?.isVacant())
+  if (executor.isOfflineEnabled || !leader?.isVacant()) {
+    if (!executor.isOfflineEnabled) onSentDirectly();
     return executor.createOfflineTransaction(options);
+  }
   return new OfflineTransactionAPI(
     options,
     push,
@@ -455,6 +491,7 @@ export function createWrite(
         return;
       }
       // Another tab had the outbox first.
+      onSentDirectly();
       await push({
         transaction: queued as unknown as Parameters<Push>[0]['transaction'],
         idempotencyKey: queued.idempotencyKey,

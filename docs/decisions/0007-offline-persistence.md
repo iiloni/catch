@@ -180,7 +180,9 @@ stop waiting once the device's copy has something to show, or when offline
   then comes back without the outbox, and neither shows its unsent changes until the other tab
   has sent them nor saves new ones offline. Whoever takes over reads what the closed tab left
   before it sends anything of its own, shows it in the order it was made, and refuses writes
-  while that cannot be read. A queued update carries the whole row as its page had it, so the
+  while that cannot be read. A read that failed, also when the app opens, is tried again when the
+  connection returns, when the app comes back and for a new write, but never once the queue is
+  being sent, since that could send a change twice. A queued update carries the whole row as its page had it, so the
   fields an older change set are copied into the newer ones that left them alone, and taken out
   again, on the device too, if the server refuses that change. A vault note is sealed whole, so
   there the newer change replaces the older one (ADR 0020).
