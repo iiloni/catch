@@ -1,15 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import { adminUserSchema, listUsersSchema, updateUserRoleSchema } from '@catch/shared';
 import { zValidator } from '@hono/zod-validator';
-import { and, asc, count, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, asc, count, eq, ilike, isNull, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { deleteFiles } from '../attachments/files';
 import { auth } from '../auth';
 import type { AppEnv } from '../context';
 import { db } from '../db/client';
-import { account, attachments, session, user } from '../db/schema';
-import { requireAdmin } from '../lib/requireAdmin';
+import { account, attachments, invites, session, user } from '../db/schema';
+import { lockAdminMutation, requireAdmin } from '../lib/requireAdmin';
 import { backupRoutes } from './backups';
 import { inviteRoutes } from './invites';
 
@@ -23,14 +23,6 @@ const userColumns = {
 };
 
 const idParam = zValidator('param', z.object({ id: z.string().min(1).max(128) }));
-type AdminTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
-
-async function lockAdminMutation(tx: AdminTransaction, actorId: string) {
-  // An actor deleted or demoted by another request must lose permission before their edit.
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('catch-admin-roles'))`);
-  const [actor] = await tx.select({ role: user.role }).from(user).where(eq(user.id, actorId));
-  return actor?.role === 'admin';
-}
 
 export const adminRoutes = new Hono<AppEnv>()
   .use(requireAdmin)
@@ -77,6 +69,9 @@ export const adminRoutes = new Hono<AppEnv>()
         .set({ role })
         .where(eq(user.id, id))
         .returning(userColumns);
+      // Their unused links would go on making accounts after they may no longer invite anyone.
+      if (updated && role !== 'admin')
+        await tx.delete(invites).where(and(eq(invites.createdBy, id), isNull(invites.usedAt)));
       return updated ?? null;
     });
     if (result === 'forbidden') return c.json({ error: 'Admin access required' }, 403);

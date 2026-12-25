@@ -15,7 +15,11 @@ import { ApiError, api } from '@/lib/api';
 import { haptics } from '@/lib/haptics';
 import { getServerUrl } from '@/lib/serverUrl';
 
-type Props = { onAccessDenied: () => void };
+type Props = {
+  onAccessDenied: () => void;
+  /** How often a role changed on this page. An admin who loses the role loses their invites. */
+  roleChanges?: number;
+};
 
 const day = (value: string) =>
   new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
@@ -30,7 +34,7 @@ function status(invite: Invite, now: number) {
 }
 
 /** Links that each let one person make an account while sign-up is closed (ADR 0015). */
-export function UserInvites({ onAccessDenied }: Props) {
+export function UserInvites({ onAccessDenied, roleChanges = 0 }: Props) {
   const [invites, setInvites] = useState<Invite[] | null>(null);
   const [label, setLabel] = useState('');
   const [pending, setPending] = useState(false);
@@ -69,9 +73,10 @@ export function UserInvites({ onAccessDenied }: Props) {
     }
   }, [fail]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: loads again after a role change
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, roleChanges]);
 
   async function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

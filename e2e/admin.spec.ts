@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+  createInviteResponseSchema,
+  INVITE_HEADER,
+  invitesResponseSchema,
+} from '../packages/shared/src/invites';
 import { resetUserPasswordResponseSchema, usersResponseSchema } from '../packages/shared/src/users';
 import { type APIRequestContext, type APIResponse, expect, test } from './fixtures';
 import { bearerToken, signIn, signUp } from './helpers';
@@ -487,6 +492,69 @@ test('administrative APIs validate roles, protect self, paginate and revoke stal
       })
     ).status(),
   ).toBe(403);
+});
+
+test("an admin's unused invites stop working once they lose the role", {
+  tag: '@api',
+}, async ({ request }) => {
+  const seed = await adminSession(request);
+  const headers = { Authorization: `Bearer ${seed.token}` };
+  const inviter = await newAccount(request);
+  const own = { Authorization: `Bearer ${inviter.token}` };
+  const setRole = async (role: 'admin' | 'user') =>
+    expect(
+      (
+        await request.patch(`/api/admin/users/${inviter.user.id}/role`, { headers, data: { role } })
+      ).ok(),
+    ).toBeTruthy();
+  const invite = async (as: Record<string, string>, label: string) => {
+    const response = await request.post('/api/admin/invites', { headers: as, data: { label } });
+    expect(response.status()).toBe(201);
+    return createInviteResponseSchema.parse(await response.json());
+  };
+  const join = (token: string) =>
+    request.post('/api/auth/sign-up/email', {
+      headers: { Origin: 'https://localhost', [INVITE_HEADER]: token },
+      data: {
+        name: 'Guest',
+        email: `guest-${crypto.randomUUID()}@example.com`,
+        password: 'password123',
+      },
+    });
+
+  await setRole('admin');
+  const spent = await invite(own, 'Spent');
+  expect((await join(spent.token)).ok()).toBeTruthy();
+  const unused = await invite(own, 'Unused');
+  const others = await invite(headers, "Someone else's");
+  // Saving the role they already have takes nothing away.
+  await setRole('admin');
+  // Demoted while they make more: whichever is first, none of them may be left working.
+  const made = Promise.all(
+    Array.from({ length: 8 }, () =>
+      request.post('/api/admin/invites', { headers: own, data: { label: 'Racing' } }),
+    ),
+  );
+  await setRole('user');
+  const racing = await Promise.all(
+    (await made)
+      .filter((response) => response.status() === 201)
+      .map(async (response) => createInviteResponseSchema.parse(await response.json()).token),
+  );
+
+  for (const token of [unused.token, ...racing]) expect((await join(token)).status()).toBe(403);
+  const { invites } = invitesResponseSchema.parse(
+    await (await request.get('/api/admin/invites', { headers })).json(),
+  );
+  const listed = invites.map(({ id }) => id);
+  // The record of who joined stays, and so do other admins' links.
+  expect(listed).toContain(spent.invite.id);
+  expect(listed).not.toContain(unused.invite.id);
+  // Admin again, they start without links.
+  await setRole('admin');
+  expect((await join(unused.token)).status()).toBe(403);
+  await setRole('user');
+  expect((await join(others.token)).ok()).toBeTruthy();
 });
 
 test('concurrent mutual demotions leave an administrator', { tag: '@api' }, async ({ request }) => {

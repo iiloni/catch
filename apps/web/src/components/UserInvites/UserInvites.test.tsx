@@ -39,6 +39,15 @@ describe('UserInvites', () => {
     expect(screen.getByText(/by ada@example\.com$/)).toBeInTheDocument();
   });
 
+  it('loses the invites of an admin whose role changed', async () => {
+    const onAccessDenied = vi.fn();
+    const page = render(<UserInvites onAccessDenied={onAccessDenied} roleChanges={0} />);
+    expect(await screen.findByText('Sam')).toBeInTheDocument();
+    vi.mocked(api.listInvites).mockResolvedValue({ invites: [used] });
+    page.rerender(<UserInvites onAccessDenied={onAccessDenied} roleChanges={1} />);
+    await waitFor(() => expect(screen.queryByText('Sam')).not.toBeInTheDocument());
+  });
+
   it('says when an invite has run out', async () => {
     vi.mocked(api.listInvites).mockResolvedValue({
       invites: [{ ...waiting, expiresAt: '2026-10-02T00:00:00.000Z' }],
