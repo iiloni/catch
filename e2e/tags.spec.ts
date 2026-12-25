@@ -916,7 +916,13 @@ test('wide tag cards, copied assignments and color search follow the primary bra
   const root = await addTag(request, headers, 'Work', null, 'blue');
   const leaf = await addTag(request, headers, 'Catch', root);
   const secondary = await addTag(request, headers, 'Ideas');
+  // The card shows before the server has the note, which the request below changes.
+  const created = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/notes' && response.request().method() === 'POST',
+  );
   await createNote(page, 'Wide tags', 'Keep these assignments when copying');
+  await created;
   const noteId = await card(page, 'Wide tags').getAttribute('data-note-card');
   expect(
     (
@@ -1816,7 +1822,14 @@ test('linking and changing a tag color adopts existing notes without losing assi
     await page.getByRole('button', { name: 'Edit Work', exact: true }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByRole('button', { name: 'Blue', exact: true }).click();
+    // The page shows the change before the server has it, and the last write to arrive wins.
+    const saved = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `/api/tags/${work}` &&
+        response.request().method() === 'PATCH',
+    );
     await dialog.getByRole('button', { name: 'Save tag', exact: true }).click();
+    await saved;
     for (const noteId of blueNotes) {
       await expect
         .poll(() => linkedNoteState(page, noteId))
