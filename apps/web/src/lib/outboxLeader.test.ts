@@ -636,6 +636,36 @@ describe('taking the outbox over', () => {
       );
     });
 
+    it('drops a refused change from one that is still being stored', async () => {
+      const stored = new Map<string, string>();
+      const tab = openTab(stored, true, ({ setReachable }) => setReachable(false));
+      await tab.executor.waitForInit();
+      void tab.update('synced', { text: 'refused' }).catch(() => {});
+      await vi.waitFor(() => expect(stored.size).toBe(1));
+      let store = () => {};
+      const storing = new Promise<void>((resolve) => {
+        store = resolve;
+      });
+      const set = tab.storage.set;
+      tab.storage.set = async (key, value) => {
+        await storing;
+        await set(key, value);
+      };
+      void tab.update('synced', { color: 'blue' }).catch(() => {});
+      tab.refuse('refused');
+      disconnectAfterNext(tab);
+      reconnect(tab);
+      await vi.waitFor(() => expect(tab.whole).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      store();
+      const both = { text: 'old', color: 'blue' };
+      await vi.waitFor(() => {
+        const queued = [...stored.values()].map((value) => JSON.parse(value).mutations[0].modified);
+        expect(queued).toEqual([expect.objectContaining(both)]);
+      });
+      expect(tab.rows.get('synced')).toMatchObject(both);
+    });
+
     it('goes back from a refused change to a row that streamed while it was queued', async () => {
       const tab = openTab(new Map(), true, ({ setReachable }) => setReachable(false));
       await tab.executor.waitForInit();

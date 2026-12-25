@@ -208,19 +208,40 @@ export function readOutboxFirst(
     read().catch((error) => console.warn('The outbox could not be read.', error));
   // biome-ignore lint/complexity/useLiteralKeys: private.
   executor['persistTransaction'] = async (transaction: OfflineTransaction) => {
-    // A read that failed is tried again. If that fails too the write is refused, and reported,
-    // rather than sent ahead of those that could not be read.
-    const reading = unread;
-    // Of several writes that waited for the failed read, one reads again for them all.
-    await reading?.catch(() => (unread === reading ? read() : unread));
-    return persist(transaction);
+    const unqueued = unqueuedWrites(executor);
+    unqueued.set(transaction, null);
+    try {
+      // A read that failed is tried again. If that fails too the write is refused, and reported,
+      // rather than sent ahead of those that could not be read.
+      const reading = unread;
+      // Of several writes that waited for the failed read, one reads again for them all.
+      await reading?.catch(() => (unread === reading ? read() : unread));
+      const storing = persist(transaction);
+      unqueued.set(transaction, storing);
+      await storing;
+    } finally {
+      unqueued.delete(transaction);
+    }
   };
 }
 
-/** The writes in the outbox that this tab sends, in order, as the library holds them in memory. */
+/**
+ * The writes on their way to the outbox, which the library does not know as queued until they are
+ * stored, by when that is. One that still waits for the outbox to be read has none.
+ */
+const unqueued = new WeakMap<OfflineExecutor, Map<OfflineTransaction, Promise<void> | null>>();
+
+function unqueuedWrites(executor: OfflineExecutor) {
+  const writes = unqueued.get(executor) ?? new Map<OfflineTransaction, Promise<void> | null>();
+  unqueued.set(executor, writes);
+  return writes;
+}
+
+/** The writes that this tab sends, in order, as they are in memory. */
 function queuedWrites(executor: OfflineExecutor): OfflineTransaction[] {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to them.
-  return executor['scheduler'].getAllPendingTransactions();
+  const queued: OfflineTransaction[] = executor['scheduler'].getAllPendingTransactions();
+  return [...new Set([...queued, ...unqueuedWrites(executor).keys()])];
 }
 
 /**
@@ -265,8 +286,19 @@ export async function keepTaken(executor: OfflineExecutor, taken: readonly Trans
 }
 
 const storeAgain = (executor: OfflineExecutor, queued: Iterable<OfflineTransaction>) =>
-  // biome-ignore lint/complexity/useLiteralKeys: private.
-  Promise.all([...queued].map((transaction) => executor['outbox']?.add(transaction)));
+  Promise.all(
+    [...queued].map(async (transaction) => {
+      const storing = unqueuedWrites(executor).get(transaction);
+      // It is stored as it is by then.
+      if (storing === null) return;
+      const isStored = await storing?.then(
+        () => true,
+        () => false,
+      );
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      if (isStored !== false) await executor['outbox']?.add(transaction);
+    }),
+  );
 
 /**
  * An update shows, and for some collections is sent, as the whole row its page had. This page made
