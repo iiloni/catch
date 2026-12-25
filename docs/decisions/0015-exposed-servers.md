@@ -48,8 +48,8 @@ take an account. Pages allow scripts from the server's own files and the inline 
 editor needs. API responses get a policy that allows nothing, and attachments keep their
 stricter sandbox. Every response also forbids framing and content sniffing.
 
-**Synced rows are private to caches.** Electric answers for a CDN in front of it. The shape
-proxy rewrites `Cache-Control` to `private`, and forwards only the parameters a client needs
+**No cache keeps synced rows.** Electric answers for a CDN in front of it. The shape proxy
+rewrites `Cache-Control` to `no-store` (ADR 0007 has why), and forwards only the parameters a client needs
 to resume and follow its shape, not the ones that choose rows.
 
 ## Compatibility

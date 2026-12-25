@@ -12,7 +12,7 @@ Use a dedicated hostname at `/`; the app's API, service worker and download URLs
 - Serve HTTPS with a certificate accepted by users' browsers and Android devices.
 - Offer HTTP/2 to clients. Catch keeps several sync requests open; HTTP/1.1's connection limit can delay page loads and writes.
 - Forward the whole site, including `/api`, long-poll sync requests, file uploads and downloads.
-- Preserve authorization and Catch's request headers. Do not cache authenticated API/shape responses or strip the server's private cache controls.
+- Preserve authorization and Catch's request headers. Do not cache authenticated API/shape responses or strip the server's cache controls.
 - Let `/sw.js` and `/build.json` retain their update cache rules.
 - Allow uploads large enough for attachment files and whole-server backup ZIPs. A proxy's body limit can reject them before Catch sees them; Catch separately limits ordinary JSON API requests to 16 MiB.
 
