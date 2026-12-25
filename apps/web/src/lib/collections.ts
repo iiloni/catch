@@ -93,7 +93,7 @@ import {
   openLocalDatabase,
 } from './localStore';
 import { mergeQueuedWrites } from './mergeQueuedWrites';
-import { OutboxLeader, readOutboxFirst } from './outboxLeader';
+import { createWrite, OutboxLeader, readOutboxFirst } from './outboxLeader';
 import { getServerUrl } from './serverUrl';
 import { shapeFetch } from './shapeFetch';
 import { createSharedNotesView } from './sharedNotesView';
@@ -716,17 +716,18 @@ const onlineDetector = createOnlineDetector();
  * The outbox: writes are stored on the device before they are sent, and sent in order,
  * retrying until the server has them. Only one tab per user keeps the outbox; the others
  * send their writes straight away and need a connection, until that tab closes and the next
- * in line takes the outbox over.
+ * in line takes the outbox over, or the first with something to write.
  */
 const outboxStorage = createOutboxStorage(user?.id ?? null);
+const leader = OutboxLeader.isSupported()
+  ? new OutboxLeader(`catch-outbox-${user?.id ?? ''}`)
+  : undefined;
 const executor = startOfflineExecutor({
   collections: writableCollections,
   mutationFns: { push: pushWrites },
   storage: outboxStorage,
   // Without Web Locks the executor falls back to electing a leader over a BroadcastChannel.
-  leaderElection: OutboxLeader.isSupported()
-    ? new OutboxLeader(`catch-outbox-${user?.id ?? ''}`)
-    : undefined,
+  leaderElection: leader,
   onlineDetector,
   // Called with the writes an earlier visit, or the tab that had the outbox before this one,
   // left in it. They show, and count as pending, until they sync.
@@ -756,7 +757,7 @@ export function write(mutate: () => void): Transaction {
   const contentKeys: Record<string, string> = {};
   const readingKeys: Record<string, string> = {};
   const metadata = { originId: historyOriginId, contentKeys, readingKeys };
-  const offline = executor.createOfflineTransaction({
+  const offline = createWrite(executor, leader, pushWrites, {
     mutationFnName: 'push',
     autoCommit: false,
     // Ordered within a millisecond, unlike the outbox's own times (see `mergeQueuedWrites`).
@@ -776,8 +777,9 @@ export function write(mutate: () => void): Transaction {
     readingKeys[String(mutation.key)] = keys.readingKey;
   }
   addPendingWrite(transaction.id);
-  // This tab may have taken the outbox over by the time a write sent without it fails.
-  const { sharedTab } = getSyncStatus();
+  // This tab may have taken the outbox over by the time a write sent without it fails. One made
+  // while no tab has the outbox is sent without it only if another tab turns out to have it.
+  const direct = getSyncStatus().sharedTab && !leader?.isVacant();
   offline.commit().then(
     () => settlePendingWrite(transaction.id),
     (error: unknown) => {
@@ -786,7 +788,7 @@ export function write(mutate: () => void): Transaction {
       // device: in a tab without the outbox, a write that could not be sent straight away.
       if (!(error instanceof NonRetriableError)) {
         reportUnsaved(
-          sharedTab
+          direct || getSyncStatus().sharedTab
             ? 'Catch is open in another tab, and only that tab can save changes offline.'
             : 'It could not be stored on this device.',
         );
