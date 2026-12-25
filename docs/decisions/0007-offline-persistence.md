@@ -113,7 +113,9 @@ the device had read of it before it sent the write is older. The record holds th
 (`sentAt`), the further of what this tab had streamed and what any tab had saved, which moves along with the stream until the write's own transaction arrives. A page
 shows a write that an earlier one left only when its saved rows are in the same log and no further
 along than that. If that cannot be told, the server's row stands and the record is dropped. Only a
-device database that fails or is slow to answer leaves it for later. Shown are the fields the request
+device database that fails or is slow to answer leaves it for later. Electric does not stream a
+transaction that changed nothing, so such a write never arrives: it ends when a later write to the same
+row does, and otherwise 30 seconds after the stream has caught up. Shown are the fields the request
 set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the
 record holds only what is sealed. A change the server makes along with another, such as a deleted
 tag leaving its notes, may not happen there, so it shows only until the stream goes on.
