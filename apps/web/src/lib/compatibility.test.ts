@@ -79,12 +79,11 @@ describe('client compatibility transport', () => {
   });
 
   it.each([
-    ['client-too-old', newer, 200],
-    ['server-too-old', null, 404],
-    ['server-too-old', { min: 1, max: 1 }, 200],
-    ['server-too-old', { min: 2, max: 5 }, 200],
-  ] as const)('blocks %s before sending data', async (issue, range, status) => {
-    fetcher.mockResolvedValueOnce(json(range, status));
+    ['client-too-old', newer],
+    ['server-too-old', { min: 1, max: 1 }],
+    ['server-too-old', { min: 2, max: 5 }],
+  ] as const)('blocks %s before sending data', async (issue, range) => {
+    fetcher.mockResolvedValueOnce(json(range));
     const { compatibleFetch, CompatibilityError } = await import('./compatibility');
     await expect(
       compatibleFetch('https://catch.example/api/notes', { method: 'POST' }),
@@ -136,6 +135,20 @@ describe('client compatibility transport', () => {
     await vi.waitFor(() => expect(getSyncStatus().incompatibility).toBe('client-too-old'));
     controller.abort();
     await assertion;
+  });
+
+  it('sends nothing after a 404, which a proxy answers while the server restarts', async () => {
+    fetcher.mockResolvedValueOnce(new Response('404 page not found', { status: 404 }));
+    const { compatibleFetch } = await import('./compatibility');
+    const { addPendingWrite, getSyncStatus } = await import('./syncStatus');
+    addPendingWrite('queued');
+    const send = () => compatibleFetch('https://catch.example/api/notes', { method: 'POST' });
+    await expect(send()).rejects.toThrow('Could not check API compatibility');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(getSyncStatus()).toMatchObject({ incompatibility: null, offline: true, pending: 1 });
+    // The next try finds the server, with no minute to wait out.
+    fetcher.mockResolvedValueOnce(json(compatible)).mockResolvedValueOnce(json({}));
+    expect((await send()).ok).toBe(true);
   });
 
   it.each([new Error('Offline'), json({ min: 2, max: 1 }), json({}, 503)])(

@@ -7,6 +7,7 @@ import type { AppEnv } from '../context';
 import { db } from '../db/client';
 import { invites, user } from '../db/schema';
 import { newInvite } from '../lib/invites';
+import { lockAdminMutation } from '../lib/requireAdmin';
 
 const columns = {
   id: invites.id,
@@ -57,25 +58,24 @@ export const inviteRoutes = new Hono<AppEnv>()
     return c.json({ invites: rows.map(describe) });
   })
   .post('/', zValidator('json', createInviteSchema), async (c) => {
-    const [open] = await db.select({ total: count() }).from(invites).where(usable);
-    if ((open?.total ?? 0) >= MAX_USABLE) {
+    const actorId = c.get('user')!.id;
+    // In turn with role changes: a link saved just after its maker was demoted would outlive it.
+    const result = await db.transaction(async (tx) => {
+      if (!(await lockAdminMutation(tx, actorId))) return 'forbidden';
+      const [open] = await tx.select({ total: count() }).from(invites).where(usable);
+      if ((open?.total ?? 0) >= MAX_USABLE) return 'too-many';
+      const { token, tokenHash, expiresAt } = newInvite();
+      const [row] = await tx
+        .insert(invites)
+        .values({ tokenHash, expiresAt, label: c.req.valid('json').label, createdBy: actorId })
+        .returning();
+      if (!row) throw new Error('The invite was not saved');
+      return { invite: describe({ ...row, usedByName: null, usedByEmail: null }), token };
+    });
+    if (result === 'forbidden') return c.json({ error: 'Admin access required' }, 403);
+    if (result === 'too-many')
       return c.json({ error: 'Too many unused invites. Remove some before making more.' }, 409);
-    }
-    const { token, tokenHash, expiresAt } = newInvite();
-    const [row] = await db
-      .insert(invites)
-      .values({
-        tokenHash,
-        expiresAt,
-        label: c.req.valid('json').label,
-        createdBy: c.get('user')!.id,
-      })
-      .returning();
-    if (!row) throw new Error('The invite was not saved');
-    return c.json(
-      { invite: describe({ ...row, usedByName: null, usedByEmail: null }), token },
-      201,
-    );
+    return c.json(result, 201);
   })
   .delete('/:id', zValidator('param', z.object({ id: z.uuid() })), async (c) => {
     // Removing one that was used only clears it from the list: the account it made stays.

@@ -120,6 +120,11 @@ have not synced. The count is read from the outbox's store, since the account ma
 no tab, or another tab may keep its outbox. A store that cannot be read is a reason to ask too,
 and the question then says so instead of giving a number.
 
+A database that does not close holds a sign-out up for five seconds at most. The account then leaves
+all the same, `catch-unfinished-sign-outs` remembers it, and the pages that load after it delete the
+rest (`finishSignOuts`), unless it has signed in again. The same goes for data that could not be
+deleted for another reason, such as another tab having it open.
+
 **The avatar in the Gallery header is the switcher.** A tap opens the list of accounts, with
 sign-out for each and "Add account", which goes to the sign-in page. A swipe across the
 avatar in any direction changes to the next or previous account. A switch is refused while a
