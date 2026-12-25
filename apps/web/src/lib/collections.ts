@@ -490,7 +490,16 @@ async function pushWrites({
       for (const mutation of implied) {
         const cause = taken.findLast((each) => isCause(each.mutation, mutation));
         const sentAt = impliedAt.get(mutation.collection.id) ?? null;
-        if (cause) taken.push({ mutation, txid: cause.txid, sentAt, implied: true });
+        if (!cause) continue;
+        // A note's color leaves its secondary tags as another device may have set them.
+        const { changes } = mutation;
+        const done = clearsMainTag(cause.mutation, mutation) ? sentFields(mutation) : changes;
+        taken.push({
+          mutation: { ...mutation, changes: done },
+          txid: cause.txid,
+          sentAt,
+          implied: true,
+        });
       }
     };
     // Notes and parents must exist before dependent rows. Preserve mutation order,
@@ -562,9 +571,33 @@ function placeOf(collection: WritableCollection) {
 }
 
 /** Whether the server made the second change because of the first. */
-function isCause({ collection, type, key }: PendingMutation, implied: PendingMutation) {
-  if (implied.type !== 'delete') return collection.id === tagsCollection.id;
-  return collection.id === notesCollection.id && type === 'delete' && key === implied.key;
+function isCause(cause: PendingMutation, implied: PendingMutation) {
+  const { collection, type, key } = cause;
+  if (implied.type === 'delete')
+    return collection.id === notesCollection.id && type === 'delete' && key === implied.key;
+  return collection.id === tagsCollection.id || clearsMainTag(cause, implied);
+}
+
+/**
+ * Whether the request for the first change, to a note's color, takes the note's main tag off as the
+ * second does. Asked to do so again, the server would find nothing to change, or take off one that
+ * another device chose in between. A color that stays is not sent, so it takes nothing off. New
+ * content the server turns down leaves the color as it was, and the tag with it.
+ */
+function clearsMainTag(
+  { collection, type, key, changes }: PendingMutation,
+  other: PendingMutation,
+) {
+  return (
+    collection.id === notesCollection.id &&
+    type === 'update' &&
+    changes.color !== undefined &&
+    changes.content === undefined &&
+    other.collection.id === noteTagsCollection.id &&
+    other.type === 'update' &&
+    other.key === key &&
+    other.changes.primaryTagId === null
+  );
 }
 
 /**
@@ -618,7 +651,10 @@ function requestsFor(
     (mutation) =>
       (mutation.collection.id === noteTagsCollection.id &&
         // Deleting a note deletes its assignment.
-        (treeCleanup || colorLink || mutation.type === 'delete')) ||
+        (treeCleanup ||
+          colorLink ||
+          mutation.type === 'delete' ||
+          mutations.some((other) => clearsMainTag(other, mutation)))) ||
       (colorLink &&
         mutation.collection.id === notesCollection.id &&
         mutation.type === 'update' &&

@@ -118,7 +118,7 @@ transaction that changed nothing, so such a write never arrives: it ends when a 
 row does, and otherwise 30 seconds after the stream has caught up. Shown are the fields the request
 set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the
 record holds only what is sealed. A change the server makes along with another, such as a deleted
-tag leaving its notes, may not happen there, so it shows only until the stream goes on.
+tag leaving its notes or a plain color taking the main tag off, may not happen there, so it shows only until the stream goes on.
 
 A queued write holds the whole row as its page had it, so it also gets the fields a taken one set,
 on the device too. When the server refuses it, those are what its row goes back to. Taken
