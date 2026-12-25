@@ -52,7 +52,7 @@ server, or one behind a proxy that takes the header off, can still refuse a chan
 the mark, so no protocol bump is needed. Two answers have no `error` on purpose, since they say nothing
 about the change: a route that the server does not have, which an update can add, and a body that was
 cut off on its way. A 2xx to a write counts only when it names a `txid` or null, as every server's do:
-a sign-in page or gateway that answers with JSON of its own has not saved the change.
+a sign-in page or gateway that answers with a page or JSON of its own has not saved the change.
 
 **Recover automatically.** Checks run on launch, resume, focus, reconnection, every five
 minutes and through Check for updates. Data requests recheck an expired bootstrap result

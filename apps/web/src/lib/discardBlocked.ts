@@ -1,4 +1,3 @@
-import { forgetAttachmentBlob } from './attachmentFiles';
 import { removeAttachment } from './attachments';
 import {
   attachmentsCollection,
@@ -14,8 +13,11 @@ import { noteStore } from './noteStore';
  * have the row of a file whose bytes were refused, so it is told as well.
  */
 export async function discardBlocked(id: string) {
-  const files = filesOfBlockedWrite(id);
-  for (const { file, keepsNote } of files) {
+  await discardBlockedWrite(id, () => removeFiles(id));
+}
+
+function removeFiles(id: string) {
+  for (const { file, keepsNote } of filesOfBlockedWrite(id)) {
     // A vault file's thumbnail is removed with it.
     if (!keepsNote || attachmentsCollection.get(file.id)?.deletedAt !== null) continue;
     if (noteStore.has(file.noteId)) removeAttachment(file);
@@ -27,8 +29,4 @@ export async function discardBlocked(id: string) {
         }),
       );
   }
-  const discarding = discardBlockedWrite(id);
-  // Not after it, which waits for the changes behind this one as well.
-  await Promise.allSettled(files.map(({ file }) => forgetAttachmentBlob(file.id)));
-  await discarding;
 }

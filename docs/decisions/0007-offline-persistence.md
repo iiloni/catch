@@ -162,7 +162,9 @@ names stay in the vault. A tab without the outbox cannot keep the change: it und
 Discarding (`lib/discardBlocked.ts`) drops that one write as a refusal does, and what was built on it
 goes too, as the server would refuse it change by change (`withoutGone` in `lib/blockedWrites.ts`):
 the later edits, reminder, tags, link, versions and files of a new note, and the copies of a file. A new
-tag only comes off notes and other tags, which keep their other changes. If the server turns out to
+tag only comes off notes and other tags, which keep their other changes, and notes whose color made
+way for it keep that. A later change to a note's first reminder, tags or version stands by itself,
+since the server makes those rows with any change (`madeAnew`). If the server turns out to
 have the row, nothing else goes. A file also leaves the text of its note, by a change queued after the
 others that tells the server to delete the file's row, which it can have without its bytes.
 

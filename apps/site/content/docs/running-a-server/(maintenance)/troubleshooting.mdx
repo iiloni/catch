@@ -45,12 +45,12 @@ Offline, only one tab per account can queue writes. Work in that tab. With sever
 
 ## Changes are blocked
 
-**Blocked** in the cloud control means that something in front of Catch refused a change that Catch itself never saw. The change waits on that device, and so do the ones after it. Look at the proxy's or firewall's own log for a 4xx answer to a request under `/api/`. The usual causes:
+**Blocked** in the cloud control means that something in front of Catch refused a change that Catch itself never saw. The change waits on that device, and so do the ones after it. Look at the proxy's or firewall's own log for what it answered to a request under `/api/`. The usual causes:
 
 - An upload limit, answered with 413. Allow at least 100 MiB for attachments (`client_max_body_size` in nginx), or more if you upload backups through the browser.
 - A web application firewall rule that takes the text of a note for an attack, answered with 403. Exclude `/api/` from that rule.
 - A method that is not let through. Catch uses GET, POST, PUT, PATCH and DELETE.
-- An access page in front of the domain that wants another sign-in.
+- An access page in front of the domain, answered with its own page. One that answers 401 shows as **Signed out** instead, although the Catch session is fine.
 
 Once the request is let through, the device sends what it kept, within a minute or when the app is next opened. Catch's server marks its own answers with an `X-Catch-Protocol` response header, so do not strip it: without it a device cannot always tell a proxy's refusal from the server's, and may drop a change.
 

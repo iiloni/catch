@@ -1,4 +1,4 @@
-import type { Attachment, Note, NoteTags, Tag } from '@catch/shared';
+import type { Attachment, Note, NoteTags, Reminder, Tag } from '@catch/shared';
 import type { PendingMutation } from '@tanstack/react-db';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,8 +7,8 @@ import { describeWrite } from './blockedWrites';
 const USER = 'user-1';
 const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
-  /** Counts the pages: one that closed sends nothing more. */
-  page: 0,
+  /** Ends the page that is open: one that closed sends nothing more. */
+  close: () => {},
   /** Every request, by the name of the API's function. */
   request: vi.fn<(name: string, ...args: unknown[]) => Promise<unknown>>(),
   forget: vi.fn(async (_id: string) => {}),
@@ -28,6 +28,15 @@ vi.mock('./localStore', async (original) => ({
   ...(await original<typeof import('./localStore')>()),
   openLocalDatabase: async () => null,
 }));
+vi.mock('@tanstack/offline-transactions', async (original) => {
+  const module = await original<typeof import('@tanstack/offline-transactions')>();
+  const startOfflineExecutor: typeof module.startOfflineExecutor = (config) => {
+    const executor = module.startOfflineExecutor(config);
+    mocks.close = () => executor.dispose();
+    return executor;
+  };
+  return { ...module, startOfflineExecutor };
+});
 vi.mock('./attachmentFiles', async (original) => ({
   ...(await original<typeof import('./attachmentFiles')>()),
   getAttachmentBlob: async () => new Blob(['four']),
@@ -37,12 +46,10 @@ vi.mock('./attachmentFiles', async (original) => ({
 }));
 vi.mock('./api', async (original) => {
   const module = await original<typeof import('./api')>();
-  const { page } = mocks;
   const api = Object.fromEntries(
     Object.keys(module.api).map((name) => [
       name,
-      (...args: unknown[]) =>
-        page === mocks.page ? mocks.request(name, ...args) : new Promise(() => {}),
+      (...args: unknown[]) => mocks.request(name, ...args),
     ]),
   );
   return { ...module, api };
@@ -55,7 +62,7 @@ let isLeader = true;
 /** Opens the app, as a page that loads does. */
 async function load() {
   vi.resetModules();
-  mocks.page += 1;
+  mocks.close();
   collections = await import('./collections');
   status = await import('./syncStatus');
 }
@@ -138,6 +145,19 @@ const file = (id: string, noteId: string, sourceId: string | null = null): Attac
   deletedAt: null,
 });
 
+const reminder = (noteId: string): Reminder => ({
+  noteId,
+  userId: USER,
+  kind: 'time',
+  startsAt: '2027-01-01T08:00',
+  timeZone: 'UTC',
+  floating: false,
+  recurrence: null,
+  snoozedUntil: null,
+  nextAt: '2027-01-01T08:00',
+  firedAt: null,
+});
+
 /** Puts a row in a collection as if the server had it. */
 const sync = (collection: object, row: { id: string }) => {
   const { _state } = collection as {
@@ -211,6 +231,18 @@ describe('a change that something in front of the server refuses', () => {
       expect(sent()).toEqual(['createTag', 'createTag']);
     },
   );
+
+  it('is kept when a page comes back in place of the answer', async () => {
+    // What the API makes of a sign-in page that a gateway gives with a 200.
+    mocks.request.mockRejectedValueOnce(new SyntaxError('Unexpected token <'));
+    createTag(first, 'Kitchen');
+    await isBlocked();
+    expect(status.getSyncStatus().offline).toBe(false);
+    retry();
+    await isDone();
+    expect(names()).toEqual([]);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
 
   it('is still dropped when the server itself refuses it, which says why', async () => {
     mocks.request.mockRejectedValueOnce(await answer(413, { refused: true }));
@@ -367,20 +399,7 @@ describe('discarding a blocked change', () => {
         secondaryTagIds: [],
       });
     });
-    write(() =>
-      remindersCollection.insert({
-        noteId: first,
-        userId: USER,
-        kind: 'time',
-        startsAt: '2027-01-01T08:00',
-        timeZone: 'UTC',
-        floating: false,
-        recurrence: null,
-        snoozedUntil: null,
-        nextAt: '2027-01-01T08:00',
-        firedAt: null,
-      }),
-    );
+    write(() => remindersCollection.insert(reminder(first)));
     const upload = write(() => attachmentsCollection.insert(file(third, first)));
     write(() => attachmentsCollection.insert(file(fourth, second, third)));
     await isBlocked();
@@ -485,6 +504,91 @@ describe('discarding a blocked change', () => {
       ['createTag', expect.objectContaining({ id: spices, parentId: null })],
     ]);
     expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('keeps the color of a note that made way for the tag', async () => {
+    const { notesCollection, tagsCollection } = collections;
+    const { setPrimaryTag } = await import('./tags');
+    sync(notesCollection, { ...note(first), color: 'red' } as Note);
+    await block('createTag');
+    createTag(second, 'Kitchen');
+    setPrimaryTag(first, second).isPersisted.promise.catch(() => {});
+    expect(notesCollection.get(first)?.color).toBe('default');
+    await isBlocked();
+    await discard();
+    await isDone();
+    expect(tagsCollection.has(second)).toBe(false);
+    for (const [name, , body] of mocks.request.mock.calls)
+      if (name === 'updateNote') expect(body).not.toHaveProperty('color');
+    expect(notesCollection.get(first)?.color).toBe('red');
+  });
+
+  it('keeps a later change to a note’s first reminder and tags', async () => {
+    const { notesCollection, noteTagsCollection, remindersCollection } = collections;
+    sync(notesCollection, note(first));
+    sync(collections.tagsCollection, tag(second, 'Home'));
+    sync(collections.tagsCollection, tag(third, 'Work'));
+    mocks.request.mockRejectedValue(await answer(403, { refused: false }));
+    write(() => {
+      remindersCollection.insert(reminder(first));
+      noteTagsCollection.insert({
+        id: first,
+        userId: USER,
+        primaryTagId: second,
+        secondaryTagIds: [],
+      });
+    });
+    write(() =>
+      remindersCollection.update(first, (draft) => {
+        draft.startsAt = '2027-01-01T18:00';
+      }),
+    );
+    write(() =>
+      noteTagsCollection.update(first, (draft) => {
+        draft.secondaryTagIds = [third];
+      }),
+    );
+    // Behind them, so that what they show can be told before they are sent.
+    createTag(fourth, 'Garden');
+    await vi.waitFor(() => expect(blocked()?.label).toBe('Reminder on “Milk” and 1 more'));
+    await discard();
+    await vi.waitFor(() => expect(blocked()?.label).toBe('Reminder on “Milk”'));
+    expect(remindersCollection.get(first)?.startsAt).toBe('2027-01-01T18:00');
+    expect(noteTagsCollection.get(first)).toMatchObject({
+      primaryTagId: null,
+      secondaryTagIds: [third],
+    });
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+    retry();
+    await isDone();
+    expect(mocks.request.mock.calls).toEqual([
+      ['saveReminder', first, expect.objectContaining({ startsAt: '2027-01-01T18:00' })],
+      ['updateNoteTags', first, { secondaryTagIds: [third] }],
+      ['createTag', expect.objectContaining({ id: fourth })],
+    ]);
+  });
+
+  it('leaves the files of a note that gets through after all', async () => {
+    const { notesCollection, attachmentsCollection } = collections;
+    const refusal = await answer(403, { refused: false });
+    mocks.request.mockRejectedValueOnce(refusal);
+    write(() => notesCollection.insert(note(first)));
+    write(() => attachmentsCollection.insert(file(third, first)));
+    await isBlocked();
+    let accept = () => {};
+    mocks.request.mockReturnValueOnce(
+      new Promise((resolve) => {
+        accept = () => resolve({ txid: null });
+      }),
+    );
+    retry();
+    await vi.waitFor(() => expect(sent()).toHaveLength(2));
+    const discarding = discard();
+    accept();
+    await discarding;
+    await isDone();
+    expect(sent()).toEqual(['createNote', 'createNote', 'createAttachment', 'uploadAttachment']);
+    expect(mocks.forget).not.toHaveBeenCalled();
   });
 
   it('shows none of a discarded tag in the changes that still wait', async () => {

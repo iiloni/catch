@@ -71,13 +71,14 @@ import { z } from 'zod';
 import { ApiError, api } from './api';
 import {
   clearAttachmentFiles,
+  forgetAttachmentBlob,
   getAttachmentBlob,
   markAttachmentUploaded,
   refreshAttachmentUrls,
   watchAttachmentFiles,
 } from './attachmentFiles';
 import { getAuthToken, removedKey, resolveSignedInUser } from './auth';
-import { BlockedError, describeWrite, ownAnswer, withoutGone } from './blockedWrites';
+import { BlockedError, describeWrite, madeAnew, ownAnswer, withoutGone } from './blockedWrites';
 import { CompatibilityError } from './compatibility';
 import { historyOriginId, historyUploaded, takeHistoryContentKey } from './historyEvents';
 import {
@@ -851,9 +852,10 @@ function classifyWriteError(error: unknown, quiet: boolean): Error {
   if (error instanceof CompatibilityError) return new Error(error.message);
   if (error instanceof NonRetriableError) return reject(error.message, quiet);
   if (error instanceof z.ZodError) return reject('Invalid change', quiet);
-  if (error instanceof BlockedError) {
+  // A page in place of the answer, such as a firewall's or a sign-in's, though it says it went well.
+  if (error instanceof BlockedError || error instanceof SyntaxError) {
     updateSyncStatus({ offline: false });
-    return error;
+    return new BlockedError();
   }
   if (error instanceof ApiError) {
     if (error.status === 401) {
@@ -936,27 +938,33 @@ async function discardDependants(
   accepted: ReadonlySet<string>,
 ) {
   const creations = creationsOf(mutations, accepted);
-  const { dropped, emptied } = await dropDependants(executor, id, creations, withoutGone);
+  const { dropped, emptied } = await dropDependants(executor, id, creations, withoutGone, madeAnew);
   // They count as discarded too, for whoever waits to hear how they went.
   for (const each of emptied) discarded.add(each);
-  // Its captures stay on the device, and would be queued again at the next start.
-  for (const { collection, modified } of [...mutations, ...dropped])
+  for (const { collection, type, key, modified } of [...mutations, ...dropped]) {
+    // Its captures stay on the device, and would be queued again at the next start.
     if (collection.id === noteHistoryCollection.id)
       await markHistoryRejected(String(modified.latestCaptureId));
+    // Only now: until it is dropped, the upload may still get through, and needs the file.
+    if (collection.id === attachmentsCollection.id && type === 'insert')
+      await forgetAttachmentBlob(String(key)).catch(() => {});
+  }
 }
 
 /**
  * Drops a change that something in front of the server keeps refusing, and undoes it here, so that
  * the ones after it are sent. One that gets through after all before then stays. Files go with
- * their blocks: use `discardBlocked` from `lib/discardBlocked.ts`.
+ * their blocks: use `discardBlocked` from `lib/discardBlocked.ts`. `prepare` is called once it is
+ * sure to go, and before it does.
  */
-export async function discardBlockedWrite(id: string) {
-  if (heldUp?.id !== id) return;
-  discarded.add(id);
+export async function discardBlockedWrite(id: string, prepare = () => {}) {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to send before the wait is over.
   const sender = executor['executor'];
-  // It may be on its way now, which can end in another wait.
+  // It may be on its way now.
   await sender?.executeAll();
+  if (heldUp?.id !== id) return;
+  prepare();
+  discarded.add(id);
   sender?.resetRetryDelays();
   await sender?.executeAll();
 }
@@ -977,7 +985,7 @@ export function filesOfBlockedWrite(id: string) {
   const isGone = (collectionId: string, key: unknown) =>
     gone.some((creation) => creation.collection.id === collectionId && creation.key === key);
   for (const mutation of later.flatMap(({ mutations }) => mutations))
-    if (mutation.type === 'insert' && !withoutGone(mutation, isGone)) gone.push(mutation);
+    if (mutation.type === 'insert' && withoutGone(mutation, isGone) === null) gone.push(mutation);
   return gone
     .filter(({ collection }) => collection.id === attachmentsCollection.id)
     .map(({ modified }) => {

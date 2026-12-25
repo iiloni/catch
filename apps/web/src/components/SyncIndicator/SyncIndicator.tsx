@@ -1,5 +1,6 @@
 import { CloudAlert, CloudOff } from 'lucide-react';
 import { useState } from 'react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { clearAuthToken, getSignedInUser, pagePath } from '@/lib/auth';
@@ -135,6 +136,10 @@ function BlockedDetails({ change, reason }: { change: BlockedChange; reason: str
     try {
       const { discardBlocked } = await import('@/lib/discardBlocked');
       await discardBlocked(change.id);
+    } catch {
+      toast.error('The change could not be discarded', {
+        description: 'Reload Catch and try again.',
+      });
     } finally {
       setDiscarding(false);
     }

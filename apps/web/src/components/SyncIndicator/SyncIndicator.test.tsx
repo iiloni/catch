@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SyncStatus } from '@/lib/syncStatus';
 import { SyncIndicator, showsSyncIndicator } from './SyncIndicator';
 
-const mocks = vi.hoisted(() => ({ discard: vi.fn(async () => {}) }));
+const mocks = vi.hoisted(() => ({ discard: vi.fn(async () => {}), toast: vi.fn() }));
+vi.mock('sonner', () => ({ toast: { error: mocks.toast } }));
 vi.mock('@/lib/discardBlocked', () => ({ discardBlocked: mocks.discard }));
 
 const status = (changes: Partial<SyncStatus>): SyncStatus => ({
@@ -73,6 +74,17 @@ describe('SyncIndicator', () => {
     expect(mocks.discard).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     await vi.waitFor(() => expect(mocks.discard).toHaveBeenCalledExactlyOnceWith('write-1'));
+  });
+
+  it('says so when the change could not be discarded', async () => {
+    mocks.discard.mockRejectedValueOnce(new Error('No database'));
+    render(<SyncIndicator status={status({ blocked, pending: 1 })} />);
+    fireEvent.click(screen.getByRole('button', { name: /Blocked/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard change…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    await vi.waitFor(() => expect(mocks.toast).toHaveBeenCalledOnce());
+    expect(mocks.toast.mock.calls[0]?.[0]).toBe('The change could not be discarded');
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled();
   });
 
   it('asks again for the next blocked change', () => {

@@ -427,7 +427,8 @@ function setBefore(
 /**
  * Takes out of the queued writes after a discarded one what they built on the rows it would have
  * made (`creations`): the server would refuse all of it, change by change. `left` says what is left
- * of a change once some rows are gone. Returns the changes that went, and the writes that have
+ * of a change once some rows are gone, and `anew` what a change makes of a row that is gone where the
+ * server takes that, which leaves the row in place with what was set since. Returns the changes that went, and the writes that have
  * nothing left in them. Call it after `dropRefused`, and before the discarded write leaves the
  * outbox.
  */
@@ -438,7 +439,9 @@ export async function dropDependants(
   left: (
     mutation: PendingMutation,
     isGone: (collectionId: string, key: unknown) => boolean,
+    others: readonly PendingMutation[],
   ) => Record<string, unknown> | null,
+  anew: (mutation: PendingMutation) => Record<string, unknown> | null = () => null,
 ) {
   const queue = queuedWrites(executor);
   const place = queue.findIndex((transaction) => transaction.id === id);
@@ -453,11 +456,21 @@ export async function dropDependants(
   for (const [index, transaction] of later.entries()) {
     const after = later.slice(index + 1);
     const out = new Set<string>();
-    for (const mutation of transaction.mutations) {
+    // All of them first: what goes from one can depend on what another had.
+    const rests = transaction.mutations.map((mutation) => {
       const name = nameOf(mutation.collection.id, mutation.key);
+      const row = mutation.type === 'update' && gone.has(name) ? anew(mutation) : null;
+      if (row) {
+        makeInsert(mutation, row, after);
+        corrected.add(transaction);
+      }
       // One that makes the row anew.
       if (mutation.type === 'insert') gone.delete(name);
-      const rest = left(mutation, isGone);
+      const rest = left(mutation, isGone, transaction.mutations);
+      if (mutation.type === 'insert' && rest === null) gone.add(name);
+      return { mutation, rest };
+    });
+    for (const { mutation, rest } of rests) {
       const had = mutation.type === 'insert' ? mutation.modified : mutation.changes;
       if (rest === had) continue;
       corrected.add(transaction);
@@ -468,7 +481,6 @@ export async function dropDependants(
       }
       if (mutation.type === 'insert') {
         if (rest === null) {
-          gone.add(name);
           hideEdits(mutation, after);
           continue;
         }
@@ -493,6 +505,25 @@ export async function dropDependants(
   }
   await storeAgain(executor, corrected);
   return { dropped, emptied };
+}
+
+/** Has an update make its row, which shows again, as do the updates after it. */
+function makeInsert(
+  mutation: PendingMutation,
+  row: Record<string, unknown>,
+  later: readonly OfflineTransaction[],
+) {
+  mutation.type = 'insert';
+  mutation.original = {};
+  mutation.modified = row;
+  mutation.changes = row;
+  mutation.optimistic = true;
+  setBefore(mutation, row, later);
+  for (const { mutations } of later) {
+    const edit = mutations.find(({ globalKey }) => globalKey === mutation.globalKey);
+    if (edit && edit.type !== 'update') return;
+    if (edit) edit.optimistic = true;
+  }
 }
 
 const isEmpty = (fields: object) => Object.keys(fields).length === 0;

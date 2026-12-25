@@ -128,13 +128,36 @@ const OF_NOTE = new Set([
 ]);
 
 /**
+ * What a later change to a row makes of it when the change that made the row is discarded, for rows
+ * that the server makes with any change to them. Null for others: it would not know the row.
+ */
+export function madeAnew({ collection, changes, modified }: PendingMutation) {
+  const row: Record<string, unknown> = modified;
+  if (collection.id === 'reminders' || collection.id === 'note-history') return row;
+  if (collection.id !== 'note-tags') return null;
+  return { ...row, primaryTagId: null, secondaryTagIds: [], ...changes };
+}
+
+/** Whether a change to a note's color made way for a main tag that is gone. */
+const isForGoneTag = (note: PendingMutation, others: readonly PendingMutation[], isGone: IsGone) =>
+  others.some(
+    ({ collection, type, key, changes, modified }) =>
+      collection.id === 'note-tags' &&
+      key === note.key &&
+      isGone('tags', ((type === 'insert' ? modified : changes) as Partial<NoteTags>).primaryTagId),
+  );
+
+/**
  * What is left of a later change once some rows are gone: the fields it sets, or null for nothing
- * at all. The server would refuse a change that names a row it never had.
+ * at all. The server would refuse a change that names a row it never had. `others` are all the
+ * changes of its write.
  */
 export function withoutGone(
-  { collection, type, key, changes, original, modified }: PendingMutation,
+  mutation: PendingMutation,
   isGone: IsGone,
+  others: readonly PendingMutation[] = [],
 ): Record<string, unknown> | null {
+  const { collection, type, key, changes, original, modified } = mutation;
   const isNoteGone = (id: unknown) => isGone('notes', id) || isGone('vault-notes', id);
   const fields: Record<string, unknown> = type === 'insert' ? modified : changes;
   if (OF_NOTE.has(collection.id) && isNoteGone(key)) return null;
@@ -147,6 +170,11 @@ export function withoutGone(
   }
   if (isGone(collection.id, key)) return null;
   if (type === 'delete') return fields;
+  if (collection.id === 'notes' && type === 'update') {
+    if (fields.color === undefined || !isForGoneTag(mutation, others, isGone)) return fields;
+    const { color: _, ...kept } = fields;
+    return kept;
+  }
   if (collection.id === 'tags') {
     if (!fields.parentId || !isGone('tags', fields.parentId)) return fields;
     // A tag made under it stands by itself. One moved there stays where it was.
