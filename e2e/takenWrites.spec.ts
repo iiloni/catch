@@ -299,13 +299,14 @@ test('a tag and a reminder the server has show after a restart offline', async (
   await expect(card(reopened, 'Dentist')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   // What the page has as it opens: the phone's alarms are set from it.
   const state = await reopened.evaluate(async () => {
-    const { notesCollection, noteTagsCollection, remindersCollection, tagsCollection } =
-      await import('/src/lib/collections.ts');
+    const { notesCollection, noteTagsCollection, remindersCollection } = await import(
+      '/src/lib/collections.ts'
+    );
     const { unsyncedChanges } = await import('/src/lib/accounts.ts');
     const { getSignedInUser } = await import('/src/lib/auth.ts');
     const [id] = [...notesCollection.keys()];
     return {
-      tag: tagsCollection.get(noteTagsCollection.get(id)?.primaryTagId)?.name,
+      tagId: noteTagsCollection.get(id)?.primaryTagId,
       startsAt: remindersCollection.get(id)?.startsAt,
       // What it rings by, which the server works out.
       nextAt: remindersCollection.get(id)?.nextAt,
@@ -313,7 +314,16 @@ test('a tag and a reminder the server has show after a restart offline', async (
       unsynced: await unsyncedChanges({ user: getSignedInUser() }),
     };
   });
-  expect(state).toEqual({ tag: 'Health', startsAt, nextAt: startsAt, unsynced: 0 });
+  expect(state).toEqual({ tagId: expect.any(String), startsAt, nextAt: startsAt, unsynced: 0 });
+  // The tag is an ordinary saved row, which can come in after the note's.
+  await expect
+    .poll(() =>
+      reopened.evaluate(async (id) => {
+        const { tagsCollection } = await import('/src/lib/collections.ts');
+        return tagsCollection.get(id)?.name;
+      }, state.tagId),
+    )
+    .toBe('Health');
 });
 
 test('a vault note’s edit is kept sealed, and shows once unlocked after a restart offline', async ({
