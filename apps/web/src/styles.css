@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "./base.css";
+/* No classes are there, and each save would send the styles to the dev server's pages again. */
+@source not "../android";
 
 /* BlockNote's shadcn UI is built from Tailwind classes. */
 @source "../node_modules/@blocknote/shadcn";
