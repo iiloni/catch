@@ -35,6 +35,9 @@ import java.util.regex.Pattern;
 /** Installs an exact published release, retaining the app's identity, signature and data. */
 @CapacitorPlugin(name = "AppUpdates")
 public class AppUpdatesPlugin extends Plugin {
+    static final int FLAGS = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+    /** Android 9 and 10 read a file's certificates only when asked in the old way too. */
+    static final int ARCHIVE_FLAGS = FLAGS | PackageManager.GET_SIGNATURES;
     private static final Pattern VERSION = Pattern.compile("(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(-preview)?");
     private static final long MAX_APK_BYTES = 200L * 1024 * 1024;
     private final AtomicBoolean installing = new AtomicBoolean(false);
@@ -78,8 +81,7 @@ public class AppUpdatesPlugin extends Plugin {
             File apk = new File(getContext().getCacheDir(), "catch-update.apk");
             try {
                 PackageManager manager = getContext().getPackageManager();
-                int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
-                PackageInfo installed = manager.getPackageInfo(getContext().getPackageName(), flags);
+                PackageInfo installed = manager.getPackageInfo(getContext().getPackageName(), FLAGS);
                 if (!newer(version, installed.versionName)) throw new Exception("This release is not newer than the installed app");
                 String base = "https://github.com/iiloni/catch/releases/download/v" + version + "/catch-" + version + ".apk";
                 String checksum = readChecksum(base + ".sha256", "catch-" + version + ".apk");
@@ -97,10 +99,10 @@ public class AppUpdatesPlugin extends Plugin {
                     }
                 } finally { connection.disconnect(); }
                 if (!checksum.equals(hex(digest.digest()))) throw new Exception("The update checksum did not match. Try again.");
-                PackageInfo downloaded = manager.getPackageArchiveInfo(apk.getAbsolutePath(), flags);
+                PackageInfo downloaded = manager.getPackageArchiveInfo(apk.getAbsolutePath(), ARCHIVE_FLAGS);
                 if (downloaded == null || !installed.packageName.equals(downloaded.packageName) ||
                     !version.equals(downloaded.versionName) || versionCode(downloaded) <= versionCode(installed) ||
-                    !Arrays.equals(signatures(installed), signatures(downloaded))) {
+                    !sameSigner(signatures(installed), signatures(downloaded))) {
                     throw new Exception("This APK cannot update the installed app");
                 }
                 pendingApk = apk;
@@ -200,8 +202,14 @@ public class AppUpdatesPlugin extends Plugin {
         return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
     }
 
-    private static Signature[] signatures(PackageInfo info) {
-        return Build.VERSION.SDK_INT >= 28 ? info.signingInfo.getApkContentsSigners() : info.signatures;
+    /** Who signed it, or null when Android could not say. */
+    static Signature[] signatures(PackageInfo info) {
+        if (Build.VERSION.SDK_INT >= 28 && info.signingInfo != null) return info.signingInfo.getApkContentsSigners();
+        return info.signatures;
+    }
+
+    static boolean sameSigner(Signature[] installed, Signature[] downloaded) {
+        return installed != null && installed.length > 0 && Arrays.equals(installed, downloaded);
     }
 
     private static String hex(byte[] bytes) {
