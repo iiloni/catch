@@ -1,7 +1,16 @@
-# Attachments, importers and backups: where the code is
+# Sync, attachments, importers and backups: where the code is
 
-A map of how files and whole sets of notes come in and go out. [The index](README.md) says how paths
-are shortened.
+A map of how changes are kept and sent, and how files and whole sets of notes come in and go out.
+[The index](README.md) says how paths are shortened.
+
+## Sync and the outbox
+
+Decision: ADR 0007; rules: [sync.md](../rules/sync.md). Start in `lib/collections.ts`, which defines
+the collections and sends each queued write (`pushWrites`). Around it, `lib/shapeLog.ts` follows how
+far each collection's stream has read, `lib/localStore.ts` keeps the rows and the outbox on the
+device, `lib/outboxLeader.ts` picks the tab that has the outbox and corrects its queued writes, and
+`lib/takenWrites.ts` shows what the server has until its rows are saved. The last relies on the
+positions of the first two.
 
 ## Attachments
 

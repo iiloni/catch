@@ -40,6 +40,27 @@ We patch the SQLite core's schema reset to delete that collection's sync metadat
 same transaction as its cached rows. Otherwise Electric resumes after the removed rows
 instead of fetching a new snapshot. Other collections and the outbox stay intact.
 
+**Saved rows are those of the offset saved with them.** Every tab streams and saves by itself, and
+the persistence package numbers saves per tab. Two tabs could number a save alike, and the second
+was dropped, or a slow tab could put older rows back after a newer save; the offset saved next then
+claimed rows the device did not have, and Electric never sent them again. `saveInOrder` in
+`lib/localStore.ts` runs a collection's saves one at a time across tabs (a Web Lock), numbers them
+itself, and takes only a save whose offset is past the saved one in the same log. A save that fails,
+or that does not follow the saved rows, is not made, and that tab saves no more of the collection
+until it starts again or takes a new snapshot: its screen stays right, and the next start streams
+the rest from the older offset. This relies on collections syncing eagerly, since every full snapshot
+then truncates. Tabs do not relay rows to each other, because a relayed row could be older than the
+one shown; schema resets stay with each collection's adapter.
+
+Electric's collection holds back what streams until the device's rows are loaded, and then stamps
+all of it with the last offset it read. `ShapeLogs.fetchFor` (`lib/shapeLog.ts`) therefore asks for
+nothing more, once a stream has caught up, until those rows are there.
+
+If the device's rows cannot be read, or are not there after ten seconds while the server answers,
+the collection starts over without the device: that page takes all rows from the server and saves
+none, and the next page tries the device again. Offline it waits on, since the device's rows are
+all there is.
+
 **HTTP development uses short polls.** With six or more collections, live long polls occupy all six
 HTTP/1.1 browser connections to the dev server. Lazy pages, HMR and writes then wait for a
 20-second sync timeout. `lib/shapeFetch.ts` makes live requests to an HTTP development
@@ -77,6 +98,31 @@ mutations to the REST API and waits for Electric to stream their txids back. On 
 outbox restores the optimistic state of writes left by an earlier visit and merges queued
 content saves of the same note (`mergeQueuedWrites`), since autosave queues the whole note
 every time typing pauses.
+
+**A write the server has taken leaves the queue, and shows until its rows are saved.** Kept in the
+outbox until it streamed back, it was sent again by the next start over anything newer. Dropped
+instead, a page that opened offline showed the rows from before it, and the next edit of a note's
+content, which is saved whole, put the older text over the newer. So `pushWrites` moves it, in one
+IndexedDB transaction, from its `tx:` key to a record of its own under `taken:` in the same store
+(`lib/takenWrites.ts`). A write of several changes that fails after the server has taken some of
+them is split: that part moves, and only the rest is tried again or undone. Pages show it over the synced rows and under every write that is still
+queued, and never send it.
+
+It must not cover anything newer than itself. Electric's log is in the order of commits, so all that
+the device had read of it before it sent the write is older. The record holds that place
+(`sentAt`), the further of what this tab had streamed and what any tab had saved, which moves along with the stream until the write's own transaction arrives. A page
+shows a write that an earlier one left only when its saved rows are in the same log and no further
+along than that. If that cannot be told, the server's row stands and the record is dropped. Only a
+device database that fails or is slow to answer leaves it for later. Shown are the fields the request
+set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the
+record holds only what is sealed. A change the server makes along with another, such as a deleted
+tag leaving its notes, may not happen there, so it shows only until the stream goes on.
+
+A queued write holds the whole row as its page had it, so it also gets the fields a taken one set,
+on the device too. When the server refuses it, those are what its row goes back to. Taken
+writes do not count as unsynced changes when signing out, which deletes them with the account's
+outbox. If a sign-out is cut short after it deleted the rows, a record that is left has no rows it
+fits, and is dropped.
 
 **Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401
 waits for the user to sign in again (the indicator offers it; the device keeps its data and
@@ -128,6 +174,13 @@ stop waiting once the device's copy has something to show, or when offline
   fields an older change set are copied into the newer ones that left them alone, and taken out
   again, on the device too, if the server refuses that change. A vault note is sealed whole, so
   there the newer change replaces the older one (ADR 0020).
+- Some cases are accepted. If the page closes between the server's answer and the move to `taken:`,
+  the write is sent again, and one of several changes from its start if the page closes while they
+  are being sent. One that is replayed and answered `{ txid: null }` is not kept as taken,
+  since nothing says where in the log it is. An older build neither sends nor loses taken writes,
+  but does not show them offline, and counts them as unsynced when signing out. A tab still open on
+  an older build saves without regard to the order, and can leave the device's rows behind their
+  offset, as can one from before this was fixed; such a row is right again once it changes.
 - Bump a collection's `schemaVersion` in `collections.ts` when the columns its shape syncs
   change. Devices then drop their copy of that collection and sync it again.
 - The web app needs its service worker to start offline. Preview images are cached by it

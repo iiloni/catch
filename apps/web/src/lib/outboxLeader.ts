@@ -7,6 +7,7 @@ import {
   OfflineTransactionAPI,
 } from '@tanstack/offline-transactions';
 import type { PendingMutation, Transaction } from '@tanstack/react-db';
+import { overlayId } from './takenWrites';
 
 /** How long a tab that kept the outbox has to come back to it, as it does after a reload. */
 export const RELOAD_MS = 10_000;
@@ -159,18 +160,35 @@ export class OutboxLeader implements LeaderElection {
  * `open` rejects when the outbox cannot be opened.
  *
  * The older writes also show under those this page made since, which keep what the older ones
- * changed in the same rows.
+ * changed in the same rows. So do the writes the server has `taken`, under all of them: they are
+ * read first, since the oldest of the others is sent as soon as it is read.
  */
-export function readOutboxFirst(executor: OfflineExecutor, open: () => Promise<void>) {
+export function readOutboxFirst(
+  executor: OfflineExecutor,
+  open: () => Promise<void>,
+  taken: { restore: () => Promise<void>; shown: () => Transaction[] } = {
+    restore: async () => {},
+    shown: () => [],
+  },
+) {
   const register = executor.registerRestorationTransaction.bind(executor);
   executor.registerRestorationTransaction = (id, restored) => {
     register(id, restored);
+    // A write that is refused rolls back all that are pending on its rows. This one is still queued.
+    const rollback = restored.rollback.bind(restored);
+    restored.rollback = (config) => (config?.isSecondaryRollback ? restored : rollback(config));
     const queued = queuedWrites(executor).find((transaction) => transaction.id === id);
     if (queued) showInOrder(restored, queued.createdAt);
+    for (const transaction of taken.shown()) showUnderNewer(transaction);
   };
   let unread: Promise<void> | null = null;
   // biome-ignore lint/complexity/useLiteralKeys: private.
-  const load = executor['loadAndReplayTransactions'].bind(executor);
+  const loadQueued = executor['loadAndReplayTransactions'].bind(executor);
+  const load = async () => {
+    await taken.restore();
+    await loadQueued();
+    await keepTaken(executor, taken.shown());
+  };
   // biome-ignore lint/complexity/useLiteralKeys: private.
   const persist = executor['persistTransaction'].bind(executor);
   const read = () => {
@@ -190,19 +208,40 @@ export function readOutboxFirst(executor: OfflineExecutor, open: () => Promise<v
     read().catch((error) => console.warn('The outbox could not be read.', error));
   // biome-ignore lint/complexity/useLiteralKeys: private.
   executor['persistTransaction'] = async (transaction: OfflineTransaction) => {
-    // A read that failed is tried again. If that fails too the write is refused, and reported,
-    // rather than sent ahead of those that could not be read.
-    const reading = unread;
-    // Of several writes that waited for the failed read, one reads again for them all.
-    await reading?.catch(() => (unread === reading ? read() : unread));
-    return persist(transaction);
+    const unqueued = unqueuedWrites(executor);
+    unqueued.set(transaction, null);
+    try {
+      // A read that failed is tried again. If that fails too the write is refused, and reported,
+      // rather than sent ahead of those that could not be read.
+      const reading = unread;
+      // Of several writes that waited for the failed read, one reads again for them all.
+      await reading?.catch(() => (unread === reading ? read() : unread));
+      const storing = persist(transaction);
+      unqueued.set(transaction, storing);
+      await storing;
+    } finally {
+      unqueued.delete(transaction);
+    }
   };
 }
 
-/** The writes in the outbox that this tab sends, in order, as the library holds them in memory. */
+/**
+ * The writes on their way to the outbox, which the library does not know as queued until they are
+ * stored, by when that is. One that still waits for the outbox to be read has none.
+ */
+const unqueued = new WeakMap<OfflineExecutor, Map<OfflineTransaction, Promise<void> | null>>();
+
+function unqueuedWrites(executor: OfflineExecutor) {
+  const writes = unqueued.get(executor) ?? new Map<OfflineTransaction, Promise<void> | null>();
+  unqueued.set(executor, writes);
+  return writes;
+}
+
+/** The writes that this tab sends, in order, as they are in memory. */
 function queuedWrites(executor: OfflineExecutor): OfflineTransaction[] {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to them.
-  return executor['scheduler'].getAllPendingTransactions();
+  const queued: OfflineTransaction[] = executor['scheduler'].getAllPendingTransactions();
+  return [...new Set([...queued, ...unqueuedWrites(executor).keys()])];
 }
 
 /**
@@ -217,9 +256,49 @@ function showInOrder(restored: Transaction, createdAt: Date) {
   for (const state of states) state.transactions.delete(restored.id);
   restored.createdAt = createdAt;
   for (const state of states) state.transactions.set(restored.id, restored);
-  for (const mutation of restored.mutations) keepUnderNewer(restored, mutation);
-  for (const state of states) state.recomputeOptimisticState(true);
+  showUnderNewer(restored);
 }
+
+function showUnderNewer(older: Transaction) {
+  for (const mutation of older.mutations) keepUnderNewer(older, mutation);
+  for (const { collection } of older.mutations) collection._state.recomputeOptimisticState(true);
+}
+
+/**
+ * Has the queued writes keep what the server has taken since, or before they were read, in the same
+ * rows. They are stored so as well: the next page may find that change saved and only them left,
+ * and would show the row as they had it.
+ */
+export async function keepTaken(executor: OfflineExecutor, taken: readonly Transaction[]) {
+  const rows = new Set<string>();
+  for (const transaction of taken) {
+    showUnderNewer(transaction);
+    for (const { globalKey } of transaction.mutations) rows.add(globalKey);
+  }
+  const corrected = queuedWrites(executor).filter(({ mutations }) =>
+    mutations.some(({ type, globalKey }) => type === 'update' && rows.has(globalKey)),
+  );
+  try {
+    await storeAgain(executor, corrected);
+  } catch (error) {
+    console.warn('What the server has could not be stored with the changes after it.', error);
+  }
+}
+
+const storeAgain = (executor: OfflineExecutor, queued: Iterable<OfflineTransaction>) =>
+  Promise.all(
+    [...queued].map(async (transaction) => {
+      const storing = unqueuedWrites(executor).get(transaction);
+      // It is stored as it is by then.
+      if (storing === null) return;
+      const isStored = await storing?.then(
+        () => true,
+        () => false,
+      );
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      if (isStored !== false) await executor['outbox']?.add(transaction);
+    }),
+  );
 
 /**
  * An update shows, and for some collections is sent, as the whole row its page had. This page made
@@ -253,9 +332,13 @@ function keepUnderNewer(restored: Transaction, older: PendingMutation) {
  * whole row as it was when it was made, so it would show the refused values, and where rows are
  * sent whole, bring them back or be refused for them in turn. Call it before the refused write
  * leaves the outbox: none of the others is sent until then, and a page that closes in between
- * finds both.
+ * finds both. The server has the changes to the rows it `accepted`, so those stay.
  */
-export async function dropRefused(executor: OfflineExecutor, id: string) {
+export async function dropRefused(
+  executor: OfflineExecutor,
+  id: string,
+  accepted: ReadonlySet<string> = new Set(),
+) {
   const queue = queuedWrites(executor);
   const place = queue.findIndex((transaction) => transaction.id === id);
   // One sent without the outbox.
@@ -263,12 +346,20 @@ export async function dropRefused(executor: OfflineExecutor, id: string) {
   const [refused, ...later] = queue.slice(place);
   const corrected = new Set<OfflineTransaction>();
   for (const update of refused?.mutations ?? []) {
+    if (accepted.has(update.globalKey)) continue;
+    if (update.type === 'insert') hideEdits(update, later);
     if (update.type !== 'update') continue;
-    // What the server has, as far as this device knows.
+    // What the server has, as far as this device knows: also what it took and has not streamed.
+    const { syncedData, transactions } = update.collection._state;
+    const taken = transactions.get(overlayId(update.globalKey))?.mutations[0];
     const row: Record<string, unknown> = {
       ...update.original,
-      ...update.collection._state.syncedData.get(update.key),
+      ...syncedData.get(update.key),
+      ...taken?.modified,
     };
+    for (const value of waitingRows(update)) Object.assign(row, value);
+    // What is still shown as taken has not streamed, so it is newer than those.
+    Object.assign(row, taken?.changes);
     const before = Object.fromEntries(
       Object.keys(update.changes).map((field) => [field, row[field]]),
     );
@@ -283,8 +374,59 @@ export async function dropRefused(executor: OfflineExecutor, id: string) {
       corrected.add(transaction);
     }
   }
-  // biome-ignore lint/complexity/useLiteralKeys: private.
-  await Promise.all([...corrected].map((transaction) => executor['outbox']?.add(transaction)));
+  await storeAgain(executor, corrected);
+}
+
+/** What has streamed of a row, which waits for as long as any write to its collection is queued. */
+function waitingRows({ collection, key }: PendingMutation): object[] {
+  return collection._state.pendingSyncedTransactions.flatMap(({ operations }) =>
+    operations.flatMap((operation) =>
+      'value' in operation && operation.type !== 'delete' && operation.key === key
+        ? [operation.value]
+        : [],
+    ),
+  );
+}
+
+/** Has later edits not show a row whose creation was refused, unless the server has it anyway. */
+function hideEdits(creation: PendingMutation, later: readonly OfflineTransaction[]) {
+  const { syncedData, transactions } = creation.collection._state;
+  if (syncedData.has(creation.key) || waitingRows(creation).length > 0) return;
+  if (transactions.has(overlayId(creation.globalKey))) return;
+  for (const { mutations } of later) {
+    const edit = mutations.find(({ globalKey }) => globalKey === creation.globalKey);
+    if (!edit) continue;
+    // One that makes the row anew.
+    if (edit.type === 'insert') return;
+    edit.optimistic = false;
+  }
+}
+
+/**
+ * Takes the changes to these rows out of a write that failed after the server had taken them. A
+ * retry would send them once more, over anything newer, and a refusal of the rest undo them here.
+ * The outbox stores the write as it is after this.
+ */
+export function takeOut(
+  executor: OfflineExecutor,
+  { id, mutations }: { id: string; mutations: PendingMutation[] },
+  rows: ReadonlySet<string>,
+) {
+  const states = new Set(mutations.map(({ collection }) => collection._state));
+  // The page that made the write shows this same list. One that found it in the outbox shows its own.
+  // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to it.
+  const restored = executor['restorationTransactions'].get(id);
+  const lists: PendingMutation[][] = [mutations, restored?.mutations ?? mutations];
+  for (const list of new Set(lists))
+    list.splice(0, Infinity, ...list.filter(({ globalKey }) => !rows.has(globalKey)));
+  const left = new Set(mutations.map(({ collection }) => collection._state));
+  for (const state of states) {
+    // Nothing would tell a collection that the write has none of its rows left in that it is done,
+    // and the rows that stream would wait for it.
+    if (!left.has(state)) state.transactions.delete(id);
+    state.recomputeOptimisticState(true);
+    if (state.pendingSyncedTransactions.length > 0) state.commitPendingTransactions();
+  }
 }
 
 type Push = OfflineConfig['mutationFns'][string];

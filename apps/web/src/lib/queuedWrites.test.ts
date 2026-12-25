@@ -1,6 +1,6 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createOutboxStorage, queuedWriteIds } from './localStore';
+import { createOutboxStorage, deleteOutbox, queuedWriteIds } from './localStore';
 
 beforeEach(() => vi.stubGlobal('indexedDB', new IDBFactory()));
 afterEach(() => {
@@ -102,5 +102,71 @@ describe('an outbox whose connection the browser has closed', () => {
     await expect(outbox.open()).rejects.toBe(failure);
     await expect(outbox.keys()).rejects.toBe(failure);
     await expect(outbox.get('tx:1')).rejects.toBe(failure);
+  });
+});
+
+describe('a write the server has taken', () => {
+  const open = (user: string) => {
+    const outbox = createOutboxStorage(user);
+    if (!outbox.taken) throw new Error('Nothing is kept');
+    return { outbox, taken: outbox.taken };
+  };
+
+  it('leaves the queue as it is kept, and counts as sent', async () => {
+    const { outbox, taken } = open('ada');
+    await outbox.set('tx:1', '{"queued":1}');
+    await outbox.set('tx:2', '{}');
+    await taken.take('1', '{"taken":1}');
+    expect(await queuedWriteIds('ada')).toEqual(['2']);
+    expect(await outbox.get('tx:1')).toBeNull();
+    expect(await taken.all()).toEqual([{ id: '1', value: '{"taken":1}' }]);
+    await taken.forget('1');
+    expect(await taken.all()).toEqual([]);
+  });
+
+  it('stays queued if it cannot be kept', async () => {
+    const { outbox, taken } = open('ada');
+    await outbox.set('tx:1', '{}');
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (
+      this: IDBObjectStore,
+    ) {
+      this.transaction.abort();
+      return {} as IDBRequest<undefined>;
+    });
+    await expect(taken.take('1', '{}')).rejects.toThrow();
+    expect(await queuedWriteIds('ada')).toEqual(['1']);
+    expect(await taken.all()).toEqual([]);
+  });
+
+  it('is not queued again by a correction that was on its way', async () => {
+    const { outbox, taken } = open('ada');
+    await outbox.set('tx:1', '{}');
+    await outbox.set('tx:2', '{}');
+    await taken.take('1', '{}');
+    await outbox.delete('tx:2');
+    await outbox.set('tx:1', '{"corrected":true}');
+    await outbox.set('tx:2', '{"corrected":true}');
+    expect(await queuedWriteIds('ada')).toEqual([]);
+  });
+
+  it('is deleted with its own account’s outbox only', async () => {
+    const [ada, bob] = [open('ada'), open('bob')];
+    await ada.taken.take('1', 'ada');
+    // An account that is not in use, so no page has its outbox open.
+    const seeded = indexedDB.open('catch-outbox-bob', 1);
+    await new Promise((resolve) => {
+      seeded.onsuccess = resolve;
+      seeded.onupgradeneeded = () => seeded.result.createObjectStore('transactions');
+    });
+    await new Promise<unknown>((resolve) => {
+      const transaction = seeded.result.transaction('transactions', 'readwrite');
+      transaction.objectStore('transactions').put('bob', 'taken:2');
+      transaction.oncomplete = resolve;
+    });
+    seeded.result.close();
+    deleteOutbox('bob');
+    expect(await bob.taken.all()).toEqual([]);
+    expect(await ada.taken.all()).toEqual([{ id: '1', value: 'ada' }]);
   });
 });
