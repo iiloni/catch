@@ -1,0 +1,32 @@
+---
+paths:
+  - "apps/server/**"
+---
+
+# The server
+
+- Every Postgres query that touches user data filters by `userId`.
+- `./scripts/dev.sh generate` makes the migration for an edit to `src/db/schema.ts`. Commit the
+  generated SQL and journal. Only one agent changes the schema at a time (Drizzle migrations are
+  numbered; see `WORKTREES.md`). A migration must not need a superuser (`backups.md` here).
+- A shared note's readers hold a copy in `shared_notes`, which the
+  server rewrites with `refreshSharedNote` in the transaction of every change a reader would
+  see, so a new write that changes what a note shows must call it (ADR 0021).
+- `reminders.note_id` and `attachments.note_id` have no foreign key, because the note may be
+  in `notes` or `vault_notes`. A route that deletes a note deletes its reminders and
+  attachment rows itself.
+- Server-side page fetches must go through `safeFetch`, which blocks private addresses. A push
+  subscription's endpoint must pass `isPushEndpoint` before the server posts to it.
+- The server stores only ciphertext of a vault note. Never add a route, log or column that takes
+  its content, links, text or file names (`vault.md` here).
+- The production server sends a content security policy (`lib/securityHeaders.ts`, ADR 0015)
+  that Vite's dev server does not. A script, frame or request to another origin works in
+  development and is blocked in a release until the policy allows it.
+- Sign-up closes after the first account unless `REGISTRATION=open`, which dev stacks set;
+  otherwise it takes an admin's invite link (`lib/invites.ts`, ADR 0015).
+- `pnpm check` on a machine without FFmpeg or the Postgres client tools skips the tests that
+  need them. Keep those suites in `*.integration.test.ts`. Both `./scripts/dev.sh check`
+  and `./scripts/dev.sh test --integration` run them in Docker. Server and full CI use
+  the latter on one Android shard.
+
+Maps of the code: `docs/code/sharing.md`, `reminders.md`, `vault.md` and `data.md`.

@@ -44,8 +44,8 @@ of the same parent and tree.
 
 Optional [AI code review](ai-reviews.md) is requested separately with the `ai review`
 label. It can run while a PR is a draft, is advisory, and does not authorize merging.
-Agents recommend it for higher-risk changes and add the label only with the developer's
-approval, which also covers follow-up incremental reviews (see `AGENTS.md`).
+Agents recommend a review for higher-risk changes and add the label only when the owner asks
+(see [AI code review](ai-reviews.md#when-an-agent-recommends-one)).
 Wait for requested feedback and address useful findings before merge approval.
 The AI request job and cubic's review are not part of the required `validation` check.
 
@@ -116,7 +116,26 @@ matches the change:
 
 Only adding or removing `run e2e` or `merge on pass` changes the CI plan.
 Other label events skip the jobs in a separate concurrency group, so they cannot
-cancel tests or replace the required `validation` check.
+cancel tests or replace the required `validation` check. Do not create new labels or apply
+unrelated issue-status labels during routine PR work.
+
+Write the PR description for a reviewer who has not seen the conversation, in
+[the template](../.github/pull_request_template.md)'s sections, also when creating the PR through
+a CLI or API. Remove its instructional comments and empty optional notes.
+
+- Lead with the feature, improvement or fix and what it enables or changes. Include motivation
+  or a before/after example when useful; a linked issue is optional. Simple PRs need only a short
+  paragraph plus validation.
+- **Try it** has at most five things to check, where to find each, and what the owner has to
+  decide. With nothing to see, it says "Nothing to see; approve on the checks."
+- Report validation as passed, failed or still pending, with material limitations. Add
+  screenshots or recordings of visual changes when available, and link relevant issues and docs.
+- Leave out conversation history and abandoned approaches unless they explain a tradeoff the
+  reviewer needs. Update the title and description when the scope changes.
+
+Agents assign a reused PR to its author too. A branch still on a worktree placeholder name
+(`t3/<id>`) is renamed first, to the Conventional Commit type and a short description
+(`docs/squash-merge-policy`), so CI runs once against the final name.
 
 1. Work on a branch and open a draft PR targeting `main`. Push iterations while reviewing
    functionality and design. Use targeted local E2E for affected specs or cases with the
@@ -161,6 +180,10 @@ cancel tests or replace the required `validation` check.
    gh pr checks <number> --watch
    ```
 
+   Approval means the owner is done testing by hand, so the agent also stops the worktree's
+   stack with `./scripts/dev.sh down` while CI runs. If a failure needs local work, it runs `up`
+   again and `down` once that is finished.
+
 3. Keep the label while fixing test failures. Each subsequent commit reruns the selected
    checks. Pushes and CI label edits cancel older runs. Download screenshots
    and retry traces from the failed workflow's artifacts to investigate. A flaky Playwright
@@ -181,7 +204,8 @@ cancel tests or replace the required `validation` check.
    the branch alone when the new commits touch neither the files nor the behavior the PR
    changes. When they do, or the branch conflicts, merge `main` into the branch, review
    how the two changes combine, fix what does not fit, run targeted checks and push, then
-   wait for validation again. Auto-merge skips this look; enable it only when nothing
+   wait for validation again. Also update to pick up a fix for a failure that came from
+   `main`. Auto-merge skips this look; enable it only when nothing
    else is close to merging. Use a Conventional Commit title for a squash merge.
 
 To return to feature iteration, disable any pending auto-merge, make the PR a draft and

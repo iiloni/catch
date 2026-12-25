@@ -90,7 +90,7 @@ self-hosted projects, you are encouraged to maintain regular backups of your Cat
 | For | Read |
 | --- | --- |
 | Server admins | [Deployment](DEPLOYMENT.md), [Server backups](docs/backups.md), [Releases and channels](docs/releases.md) |
-| Contributors | [Development](DEVELOPMENT.md), [Architecture and conventions](AGENTS.md), [Design decisions](docs/decisions), [Pull requests and CI](docs/ci.md) |
+| Contributors | [Development](DEVELOPMENT.md), [Conventions](AGENTS.md), [Code maps](docs/code/README.md), [Design decisions](docs/decisions), [Pull requests and CI](docs/ci.md) |
 
 ## License
 

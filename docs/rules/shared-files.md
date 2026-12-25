@@ -1,0 +1,33 @@
+---
+paths:
+  - "foundation.json"
+  - "apps/web/android/app/src/main/java/org/iloni/catchnotes/HapticFeedbackPlugin.java"
+  - "apps/web/android/app/src/main/java/org/iloni/catchnotes/ResumeRepaint.java"
+  - "apps/web/android/app/src/test/java/org/iloni/catchnotes/ResumeRepaintTest.java"
+  - "apps/web/src/base.css"
+  - "apps/web/src/lib/motion.test.ts"
+  - "apps/web/src/lib/motion.ts"
+  - "e2e/fixtures.ts"
+  - "scripts/changelog.ts"
+  - "scripts/foundation.ts"
+  - "scripts/turn-queue.sh"
+  - "scripts/turn-queue.test.ts"
+  - "scripts/worktree-processes.sh"
+---
+
+# Files shared through foundation
+
+`foundation.json` lists the files kept the same in Catch, Throw, Bounce and Dial through
+[foundation](https://github.com/iiloni/foundation) (ADR 0025). `check` and CI fail when one was
+edited only here. To change one:
+
+1. Edit and test it here as usual.
+2. Carry the edit into a worktree of the `foundation` checkout beside this repo, on a new branch:
+   `node scripts/foundation.ts propose <worktree>`. Open a draft PR there that names every app it
+   affects. The owner approves it like any other PR.
+3. Once it has merged, run `node scripts/foundation.ts sync` here and commit the result with the
+   change that needed it. The other apps get their own sync PRs.
+
+If this app has to go first or needs a lasting difference, add the file to `forks` in
+`foundation.json` with the reason. Foundation's sync PRs (`foundation/sync`) merge when CI passes,
+without another approval; leave them alone unless one fails.
