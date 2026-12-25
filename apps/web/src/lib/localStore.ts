@@ -286,6 +286,16 @@ function saveInOrder(
       console.warn('Could not keep rows on this device.', error);
     }
   };
+  // Asked as a collection starts, also again in an open page: it goes on from the saved offset
+  // then, with nothing missing before it.
+  adapter.loadCollectionMetadata = async (id) => {
+    let metadata: Awaited<ReturnType<NonNullable<typeof load>>> = [];
+    await inTurn(id, async () => {
+      metadata = (await load?.(id)) ?? [];
+      behind.delete(id);
+    });
+    return metadata;
+  };
 }
 
 /** The collections' adapters, each made to save in order. The packages make one per schema version. */

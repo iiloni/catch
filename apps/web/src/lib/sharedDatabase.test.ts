@@ -272,6 +272,23 @@ describe('two tabs saving to one database', () => {
     expect(shown).toEqual(newest);
   });
 
+  it('keeps saving after its collection restarts from an earlier position', async () => {
+    const a = await openTab();
+    const b = await openTab();
+    await a.snapshot();
+    await a.receive('20_0', [...edit('10_0'), ...edit('20_0')]);
+    await settle();
+    await b.receive('0_inf', [snapshot], { truncate: true, handle: 'other' });
+    await settle();
+    await a.receive('30_0', edit('30_0'));
+    await b.close();
+    await a.restart();
+    await catchUp(a);
+    await a.close();
+    const { saved, position } = await reload();
+    expect({ saved, offset: position?.offset }).toEqual({ saved: newest, offset: '30_0' });
+  });
+
   it('shows only what its own stream brought, whatever a tab on an older build tells it', async () => {
     const { b } = await twoTabs();
     const older = new BroadcastChannel(`tsdb:coord:${basename(directory)}`);
@@ -316,5 +333,18 @@ describe('a save the database refuses', () => {
     expect(saved).toEqual({ id: 'note', text: 'old', pinned: false });
     expect(position?.offset).toBe('0_inf');
     expect(shown).toEqual(newest);
+  });
+
+  it('holds up none after its collection restarts', async () => {
+    const { a, b } = await twoTabs();
+    await b.close();
+    refused = 'middle';
+    await a.receive('10_0', edit('10_0'));
+    refused = null;
+    await a.restart();
+    await catchUp(a);
+    await a.close();
+    const { saved, position } = await reload();
+    expect({ saved, offset: position?.offset }).toEqual({ saved: newest, offset: '30_0' });
   });
 });
