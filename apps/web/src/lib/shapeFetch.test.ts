@@ -129,17 +129,30 @@ describe('development shape transport', () => {
     'http://catch.example/api/shapes/tags?offset=-1',
     'http://catch.example/api/shapes/tags?offset=0_1&handle=tags',
     'https://catch.example/api/shapes/tags?live=true&offset=0_1&handle=tags',
-  ])('keeps initial, catch-up and HTTPS requests unchanged: %s', async (input) => {
-    const init = { headers: { Authorization: 'Bearer token' } };
-    await shapeFetch(input, init);
-    expect(fetcher).toHaveBeenCalledWith(input, init);
+  ])('sends initial, catch-up and HTTPS requests at once, as they are: %s', async (input) => {
+    const headers = { Authorization: 'Bearer token' };
+    await shapeFetch(input, { headers });
+    expect(fetcher).toHaveBeenCalledWith(input, expect.objectContaining({ headers }));
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it('keeps production long polling unchanged even over HTTP', async () => {
     vi.stubEnv('DEV', false);
     await shapeFetch(liveUrl);
-    expect(fetcher).toHaveBeenCalledWith(liveUrl, undefined);
+    expect(fetcher).toHaveBeenCalledWith(liveUrl, expect.anything());
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('shape reads and the browser cache', () => {
+  // An answer kept from an earlier start says "up to date" without the rows added since.
+  it.each([
+    ['production', false],
+    ['development', true],
+  ])('takes no answer from it in %s', async (_, dev) => {
+    vi.stubEnv('DEV', dev);
+    for (const query of ['offset=-1', 'offset=0_inf&handle=tags'])
+      await shapeFetch(`https://catch.example/api/shapes/tags?${query}`);
+    expect(fetcher.mock.calls.map(([, init]) => init?.cache)).toEqual(['no-store', 'no-store']);
   });
 });

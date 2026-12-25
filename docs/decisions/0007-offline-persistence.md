@@ -61,6 +61,13 @@ the collection starts over without the device: that page takes all rows from the
 none, and the next page tries the device again. Offline it waits on, since the device's rows are
 all there is.
 
+**Shape reads skip the browser's cache.** Electric answers as if for a CDN, for up to a week. A page
+that started again from the same offset got the answer an earlier start had, "up to date" without
+the rows added since. Its collections were ready too early: a note opened by its address closed
+again, and its card appeared with the next live read. The proxy sends `no-store` and
+`lib/shapeFetch.ts` asks for it, so each also works with an older version of the other. A page with
+no saved rows downloads its snapshot again.
+
 **HTTP development uses short polls.** With six or more collections, live long polls occupy all six
 HTTP/1.1 browser connections to the dev server. Lazy pages, HMR and writes then wait for a
 20-second sync timeout. `lib/shapeFetch.ts` makes live requests to an HTTP development

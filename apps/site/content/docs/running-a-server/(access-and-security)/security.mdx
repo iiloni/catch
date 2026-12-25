@@ -15,7 +15,7 @@ Serve Catch over HTTPS and [HTTP/2](/docs/running-a-server/https). Publish the a
 
 Trust only the actual proxies in `TRUSTED_PROXIES`. Keep `AUTH_RATE_LIMIT=true`. The limiter uses the connection address unless a trusted proxy supplies a forwarded address; a broad trust list allows peers in that range to influence its buckets.
 
-Preserve the server's security headers and API cache controls. The released server sends a content security policy, blocks framing and content sniffing, and marks synced user responses private. Do not add a CDN rule that caches authenticated API responses publicly or inject scripts into the app.
+Preserve the server's security headers and API cache controls. The released server sends a content security policy, blocks framing and content sniffing, and tells caches not to keep synced user responses. Do not add a CDN rule that caches authenticated API responses publicly or inject scripts into the app.
 
 ## Control outbound fetching
 
