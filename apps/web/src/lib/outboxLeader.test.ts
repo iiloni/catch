@@ -615,6 +615,27 @@ describe('taking the outbox over', () => {
       expect(tab.whole.at(-1)).toEqual({ text: 'old', color: 'blue' });
     });
 
+    /** The server cannot be reached once a write has left the outbox. */
+    function disconnectAfterNext(tab: ReturnType<typeof openTab>) {
+      const remove = tab.storage.delete;
+      tab.storage.delete = async (key) => {
+        tab.setReachable(false);
+        await remove(key);
+      };
+    }
+
+    it('still shows what is queued once an older change is refused after a reload', async () => {
+      const tabs = await leaveBoth({ color: 'blue' });
+      const tab = await reload(tabs);
+      tab.refuse('older');
+      disconnectAfterNext(tab);
+      reconnect(tab);
+      await vi.waitFor(() => expect(tabs.stored.size).toBe(1));
+      await vi.waitFor(() =>
+        expect(tab.rows.get('synced')).toMatchObject({ text: 'old', color: 'blue' }),
+      );
+    });
+
     it('goes back from a refused change to a row that streamed while it was queued', async () => {
       const tab = openTab(new Map(), true, ({ setReachable }) => setReachable(false));
       await tab.executor.waitForInit();

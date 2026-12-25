@@ -174,6 +174,9 @@ export function readOutboxFirst(
   const register = executor.registerRestorationTransaction.bind(executor);
   executor.registerRestorationTransaction = (id, restored) => {
     register(id, restored);
+    // A write that is refused rolls back all that are pending on its rows. This one is still queued.
+    const rollback = restored.rollback.bind(restored);
+    restored.rollback = (config) => (config?.isSecondaryRollback ? restored : rollback(config));
     const queued = queuedWrites(executor).find((transaction) => transaction.id === id);
     if (queued) showInOrder(restored, queued.createdAt);
     for (const transaction of taken.shown()) showUnderNewer(transaction);
