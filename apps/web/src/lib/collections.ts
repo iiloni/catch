@@ -93,7 +93,7 @@ import {
   openLocalDatabase,
 } from './localStore';
 import { mergeQueuedWrites } from './mergeQueuedWrites';
-import { createWrite, OutboxLeader, readOutboxFirst } from './outboxLeader';
+import { createWrite, dropRefused, OutboxLeader, readOutboxFirst } from './outboxLeader';
 import { getServerUrl } from './serverUrl';
 import { shapeFetch } from './shapeFetch';
 import { createSharedNotesView } from './sharedNotesView';
@@ -447,7 +447,12 @@ async function pushWrites({
     }
   } catch (error) {
     const classified = classifyWriteError(error);
-    if (classified instanceof NonRetriableError) settlePendingWrite(transaction.id);
+    if (classified instanceof NonRetriableError) {
+      await dropRefused(executor, transaction.id).catch((problem) =>
+        console.warn('The writes after a refused one could not be corrected.', problem),
+      );
+      settlePendingWrite(transaction.id);
+    }
     throw classified;
   }
   updateSyncStatus({ offline: false, signedOut: false });

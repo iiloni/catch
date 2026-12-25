@@ -123,11 +123,11 @@ stop waiting once the device's copy has something to show, or when offline
   away it would be undone by the older changes that follow. A leader that was only reloading
   then comes back without the outbox, and neither shows its unsent changes until the other tab
   has sent them nor saves new ones offline. Whoever takes over reads what the closed tab left
-  before it sends anything of its own, shows it under its own newer changes, and refuses writes
+  before it sends anything of its own, shows it in the order it was made, and refuses writes
   while that cannot be read. A queued update carries the whole row as its page had it, so the
   fields an older change set are copied into the newer ones that left them alone, and taken out
-  again if the server refuses that change. A vault note is sealed whole, so there the newer
-  change replaces the older one (ADR 0020).
+  again, on the device too, if the server refuses that change. A vault note is sealed whole, so
+  there the newer change replaces the older one (ADR 0020).
 - Bump a collection's `schemaVersion` in `collections.ts` when the columns its shape syncs
   change. Devices then drop their copy of that collection and sync it again.
 - The web app needs its service worker to start offline. Preview images are cached by it

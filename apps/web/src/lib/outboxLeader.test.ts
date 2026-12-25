@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOutboxStorage } from './localStore';
 import {
   createWrite,
+  dropRefused,
   OutboxLeader,
   RELOAD_CHECKS,
   RELOAD_MS,
@@ -142,6 +143,24 @@ describe('the tab that keeps the outbox', () => {
     await vi.waitFor(() => expect(third.isLeader()).toBe(true));
   });
 
+  it('is one with something to write, though another in line has the lock for a moment', async () => {
+    checkMs = 60_000;
+    const [first, second] = [1, 2].map(() => new OutboxLeader('outbox'));
+    if (!first || !second) throw new Error('Missing leaders');
+    await first.requestLeadership();
+    await second.requestLeadership();
+    first.releaseLeadership();
+    await vi.waitFor(() => expect(second.isVacant()).toBe(true));
+    void navigator.locks.request(
+      'outbox',
+      {},
+      () => new Promise<void>((resolve) => setTimeout(resolve, 20)),
+    );
+    await second.takeOver();
+    expect(second.isLeader()).toBe(true);
+    second.releaseLeadership();
+  });
+
   it('is never one that gave up while in line', async () => {
     const [first, second, third] = [1, 2, 3].map(() => new OutboxLeader('outbox'));
     if (!first || !second || !third) throw new Error('Missing leaders');
@@ -156,7 +175,7 @@ describe('the tab that keeps the outbox', () => {
 });
 
 describe('taking the outbox over', () => {
-  type Row = { id: string; text?: string; color?: string };
+  type Row = { id: string; text?: string; color?: string; size?: string };
 
   /** A tab with the library's real executor, on the device's one outbox. */
   function openTab(
@@ -188,19 +207,27 @@ describe('taking the outbox over', () => {
     /** The rows as they were sent, for collections whose rows are sent whole. */
     const whole: Partial<Row>[] = [];
     let reachable = true;
-    let refused: string | undefined;
+    let refused: string[] = [];
     let goOnline = () => {};
+    let answered = Promise.resolve();
+    const hold = () => {
+      answered = new Promise(() => {});
+    };
     const setReachable = (value: boolean) => {
       reachable = value;
     };
     prepare({ setReachable });
     const push: OfflineConfig['mutationFns'][string] = async ({ transaction }) => {
+      await answered;
       if (!reachable) throw new Error('Server unreachable');
       for (const { key, modified } of transaction.mutations) {
         sent.push(String(key));
-        const { text, color } = modified as Row;
-        whole.push({ text, color });
-        if (refused && text === refused) throw new NonRetriableError('Refused');
+        const { text, color, size } = modified as Row;
+        whole.push({ text, color, ...(size && { size }) });
+        if ([text, color].some((value) => value && refused.includes(value))) {
+          await dropRefused(executor, transaction.id);
+          throw new NonRetriableError('Refused');
+        }
       }
     };
     const leader = new OutboxLeader('outbox');
@@ -226,8 +253,8 @@ describe('taking the outbox over', () => {
     const setReadable = (value: boolean) => {
       readable = value;
     };
-    const refuse = (text: string) => {
-      refused = text;
+    const refuse = (...values: string[]) => {
+      refused = values;
     };
     const change = (mutate: () => void) => {
       const transaction = createWrite(executor, leader, push, {
@@ -237,14 +264,17 @@ describe('taking the outbox over', () => {
       transaction.mutate(mutate);
       return transaction.commit();
     };
+    const remove = (id: string) => change(() => void rows.delete(id));
     const write = (id: string) => change(() => void rows.insert({ id }));
     const update = (id: string, changes: Partial<Row>) =>
       change(() => void rows.update(id, (draft) => void Object.assign(draft, changes)));
     return {
       executor,
       goOnline: () => goOnline(),
+      hold,
       leader,
       refuse,
+      remove,
       rows,
       sent,
       setReachable,
@@ -256,12 +286,15 @@ describe('taking the outbox over', () => {
     };
   }
 
-  async function twoTabs(leave = (tab: ReturnType<typeof openTab>) => tab.write('older')) {
+  async function twoTabs(
+    leave = (tab: ReturnType<typeof openTab>) => tab.write('older'),
+    writes = 1,
+  ) {
     const stored = new Map<string, string>();
     const closing = openTab(stored, false);
     await closing.executor.waitForInit();
     void leave(closing).catch(() => {});
-    await vi.waitFor(() => expect(stored.size).toBe(1));
+    await vi.waitFor(() => expect(stored.size).toBe(writes));
     const next = openTab(stored, true);
     await next.executor.waitForInit();
     expect(next.leader.isLeader()).toBe(false);
@@ -403,6 +436,81 @@ describe('taking the outbox over', () => {
         { text: 'older', color: 'none' },
         { text: 'old', color: 'blue' },
       ]);
+    });
+
+    it('drops two refused changes', async () => {
+      const tabs = await twoTabs((tab) => {
+        void tab.update('synced', { text: 'older' }).catch(() => {});
+        return tab.write('other');
+      }, 2);
+      const { closing, next, stored } = tabs;
+      void closing.update('synced', { color: 'red' }).catch(() => {});
+      await vi.waitFor(() => expect(stored.size).toBe(3));
+      next.setReachable(false);
+      await close(tabs);
+      void next.update('synced', { size: 'big' }).catch(() => {});
+      await vi.waitFor(() => expect(stored.size).toBe(4));
+      next.refuse('older', 'red');
+      reconnect(next);
+      await vi.waitFor(() => expect(stored.size).toBe(0));
+      expect(next.whole.at(-1)).toEqual({ text: 'old', color: 'none', size: 'big' });
+    });
+
+    it('drops a refused change for good when the page closes right after', async () => {
+      const tabs = await leaveBoth({ color: 'blue' });
+      const { next, stored } = tabs;
+      next.refuse('older');
+      const remove = next.storage.delete;
+      next.storage.delete = async (key) => {
+        await remove(key);
+        // The page is gone before the next write is sent.
+        next.setReachable(false);
+      };
+      reconnect(next);
+      await vi.waitFor(() => expect(stored.size).toBe(1));
+      const [queued] = [...stored.values()].map((value) => JSON.parse(value));
+      expect(queued.mutations[0].modified).toMatchObject({ text: 'old', color: 'blue' });
+    });
+
+    it('drops a refused change of its own', async () => {
+      const tab = openTab(new Map(), true, ({ setReachable }) => setReachable(false));
+      await tab.executor.waitForInit();
+      void tab.update('synced', { text: 'refused' }).catch(() => {});
+      void tab.update('synced', { color: 'blue' }).catch(() => {});
+      tab.refuse('refused');
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(2));
+      reconnect(tab);
+      await vi.waitFor(() => expect(tab.executor.getPendingCount()).toBe(0));
+      expect(tab.whole.at(-1)).toEqual({ text: 'old', color: 'blue' });
+    });
+
+    it('keeps a row deleted that it changed since, also after a reload', async () => {
+      const tabs = await twoTabs((tab) => tab.remove('synced'));
+      tabs.next.setReachable(false);
+      await close(tabs);
+      void tabs.next.update('synced', { color: 'blue' }).catch(() => {});
+      await vi.waitFor(() => expect(tabs.stored.size).toBe(2));
+      expect(tabs.next.rows.has('synced')).toBe(false);
+      expect((await reload(tabs)).rows.has('synced')).toBe(false);
+    });
+
+    it('shows the other tab’s change over one it sent before that', async () => {
+      const stored = new Map<string, string>();
+      const closing = openTab(stored, false);
+      await closing.executor.waitForInit();
+      const next = openTab(stored, true);
+      await next.executor.waitForInit();
+      // Sent straight away, and still waiting for its answer.
+      next.hold();
+      void next.update('synced', { text: 'first' }).catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      void closing.update('synced', { text: 'second' }).catch(() => {});
+      await vi.waitFor(() => expect(stored.size).toBe(1));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await close({ stored, closing, next });
+      void next.update('synced', { color: 'blue' }).catch(() => {});
+      await vi.waitFor(() => expect(stored.size).toBe(2));
+      expect(next.rows.get('synced')).toMatchObject({ text: 'second', color: 'blue' });
     });
 
     it('keeps its own value of a field whose older change is refused', async () => {

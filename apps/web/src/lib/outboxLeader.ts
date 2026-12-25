@@ -15,6 +15,9 @@ export const RELOAD_MS = 10_000;
  * of a hidden page from the fifth in a row.
  */
 export const RELOAD_CHECKS = 4;
+/** Tabs in line hold the lock for an instant each. One that has the outbox keeps it for longer. */
+const CLAIMS = 3;
+const CLAIM_PAUSE_MS = 50;
 
 /**
  * Lets one tab per user keep the outbox, by a Web Lock named after it. The library's own
@@ -73,6 +76,15 @@ export class OutboxLeader implements LeaderElection {
     });
   }
 
+  /** As `claim`, but not put off by another tab in line that has the lock just then. */
+  private async claimFromLine() {
+    for (let left = CLAIMS; left > 0; left--) {
+      if (await this.claim()) return true;
+      if (left > 1) await new Promise((resolve) => setTimeout(resolve, CLAIM_PAUSE_MS));
+    }
+    return false;
+  }
+
   private waitInLine() {
     const { signal } = this.stop;
     if (signal.aborted) return;
@@ -85,7 +97,7 @@ export class OutboxLeader implements LeaderElection {
           end = () => resolve(true);
         });
         const settled = Promise.race([ended, this.staysFree()])
-          .then((free) => free && this.claim())
+          .then((free) => free && this.claimFromLine())
           .then((leads) => {
             this.vacancy = null;
             if (leads) this.notify();
@@ -146,24 +158,15 @@ export class OutboxLeader implements LeaderElection {
  * the executor is made: it wraps two private methods, the only place to learn of the read.
  * `open` rejects when the outbox cannot be opened.
  *
- * The older writes also show under those this page made before it read them, which keep what the
- * older ones changed in the same rows.
+ * The older writes also show under those this page made since, which keep what the older ones
+ * changed in the same rows.
  */
 export function readOutboxFirst(executor: OfflineExecutor, open: () => Promise<void>) {
   const register = executor.registerRestorationTransaction.bind(executor);
   executor.registerRestorationTransaction = (id, restored) => {
     register(id, restored);
-    // biome-ignore lint/complexity/useLiteralKeys: private.
-    keepUnderNewer(restored, executor['restorationTransactions']);
-    showUnderNewer(restored);
-  };
-  const reject = executor.rejectTransaction.bind(executor);
-  executor.rejectTransaction = (id, error) => {
-    // biome-ignore lint/complexity/useLiteralKeys: private.
-    const refused = executor['restorationTransactions'].get(id);
-    // Before the next write is sent, which happens as soon as this returns.
-    if (refused) dropFromNewer(refused);
-    reject(id, error);
+    const queued = queuedWrites(executor).find((transaction) => transaction.id === id);
+    if (queued) showInOrder(restored, queued.createdAt);
   };
   let unread: Promise<void> | null = null;
   // biome-ignore lint/complexity/useLiteralKeys: private.
@@ -196,77 +199,92 @@ export function readOutboxFirst(executor: OfflineExecutor, open: () => Promise<v
   };
 }
 
+/** The writes in the outbox that this tab sends, in order, as the library holds them in memory. */
+function queuedWrites(executor: OfflineExecutor): OfflineTransaction[] {
+  // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to them.
+  return executor['scheduler'].getAllPendingTransactions();
+}
+
 /**
  * The library restores a write as if it were made now, and the newest write to a row is the one
- * that shows. Restored in turn, they keep their order among themselves.
+ * that shows. This puts it back where it was made, which is also the order they are sent in.
  */
-function showUnderNewer(restored: Transaction) {
+function showInOrder(restored: Transaction, createdAt: Date) {
   const states = new Set<PendingMutation['collection']['_state']>(
     restored.mutations.map(({ collection }) => collection._state),
   );
   // Out and in again, since writes are sorted as they go in.
   for (const state of states) state.transactions.delete(restored.id);
-  restored.createdAt = new Date(0);
-  for (const state of states) {
-    state.transactions.set(restored.id, restored);
-    state.recomputeOptimisticState(true);
-  }
-}
-
-/** The writes that show in the row `mutation` changed, in the order they were made. */
-function* writesToRow({ collection, globalKey }: PendingMutation) {
-  for (const transaction of collection._state.transactions.values()) {
-    if (transaction.state !== 'pending' && transaction.state !== 'persisting') continue;
-    for (const mutation of transaction.mutations)
-      if (mutation.globalKey === globalKey) yield { transaction, mutation };
-  }
+  restored.createdAt = createdAt;
+  for (const state of states) state.transactions.set(restored.id, restored);
+  for (const mutation of restored.mutations) keepUnderNewer(restored, mutation);
+  for (const state of states) state.recomputeOptimisticState(true);
 }
 
 /**
  * An update shows, and for some collections is sent, as the whole row its page had. This page made
  * its own before it saw the older one, so they get the fields that one changed, as if it had.
  * Otherwise a pin would hide the text left unsent by the other tab, and typing over the text
- * that shows instead would replace it.
+ * that shows instead would replace it. A row the older ones deleted stays off the screen: an
+ * update does not bring it back.
  */
-function keepUnderNewer(restored: Transaction, older: ReadonlyMap<string, Transaction>) {
-  for (const update of restored.mutations) {
-    if (update.type !== 'update') continue;
-    const { changes } = update;
-    const changedSince: Record<string, unknown> = {};
-    for (const { transaction, mutation } of writesToRow(update)) {
-      if (older.has(transaction.id)) continue;
-      if (mutation.type !== 'update') break;
-      mutation.original = { ...mutation.original, ...changes, ...changedSince };
+function keepUnderNewer(restored: Transaction, older: PendingMutation) {
+  const changedSince: Record<string, unknown> = {};
+  let newer = false;
+  let deleted = false;
+  for (const transaction of older.collection._state.transactions.values()) {
+    if (transaction.state !== 'pending' && transaction.state !== 'persisting') continue;
+    for (const mutation of transaction.mutations) {
+      if (mutation.globalKey !== older.globalKey) continue;
+      if (mutation.type !== 'update') deleted = mutation.type === 'delete';
+      else if (deleted) mutation.optimistic = false;
+      if (!newer || older.type !== 'update') continue;
+      if (mutation.type !== 'update') return;
+      mutation.original = { ...mutation.original, ...older.changes, ...changedSince };
       Object.assign(changedSince, mutation.changes);
-      mutation.modified = { ...mutation.modified, ...changes, ...changedSince };
+      mutation.modified = { ...mutation.modified, ...older.changes, ...changedSince };
     }
+    if (transaction === restored) newer = true;
   }
 }
 
 /**
- * Takes what a refused write changed back out of the later ones to the same row, also those an
- * earlier page queued. Sent whole, they would bring it back, or be refused for it in turn.
+ * Takes what a refused write changed back out of the queued ones that follow it. Each holds the
+ * whole row as it was when it was made, so it would show the refused values, and where rows are
+ * sent whole, bring them back or be refused for them in turn. Call it before the refused write
+ * leaves the outbox: none of the others is sent until then, and a page that closes in between
+ * finds both.
  */
-function dropFromNewer(refused: Transaction) {
-  for (const update of refused.mutations) {
+export async function dropRefused(executor: OfflineExecutor, id: string) {
+  const queue = queuedWrites(executor);
+  const place = queue.findIndex((transaction) => transaction.id === id);
+  // One sent without the outbox.
+  if (place < 0) return;
+  const [refused, ...later] = queue.slice(place);
+  const corrected = new Set<OfflineTransaction>();
+  for (const update of refused?.mutations ?? []) {
     if (update.type !== 'update') continue;
     // What the server has, as far as this device knows.
-    const row = { ...update.original, ...update.collection._state.syncedData.get(update.key) };
-    const before: Record<string, unknown> = Object.fromEntries(
+    const row: Record<string, unknown> = {
+      ...update.original,
+      ...update.collection._state.syncedData.get(update.key),
+    };
+    const before = Object.fromEntries(
       Object.keys(update.changes).map((field) => [field, row[field]]),
     );
-    let later = false;
-    for (const { transaction, mutation } of writesToRow(update)) {
-      if (transaction === refused) later = true;
-      else if (later) {
-        if (mutation.type !== 'update') break;
-        mutation.original = { ...mutation.original, ...before };
-        // From here on the row has their own value.
-        for (const field of Object.keys(mutation.changes)) delete before[field];
-        mutation.modified = { ...mutation.modified, ...before };
-      }
+    for (const transaction of later) {
+      const mutation = transaction.mutations.find((each) => each.globalKey === update.globalKey);
+      if (!mutation) continue;
+      if (mutation.type !== 'update') break;
+      mutation.original = { ...mutation.original, ...before };
+      // From here on the row has their own value.
+      for (const field of Object.keys(mutation.changes)) delete before[field];
+      mutation.modified = { ...mutation.modified, ...before };
+      corrected.add(transaction);
     }
   }
+  // biome-ignore lint/complexity/useLiteralKeys: private.
+  await Promise.all([...corrected].map((transaction) => executor['outbox']?.add(transaction)));
 }
 
 type Push = OfflineConfig['mutationFns'][string];
