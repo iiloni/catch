@@ -99,6 +99,30 @@ outbox restores the optimistic state of writes left by an earlier visit and merg
 content saves of the same note (`mergeQueuedWrites`), since autosave queues the whole note
 every time typing pauses.
 
+**A write the server has taken leaves the queue, and shows until its rows are saved.** Kept in the
+outbox until it streamed back, it was sent again by the next start over anything newer. Dropped
+instead, a page that opened offline showed the rows from before it, and the next edit of a note's
+content, which is saved whole, put the older text over the newer. So `pushWrites` moves it, in one
+IndexedDB transaction, from its `tx:` key to a record of its own under `taken:` in the same store
+(`lib/takenWrites.ts`). Pages show it over the synced rows and under every write that is still
+queued, and never send it.
+
+It must not cover anything newer than itself. Electric's log is in the order of commits, so all that
+the device had read of it before it sent the write is older. The record holds that place
+(`sentAt`), which moves along with the stream until the write's own transaction arrives. A page
+shows a write that an earlier one left only when its saved rows are in the same log and no further
+along than that. If that cannot be told, the server's row stands and the record is dropped. Only a
+device database that fails or is slow to answer leaves it for later. Shown are the fields the request
+set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the
+record holds only what is sealed. A change the server makes along with another, such as a deleted
+tag leaving its notes, may not happen there, so it shows only until the stream goes on.
+
+A queued write holds the whole row as its page had it, so it also gets the fields a taken one set,
+on the device too. When the server refuses it, those are what its row goes back to. Taken
+writes do not count as unsynced changes when signing out, which deletes them with the account's
+outbox. If a sign-out is cut short after it deleted the rows, a record that is left has no rows it
+fits, and is dropped.
+
 **Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401
 waits for the user to sign in again (the indicator offers it; the device keeps its data and
 queue, so signing in as the same user sends them). Any other 4xx, or a change that fails
@@ -149,6 +173,12 @@ stop waiting once the device's copy has something to show, or when offline
   fields an older change set are copied into the newer ones that left them alone, and taken out
   again, on the device too, if the server refuses that change. A vault note is sealed whole, so
   there the newer change replaces the older one (ADR 0020).
+- Some cases are accepted. If the page closes between the server's answer and the move to `taken:`,
+  the write is sent again. One that is replayed and answered `{ txid: null }` is not kept as taken,
+  since nothing says where in the log it is. An older build neither sends nor loses taken writes,
+  but does not show them offline, and counts them as unsynced when signing out. A tab still open on
+  an older build saves without regard to the order, and can leave the device's rows behind their
+  offset, as can one from before this was fixed; such a row is right again once it changes.
 - Bump a collection's `schemaVersion` in `collections.ts` when the columns its shape syncs
   change. Devices then drop their copy of that collection and sync it again.
 - The web app needs its service worker to start offline. Preview images are cached by it

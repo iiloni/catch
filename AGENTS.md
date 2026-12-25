@@ -255,7 +255,8 @@ Seeded logins: `admin@example.com` / `adminadmin` and `user@example.com` / `user
    stores them in an outbox, which sends them to the REST API in order, retrying until the
    server has them. The API returns the Postgres `txid` so the optimistic state is dropped
    once Electric streams that transaction back, or `{ txid: null }` for a replayed write it
-   already applied.
+   already applied. A write the server has leaves the outbox at once, and is kept beside it and
+   shown, but never sent again, until its rows are saved on the device (`lib/takenWrites.ts`).
 4. IDs are UUIDv7 and are generated **on the client** so notes can be created offline.
 5. Note content is BlockNote JSON (`blocks`). The server derives `searchText` from it on
    write; Markdown only appears at import and export boundaries.
@@ -418,6 +419,10 @@ without another approval; leave them alone unless one fails.
 - TanStack DB is pre-1.0. Keep its usage inside `src/lib/collections.ts`, `src/lib/localStore.ts`,
   `src/lib/outboxLeader.ts` (which wraps two private methods of the outbox library) and route
   files so upgrades stay contained.
+- Every tab streams and saves rows by itself. `saveInOrder` (`localStore.ts`) keeps the saved rows
+  those of the offset saved with them, which the taken writes rely on (ADR 0007). It needs every
+  collection to sync eagerly and to fetch through `shapeLogs.fetchFor`. A request that sets other
+  fields than the mutation's `changes` needs a case in `sentFields` (`collections.ts`).
 - Bump a collection's `schemaVersion` in `collections.ts` whenever the columns its shape syncs
   change, or devices keep reading rows of the old shape from their local database.
 - Collections open the signed-in user's local database when the module loads (top-level

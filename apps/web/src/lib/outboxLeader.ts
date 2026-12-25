@@ -7,6 +7,7 @@ import {
   OfflineTransactionAPI,
 } from '@tanstack/offline-transactions';
 import type { PendingMutation, Transaction } from '@tanstack/react-db';
+import { overlayId } from './takenWrites';
 
 /** How long a tab that kept the outbox has to come back to it, as it does after a reload. */
 export const RELOAD_MS = 10_000;
@@ -159,18 +160,32 @@ export class OutboxLeader implements LeaderElection {
  * `open` rejects when the outbox cannot be opened.
  *
  * The older writes also show under those this page made since, which keep what the older ones
- * changed in the same rows.
+ * changed in the same rows. So do the writes the server has `taken`, under all of them: they are
+ * read first, since the oldest of the others is sent as soon as it is read.
  */
-export function readOutboxFirst(executor: OfflineExecutor, open: () => Promise<void>) {
+export function readOutboxFirst(
+  executor: OfflineExecutor,
+  open: () => Promise<void>,
+  taken: { restore: () => Promise<void>; shown: () => Transaction[] } = {
+    restore: async () => {},
+    shown: () => [],
+  },
+) {
   const register = executor.registerRestorationTransaction.bind(executor);
   executor.registerRestorationTransaction = (id, restored) => {
     register(id, restored);
     const queued = queuedWrites(executor).find((transaction) => transaction.id === id);
     if (queued) showInOrder(restored, queued.createdAt);
+    for (const transaction of taken.shown()) showUnderNewer(transaction);
   };
   let unread: Promise<void> | null = null;
   // biome-ignore lint/complexity/useLiteralKeys: private.
-  const load = executor['loadAndReplayTransactions'].bind(executor);
+  const loadQueued = executor['loadAndReplayTransactions'].bind(executor);
+  const load = async () => {
+    await taken.restore();
+    await loadQueued();
+    await keepTaken(executor, taken.shown());
+  };
   // biome-ignore lint/complexity/useLiteralKeys: private.
   const persist = executor['persistTransaction'].bind(executor);
   const read = () => {
@@ -217,9 +232,38 @@ function showInOrder(restored: Transaction, createdAt: Date) {
   for (const state of states) state.transactions.delete(restored.id);
   restored.createdAt = createdAt;
   for (const state of states) state.transactions.set(restored.id, restored);
-  for (const mutation of restored.mutations) keepUnderNewer(restored, mutation);
-  for (const state of states) state.recomputeOptimisticState(true);
+  showUnderNewer(restored);
 }
+
+function showUnderNewer(older: Transaction) {
+  for (const mutation of older.mutations) keepUnderNewer(older, mutation);
+  for (const { collection } of older.mutations) collection._state.recomputeOptimisticState(true);
+}
+
+/**
+ * Has the queued writes keep what the server has taken since, or before they were read, in the same
+ * rows. They are stored so as well: the next page may find that change saved and only them left,
+ * and would show the row as they had it.
+ */
+export async function keepTaken(executor: OfflineExecutor, taken: readonly Transaction[]) {
+  const rows = new Set<string>();
+  for (const transaction of taken) {
+    showUnderNewer(transaction);
+    for (const { globalKey } of transaction.mutations) rows.add(globalKey);
+  }
+  const corrected = queuedWrites(executor).filter(({ mutations }) =>
+    mutations.some(({ type, globalKey }) => type === 'update' && rows.has(globalKey)),
+  );
+  try {
+    await storeAgain(executor, corrected);
+  } catch (error) {
+    console.warn('What the server has could not be stored with the changes after it.', error);
+  }
+}
+
+const storeAgain = (executor: OfflineExecutor, queued: Iterable<OfflineTransaction>) =>
+  // biome-ignore lint/complexity/useLiteralKeys: private.
+  Promise.all([...queued].map((transaction) => executor['outbox']?.add(transaction)));
 
 /**
  * An update shows, and for some collections is sent, as the whole row its page had. This page made
@@ -264,10 +308,12 @@ export async function dropRefused(executor: OfflineExecutor, id: string) {
   const corrected = new Set<OfflineTransaction>();
   for (const update of refused?.mutations ?? []) {
     if (update.type !== 'update') continue;
-    // What the server has, as far as this device knows.
+    // What the server has, as far as this device knows: also what it took and has not streamed.
+    const { syncedData, transactions } = update.collection._state;
     const row: Record<string, unknown> = {
       ...update.original,
-      ...update.collection._state.syncedData.get(update.key),
+      ...syncedData.get(update.key),
+      ...transactions.get(overlayId(update.globalKey))?.mutations[0]?.modified,
     };
     const before = Object.fromEntries(
       Object.keys(update.changes).map((field) => [field, row[field]]),
@@ -283,8 +329,7 @@ export async function dropRefused(executor: OfflineExecutor, id: string) {
       corrected.add(transaction);
     }
   }
-  // biome-ignore lint/complexity/useLiteralKeys: private.
-  await Promise.all([...corrected].map((transaction) => executor['outbox']?.add(transaction)));
+  await storeAgain(executor, corrected);
 }
 
 type Push = OfflineConfig['mutationFns'][string];

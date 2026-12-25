@@ -4,7 +4,7 @@ import {
   type StorageAdapter,
   startOfflineExecutor,
 } from '@tanstack/offline-transactions';
-import { createCollection } from '@tanstack/react-db';
+import { createCollection, createTransaction, type Transaction } from '@tanstack/react-db';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOutboxStorage } from './localStore';
@@ -16,6 +16,7 @@ import {
   RELOAD_MS,
   readOutboxFirst,
 } from './outboxLeader';
+import { overlayId } from './takenWrites';
 
 type Request = { signal?: AbortSignal; grant: () => void };
 
@@ -176,6 +177,11 @@ describe('the tab that keeps the outbox', () => {
 
 describe('taking the outbox over', () => {
   type Row = { id: string; text?: string; color?: string; size?: string };
+  /** What the server has taken of the synced row, for the tabs that open from here on. */
+  let taken: Partial<Row> | null = null;
+  beforeEach(() => {
+    taken = null;
+  });
 
   /** A tab with the library's real executor, on the device's one outbox. */
   function openTab(
@@ -203,6 +209,36 @@ describe('taking the outbox over', () => {
         },
       },
     });
+    const overlays: Transaction[] = [];
+    /** Shows a change to the row that the server has taken, as `TakenWrites` does. */
+    const showTaken = (collection: typeof rows) => {
+      if (!taken) return;
+      const row = collection.get('synced');
+      const globalKey = 'KEY::rows/synced';
+      const overlay = createTransaction({
+        id: overlayId(globalKey),
+        autoCommit: false,
+        mutationFn: async () => {},
+      });
+      overlay.isPersisted.promise.catch(() => {});
+      overlay.rollback = () => overlay;
+      overlay.createdAt = new Date(-1);
+      overlay.applyMutations([
+        {
+          type: 'update',
+          key: 'synced',
+          globalKey,
+          original: row,
+          modified: { ...row, ...taken },
+          changes: taken,
+          collection,
+          optimistic: true,
+        } as never,
+      ]);
+      collection._state.transactions.set(overlay.id, overlay);
+      collection._state.recomputeOptimisticState(true);
+      overlays.push(overlay);
+    };
     const sent: string[] = [];
     /** The rows as they were sent, for collections whose rows are sent whole. */
     const whole: Partial<Row>[] = [];
@@ -247,9 +283,13 @@ describe('taking the outbox over', () => {
       },
     });
     let readable = true;
-    readOutboxFirst(executor, async () => {
-      if (!readable) throw new Error('Unopened');
-    });
+    readOutboxFirst(
+      executor,
+      async () => {
+        if (!readable) throw new Error('Unopened');
+      },
+      { restore: async () => showTaken(rows), shown: () => overlays },
+    );
     const setReadable = (value: boolean) => {
       readable = value;
     };
@@ -436,6 +476,48 @@ describe('taking the outbox over', () => {
         { text: 'older', color: 'none' },
         { text: 'old', color: 'blue' },
       ]);
+    });
+
+    describe('and whose text the server has taken', () => {
+      /** This tab's change, queued before it knew of the closed tab's text. */
+      async function takenUnder(changes: Partial<Row>) {
+        const stored = new Map<string, string>();
+        const first = openTab(stored, true, (tab) => tab.setReachable(false));
+        await first.executor.waitForInit();
+        void first.update('synced', changes).catch(() => {});
+        await vi.waitFor(() => expect(stored.size).toBe(1));
+        first.executor.dispose();
+        taken = { text: 'taken' };
+        const next = openTab(stored, true, (tab) => tab.setReachable(false));
+        await next.executor.waitForInit();
+        return { stored, next };
+      }
+
+      it('keeps that text, also once only this change is left', async () => {
+        const { stored, next } = await takenUnder({ color: 'blue' });
+        const both = { text: 'taken', color: 'blue' };
+        expect(next.rows.get('synced')).toMatchObject(both);
+        // Its row was saved, and it is forgotten.
+        taken = null;
+        expect((await reload({ stored, next } as never)).rows.get('synced')).toMatchObject(both);
+      });
+
+      it('sends it as part of a row that is sent whole', async () => {
+        const { stored, next } = await takenUnder({ color: 'blue' });
+        reconnect(next);
+        await vi.waitFor(() => expect(stored.size).toBe(0));
+        expect(next.whole).toEqual([{ text: 'taken', color: 'blue' }]);
+      });
+
+      it('goes back to it from a change that is refused', async () => {
+        const { stored, next } = await takenUnder({ text: 'refused' });
+        void next.update('synced', { color: 'blue' }).catch(() => {});
+        await vi.waitFor(() => expect(stored.size).toBe(2));
+        next.refuse('refused');
+        reconnect(next);
+        await vi.waitFor(() => expect(stored.size).toBe(0));
+        expect(next.whole.at(-1)).toEqual({ text: 'taken', color: 'blue' });
+      });
     });
 
     it('drops two refused changes', async () => {

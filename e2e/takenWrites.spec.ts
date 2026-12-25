@@ -1,0 +1,278 @@
+import { expect, type Page, test } from './fixtures';
+import {
+  APP_LOAD_TIMEOUT,
+  card,
+  caretToEnd,
+  openNote,
+  seedNotes,
+  signUp,
+  waitForSyncedRow,
+} from './helpers';
+
+// Changes the server has taken, and whose rows the device has not saved yet (ADR 0007).
+
+const pinnedHeading = (page: Page) => page.getByRole('heading', { name: 'Pinned', exact: true });
+
+/** The account's only note, as the server has it. */
+const noteId = (page: Page) =>
+  page.evaluate(async () => {
+    const { notesCollection } = await import('/src/lib/collections.ts');
+    return String([...notesCollection.keys()][0]);
+  });
+
+const setPinned = (page: Page, isPinned: boolean) =>
+  page.evaluate(async (isPinned) => {
+    const { notesCollection } = await import('/src/lib/collections.ts');
+    const { setNotePinned } = await import('/src/lib/notes.ts');
+    setNotePinned([...notesCollection.keys()][0], isPinned);
+  }, isPinned);
+
+const accepted = (page: Page, text: string) =>
+  page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PATCH' &&
+      response.ok() &&
+      (response.request().postData() ?? '').includes(text),
+  );
+
+/** Whether this tab, of those open for its account, is the one that keeps the queue. */
+const keepsQueue = (page: Page) =>
+  page.evaluate(async () => {
+    const { getSyncStatus } = await import('/src/lib/syncStatus.ts');
+    return !getSyncStatus().sharedTab;
+  });
+
+/**
+ * Waits until this tab has no change left to send, and none in the queue it may keep. Each one
+ * holds up the next for 30 seconds when its stream does not bring it back.
+ */
+const waitForQueue = (page: Page, timeout = 15_000) =>
+  expect
+    .poll(
+      () =>
+        page.evaluate(async () => {
+          const { getSyncStatus } = await import('/src/lib/syncStatus.ts');
+          const { getSignedInUser } = await import('/src/lib/auth.ts');
+          const { queuedWriteIds } = await import('/src/lib/localStore.ts');
+          const queued = getSyncStatus().sharedTab
+            ? []
+            : await queuedWriteIds(getSignedInUser().id);
+          return getSyncStatus().pending + queued.length;
+        }),
+      { timeout },
+    )
+    .toBe(0);
+
+/** The app closes, and opens again without a connection. */
+async function reopenOffline(page: Page) {
+  const reopened = await page.context().newPage();
+  await reopened.route('**/api/**', (route) => route.abort());
+  await page.close();
+  await reopened.goto('/');
+  return reopened;
+}
+
+/** The requests that change a note, from every tab from here on. */
+function watchWrites(page: Page) {
+  const sent: string[] = [];
+  page.context().on('request', (request) => {
+    if (request.method() === 'PATCH' && request.url().includes('/api/notes/'))
+      sent.push(request.postData() ?? '');
+  });
+  return sent;
+}
+
+test.beforeEach(({ isMobile }) => {
+  test.skip(isMobile, 'What the device keeps does not depend on the layout.');
+  test.slow();
+});
+
+test('a change the server took is not sent again over a newer one after a restart', async ({
+  page,
+}) => {
+  await signUp(page);
+  await seedNotes(page, ['Pinned here']);
+  await waitForSyncedRow(page, 'Pinned here');
+  const id = await noteId(page);
+  const token = await page.evaluate(() => localStorage.getItem('catch-auth-token'));
+
+  // The server takes the pin, whose stream does not bring it back.
+  await page.context().route('**/api/shapes/**', (route) => route.abort());
+  const taken = accepted(page, 'isPinned');
+  await setPinned(page, true);
+  await taken;
+  await waitForQueue(page);
+  const reopened = await page.context().newPage();
+  await page.close();
+
+  // Another device takes the pin off again.
+  const unpinned = await reopened.request.patch(`/api/notes/${id}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { isPinned: false },
+  });
+  expect(unpinned.ok()).toBe(true);
+
+  const sent = watchWrites(reopened);
+  await reopened.context().unroute('**/api/shapes/**');
+  await reopened.goto('/');
+  await expect(card(reopened, 'Pinned here')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(pinnedHeading(reopened)).toBeHidden({ timeout: 15_000 });
+  await reopened.waitForTimeout(2000);
+  expect(sent).toEqual([]);
+  await expect(pinnedHeading(reopened)).toBeHidden();
+});
+
+test('an edit the server has is kept when the note is next edited offline', async ({ page }) => {
+  await signUp(page);
+  await seedNotes(page, [{ title: 'Trip', body: 'AAA' }]);
+  await waitForSyncedRow(page, 'Trip');
+
+  // The server takes the edit, whose stream does not bring it back.
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  const before = await openNote(page, 'Trip');
+  await caretToEnd(before.getByText('AAA'));
+  const saved = accepted(page, 'BBB');
+  await page.keyboard.type(' BBB');
+  await saved;
+  await waitForQueue(page);
+
+  const reopened = await reopenOffline(page);
+  const after = await openNote(reopened, 'Trip');
+  await caretToEnd(after.getByText('AAA'));
+  await reopened.keyboard.type(' CCC');
+  await expect(
+    reopened.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ }),
+  ).toBeVisible();
+
+  const sent = reopened.waitForResponse(
+    (response) =>
+      response.request().method() === 'PATCH' &&
+      response.ok() &&
+      (response.request().postData() ?? '').includes('CCC'),
+    { timeout: 60_000 },
+  );
+  await reopened.unroute('**/api/**');
+  await reopened.evaluate(() => window.dispatchEvent(new Event('online')));
+  // The whole note is sent, so what it lacks is gone from the server's copy.
+  expect((await sent).request().postData()).toContain('AAA BBB CCC');
+});
+
+test('a change the server has is not sent again when its tab closes and another takes over', async ({
+  page,
+}) => {
+  await signUp(page);
+  await seedNotes(page, ['Pinned and unpinned']);
+  const tab = await page.context().newPage();
+  await tab.goto('/');
+  await expect(card(tab, 'Pinned and unpinned')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+
+  // The server takes the first tab's change, whose stream does not bring it back.
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  await setPinned(page, true);
+  await expect(pinnedHeading(tab)).toBeVisible({ timeout: 15_000 });
+  await setPinned(tab, false);
+  await expect(pinnedHeading(tab)).toBeHidden();
+  await waitForQueue(tab);
+
+  const sent = watchWrites(tab);
+  await page.close();
+  // The other tab takes over the queue, and by then would have sent what it found in it.
+  await expect.poll(() => keepsQueue(tab), { timeout: 20_000 }).toBe(true);
+  await waitForQueue(tab);
+  expect(sent).toEqual([]);
+  await expect(pinnedHeading(tab)).toBeHidden();
+});
+
+test('a tag and a reminder the server has show after a restart offline', async ({ page }) => {
+  await signUp(page);
+  await seedNotes(page, ['Dentist']);
+  await waitForSyncedRow(page, 'Dentist');
+  await page.evaluate(async () => {
+    const { createTag } = await import('/src/lib/tags.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    const tag = { name: 'Health', color: null, icon: null, parentId: null };
+    await createTag(getSignedInUser().id, tag).transaction.isPersisted.promise;
+  });
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  const startsAt = await page.evaluate(async () => {
+    const { notesCollection, tagsCollection } = await import('/src/lib/collections.ts');
+    const { setPrimaryTags } = await import('/src/lib/tags.ts');
+    const { setReminder } = await import('/src/lib/reminders.ts');
+    const [note] = [...notesCollection.values()];
+    setPrimaryTags([note.id], [...tagsCollection.keys()][0]);
+    const startsAt = '2036-05-04T09:30';
+    const timeZone = 'Europe/Helsinki';
+    setReminder(note, { startsAt, timeZone, floating: false, recurrence: null });
+    return startsAt;
+  });
+  await waitForQueue(page, 80_000);
+
+  const reopened = await reopenOffline(page);
+  await expect(card(reopened, 'Dentist')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  // What the page has as it opens: the phone's alarms are set from it.
+  const state = await reopened.evaluate(async () => {
+    const { notesCollection, noteTagsCollection, remindersCollection, tagsCollection } =
+      await import('/src/lib/collections.ts');
+    const { unsyncedChanges } = await import('/src/lib/accounts.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    const [id] = [...notesCollection.keys()];
+    return {
+      tag: tagsCollection.get(noteTagsCollection.get(id)?.primaryTagId)?.name,
+      startsAt: remindersCollection.get(id)?.startsAt,
+      // Signing out would lose nothing.
+      unsynced: await unsyncedChanges({ user: getSignedInUser() }),
+    };
+  });
+  expect(state).toEqual({ tag: 'Health', startsAt, unsynced: 0 });
+});
+
+test('a vault note’s edit is kept sealed, and shows once unlocked after a restart offline', async ({
+  page,
+}) => {
+  const password = 'correct horse battery';
+  await signUp(page);
+  await page.getByRole('button', { name: 'Open the vault' }).click();
+  const gate = page.getByRole('dialog', { name: 'Vault' });
+  await gate.getByLabel('Vault password').fill(password);
+  await gate.getByLabel('Repeat it').fill(password);
+  await gate.getByRole('button', { name: 'Create vault' }).click();
+  await gate.getByRole('button', { name: 'I have saved it' }).click();
+  await expect(page.getByRole('heading', { name: 'Vault', exact: true })).toBeVisible();
+  const save = (title: string) =>
+    page.evaluate(async (title) => {
+      const { createNote, updateNote } = await import('/src/lib/notes.ts');
+      const { vaultNotesCollection } = await import('/src/lib/collections.ts');
+      const { getSignedInUser } = await import('/src/lib/auth.ts');
+      const content = [{ type: 'heading', props: { level: 3 }, content: title }];
+      const [id] = [...vaultNotesCollection.keys()];
+      if (id) await updateNote(id, { content }).isPersisted.promise;
+      else
+        await createNote({ userId: getSignedInUser().id, vault: true, content }).transaction
+          .isPersisted.promise;
+    }, title);
+  await save('Sealed before');
+  await expect(card(page, 'Sealed before')).toBeVisible();
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  await save('Sealed after');
+  await expect(card(page, 'Sealed after')).toBeVisible();
+  await waitForQueue(page, 80_000);
+
+  // What the device keeps of it cannot be read.
+  const kept = await page.evaluate(async () => {
+    const { createOutboxStorage } = await import('/src/lib/localStore.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    return JSON.stringify(await createOutboxStorage(getSignedInUser().id).taken.all());
+  });
+  expect(kept).toContain('vaultNotes');
+  expect(kept).not.toContain('Sealed');
+
+  const reopened = await reopenOffline(page);
+  await reopened
+    .getByRole('button', { name: 'Open the vault' })
+    .click({ timeout: APP_LOAD_TIMEOUT });
+  const locked = reopened.getByRole('dialog', { name: 'Vault' });
+  await locked.getByLabel('Vault password').fill(password);
+  await locked.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(card(reopened, 'Sealed after')).toBeVisible();
+  await expect(card(reopened, 'Sealed before')).toBeHidden();
+});

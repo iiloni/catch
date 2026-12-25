@@ -12,8 +12,9 @@ import {
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
 import { checkCompatibility } from './compatibility';
-import { isPast, resumeState } from './shapeLog';
+import { isPast, type LogPosition, logPosition, resumeState } from './shapeLog';
 import { getSyncStatus, subscribeToSyncStatus } from './syncStatus';
+import type { SavedRows, TakenStore } from './takenWrites';
 
 /**
  * The device's copy of one user's synced data, a SQLite database that collections persist
@@ -22,6 +23,7 @@ import { getSyncStatus, subscribeToSyncStatus } from './syncStatus';
  */
 export type LocalDatabase = {
   persistence: PersistedCollectionPersistence;
+  rows: SavedRows;
   /** Closes and deletes the database. The page must reload afterwards. */
   destroy: () => Promise<void>;
 };
@@ -64,7 +66,13 @@ export function createOutboxStorage(userId: string | null): OutboxStorage {
 type OutboxStorage = StorageAdapter & {
   /** Rejects when the store cannot be opened. */
   open: () => Promise<void>;
+  /** The writes the server has taken, kept in the same store. Null where nothing is. */
+  taken: TakenStore | null;
 };
+
+/** How the library names a queued write, and this app one that the server has taken. */
+const QUEUED = 'tx:';
+const TAKEN = 'taken:';
 
 /**
  * The library's store keeps a connection the browser has closed, as it can under storage
@@ -72,6 +80,9 @@ type OutboxStorage = StorageAdapter & {
  * pass for sent, so this one opens it again, and rejects when it still cannot be read.
  */
 class IndexedDBOutbox extends IndexedDBAdapter {
+  /** Queued writes that have left. One stored again, with its rows corrected, would be resent. */
+  private readonly gone = new Set<string>();
+
   constructor(dbName: string, storeName: string) {
     super(dbName, storeName);
     // Calls that overlap share one connection: one nobody kept could never be closed, and would
@@ -117,6 +128,36 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     return this.read((store) => store.getAllKeys() as IDBRequest<string[]>);
   }
 
+  override async set(key: string, value: string) {
+    if (!this.gone.has(key)) await super.set(key, value);
+  }
+
+  override async delete(key: string) {
+    if (key.startsWith(QUEUED)) this.gone.add(key);
+    await super.delete(key);
+  }
+
+  readonly taken: TakenStore = {
+    take: async (id, value) => {
+      this.gone.add(QUEUED + id);
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      const store = await this['getStore']('readwrite');
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      await this['waitForWrite'](store, () => {
+        store.put(value, TAKEN + id);
+        store.delete(QUEUED + id);
+      });
+    },
+    all: async () => {
+      const keys = (await this.keys()).filter((key) => key.startsWith(TAKEN));
+      const kept = await Promise.all(
+        keys.map(async (key) => ({ id: key.slice(TAKEN.length), value: await this.get(key) })),
+      );
+      return kept.flatMap(({ id, value }) => (value === null ? [] : [{ id, value }]));
+    },
+    forget: (id) => this.delete(TAKEN + id),
+  };
+
   private read<T>(ask: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const attempt = async () => {
       // biome-ignore lint/complexity/useLiteralKeys: private.
@@ -155,8 +196,14 @@ export function queuedWriteIds(userId: string): Promise<string[]> {
       const outbox = request.result;
       try {
         const keys = outbox.transaction('transactions').objectStore('transactions').getAllKeys();
-        // The library keeps each write under `tx:<id>`.
-        keys.onsuccess = () => resolve(keys.result.map((key) => String(key).replace(/^tx:/, '')));
+        keys.onsuccess = () =>
+          resolve(
+            keys.result
+              .map(String)
+              // Not those the server has taken.
+              .filter((key) => key.startsWith(QUEUED))
+              .map((key) => key.slice(QUEUED.length)),
+          );
         keys.onerror = () => reject(keys.error);
       } catch (error) {
         reject(error);
@@ -185,6 +232,7 @@ async function removeBrowserDatabase(name: string) {
 
 class MemoryStorage implements OutboxStorage {
   open = async () => {};
+  readonly taken = null;
   private readonly entries = new Map<string, string>();
   get = async (key: string) => this.entries.get(key) ?? null;
   set = async (key: string, value: string) => void this.entries.set(key, value);
@@ -379,6 +427,9 @@ function saveInOrder(
       return [];
     }
   };
+
+  /** How far along the log the collection's saved rows are. */
+  return async (id: string) => logPosition(resumeState(await load?.(id)));
 }
 
 /** The collections' adapters, each made to save in order. The packages make one per schema version. */
@@ -387,7 +438,9 @@ function orderedAdapters(
   inTurn: SaveQueue,
   onUnread: (collectionId: string) => void,
 ) {
-  const ordered = new Set<PersistenceAdapter>();
+  type Position = () => Promise<LogPosition | null>;
+  const ordered = new Map<PersistenceAdapter, ReturnType<typeof saveInOrder>>();
+  const positions = new Map<string, Position>();
   const unsaved: Unsaved = { behind: new Set(), unread: new Set() };
   const resolve = (
     options: Parameters<
@@ -395,11 +448,20 @@ function orderedAdapters(
     >[0],
   ) => {
     const resolved = persistence.resolvePersistenceForCollection?.(options) ?? persistence;
-    if (!ordered.has(resolved.adapter)) saveInOrder(resolved.adapter, inTurn, unsaved, onUnread);
-    ordered.add(resolved.adapter);
+    const { adapter } = resolved;
+    const position = ordered.get(adapter) ?? saveInOrder(adapter, inTurn, unsaved, onUnread);
+    ordered.set(adapter, position);
+    positions.set(options.collectionId, () => position(options.collectionId));
     return resolved;
   };
-  return resolve;
+  const rows: SavedRows = {
+    savedPosition: async (id) => {
+      if (unsaved.unread.has(id)) throw new Error(`The device did not give the rows of ${id}.`);
+      return (await positions.get(id)?.()) ?? null;
+    },
+    isBehind: (id) => unsaved.behind.has(id) || unsaved.unread.has(id),
+  };
+  return { resolve, rows };
 }
 
 async function openBrowserDatabase(
@@ -451,12 +513,13 @@ async function openBrowserDatabase(
   coordinator.publish = () => {};
   const subscribe = coordinator.subscribe.bind(coordinator);
   coordinator.subscribe = (collectionId) => subscribe(collectionId, () => {});
-  const resolve = orderedAdapters(
+  const { resolve, rows } = orderedAdapters(
     persistence,
     (id, save) => navigator.locks.request(`${name}:${id}:save`, save),
     onUnread,
   );
   return {
+    rows,
     persistence: {
       ...persistence,
       coordinator,
@@ -500,9 +563,10 @@ async function openNativeDatabase(
     saving.set(id, saved);
     return saved;
   };
-  const resolve = orderedAdapters(persistence, inTurn, onUnread);
+  const { resolve, rows } = orderedAdapters(persistence, inTurn, onUnread);
   return {
     persistence: { ...persistence, resolvePersistenceForCollection: resolve },
+    rows,
     destroy: async () => {
       await connection.delete();
       await sqlite.closeConnection(name, false);
