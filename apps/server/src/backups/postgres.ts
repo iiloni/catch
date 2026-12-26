@@ -7,7 +7,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import { z } from 'zod';
 import type { DatabaseInfo } from './archive';
-import { BackupError } from './errors';
+import { BackupError, CommandError, RolledBackError } from './errors';
 
 // Each step opens its own connection instead of the server's pool: the CLI runs these with
 // no server, and a restore points one at a scratch database. It stays open until it is ended:
@@ -81,7 +81,9 @@ function run(command: string, args: string[], url: string) {
     child.on('close', (code) =>
       code === 0
         ? resolve()
-        : reject(new BackupError(`${command} failed: ${stderr.trim() || `exit code ${code}`}`)),
+        : reject(
+            new CommandError(`${command} failed: ${stderr.trim() || `exit code ${code}`}`, code),
+          ),
     );
   });
 }
@@ -223,16 +225,28 @@ export async function dropLeftScratch(url: string) {
 export async function restoreDatabase(
   url: string,
   dumpFile: string,
-  { workDir, migrationsFolder }: { workDir: string; migrationsFolder: string },
+  {
+    workDir,
+    migrationsFolder,
+    migrated,
+    beforeReplace,
+  }: {
+    workDir: string;
+    migrationsFolder: string;
+    /** Whether the live database has this build's schema already. */
+    migrated?: boolean;
+    /**
+     * Runs once the dump has proved good, just before the live rows are replaced, with the
+     * attachments whose files the new rows expect.
+     */
+    beforeReplace?: (attachments: string[]) => Promise<unknown>;
+  },
 ) {
   const scratchName = `catch_restore_${randomBytes(6).toString('hex')}`;
   const live = connect(url, scratchName);
   let scratchUrl = withDatabase(url, scratchName);
   let sandboxed = false;
   try {
-    // The server's database is migrated already. A new server's (the CLI on a fresh host)
-    // has no tables to restore into yet.
-    await migrate(drizzle(live), { migrationsFolder });
     try {
       const [role] = await live<{ superuser: boolean; powerful: boolean }[]>`
         SELECT rolsuper AS superuser,
@@ -269,14 +283,10 @@ export async function restoreDatabase(
     );
 
     const scratch = connect(scratchUrl);
-    let tables: string[];
+    let restored: string[];
     try {
       await migrate(drizzle(scratch), { migrationsFolder });
-      tables = await publicTables(live);
-      const restored = await publicTables(scratch);
-      if (tables.join() !== restored.join()) {
-        throw new BackupError('The backup’s tables do not match this version of Catch.');
-      }
+      restored = await publicTables(scratch);
     } finally {
       await scratch.end();
     }
@@ -295,6 +305,20 @@ export async function restoreDatabase(
       ],
       scratchUrl,
     );
+
+    const matchingTables = async () => {
+      const tables = await publicTables(live);
+      if (tables.join() !== restored.join()) {
+        throw new BackupError('The backup’s tables do not match this version of Catch.');
+      }
+      return tables;
+    };
+    if (migrated) await matchingTables();
+    await beforeReplace?.(await listedAttachments(scratchUrl));
+    // The server's database is migrated already. A new server's (the CLI on a fresh host)
+    // has no tables to restore into yet, and one that is behind is backed up as it is first.
+    await migrate(drizzle(live), { migrationsFolder });
+    const tables = await matchingTables();
     const clearFile = join(workDir, 'clear.sql');
     await writeFile(
       clearFile,
@@ -314,7 +338,13 @@ export async function restoreDatabase(
         dataFile,
       ],
       url,
-    );
+    ).catch((error: unknown) => {
+      // psql's code for giving up on a script, whose one transaction then never commits. After a
+      // lost connection, which has another code, nobody knows.
+      throw error instanceof CommandError && error.code === 3
+        ? new RolledBackError(error.message)
+        : error;
+    });
   } finally {
     await live
       .unsafe(`DROP DATABASE IF EXISTS "${scratchName}" WITH (FORCE)`)
@@ -328,13 +358,20 @@ export async function restoreDatabase(
   }
 }
 
-/** The attachments the database lists as uploaded, to tell which have no file on disk. */
+/**
+ * The attachments the database lists as uploaded, to tell which have no file on disk. In a scratch
+ * database even a column's type is up to the backup's author, and these ids become paths.
+ */
 export async function listedAttachments(url: string) {
   const sql = connect(url);
   try {
     const rows = await sql<{ id: string }[]>`
       SELECT id FROM attachments WHERE status = 'ready' AND deleted_at IS NULL`;
-    return rows.map((row) => row.id);
+    const ids = rows.map((row) => row.id);
+    if (!z.array(z.guid()).safeParse(ids).success) {
+      throw new BackupError('The backup’s attachments are damaged.');
+    }
+    return ids;
   } finally {
     await sql.end();
   }

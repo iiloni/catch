@@ -10,17 +10,23 @@ import {
   verifyArchive,
   writeArchive,
 } from './archive';
-import { BackupError } from './errors';
+import { BackupError, RolledBackError } from './errors';
 import {
   databaseInfo,
   dropLeftScratch,
   dumpDatabase,
   hasCatchData,
   latestKnownMigration,
-  listedAttachments,
   restoreDatabase,
 } from './postgres';
-import { type BackupConfig, clearStaleWork, freeBackupName, pruneBackups, workDir } from './store';
+import {
+  type BackupConfig,
+  clearStaleWork,
+  deleteBackup,
+  freeBackupName,
+  pruneBackups,
+  workDir,
+} from './store';
 
 // The database of a moment ago is kept before each restore; these are for undoing one.
 const SAFETY_BACKUPS_KEPT = 3;
@@ -89,9 +95,10 @@ export type RestoreOutcome = {
 };
 
 /**
- * Puts the server back to a backup. Attachment files go first and only add to the directory,
- * so if the database step fails nothing has been lost. Nothing may write to the database
- * meanwhile: the server refuses requests during a restore, and the CLI runs with it stopped.
+ * Puts the server back to a backup, or fails and leaves its data as it was. Attachment files go
+ * in before the rows and only add to the directory: whenever this is stopped, the rows that are
+ * there have theirs. Nothing may write to the database meanwhile: the server refuses requests
+ * during a restore, and the CLI runs with it stopped.
  */
 export async function restoreBackup(config: BackupConfig, path: string): Promise<RestoreOutcome> {
   const archive = await verifyArchive(path);
@@ -108,12 +115,14 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
     console.error('Could not remove what an interrupted restore left', error),
   );
 
-  let safetyBackup: string | null = null;
-  if (await hasCatchData(config.databaseUrl)) {
+  const hasData = await hasCatchData(config.databaseUrl);
+  let migrated = false;
+  if (hasData) {
     // A restore fills the tables that are there. Under a database a newer Catch has
     // migrated, that would leave this version's rows in that version's schema, with its
     // data migrations never applied to them.
     const { latestMigration } = await databaseInfo(config.databaseUrl);
+    migrated = latestMigration === known;
     if ((latestMigration ?? 0) > known) {
       throw new BackupError(
         'This server’s database was migrated by a newer version of Catch than the one ' +
@@ -121,18 +130,41 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
           '(see “Going back after a bad update” in docs/backups.md).',
       );
     }
-    safetyBackup = await createBackup(config, { kind: 'pre-restore', includeAttachments: false });
   }
 
+  let safetyBackup: string | null = null;
+  let missingAttachments = 0;
   const work = await workDir(config.backupsDir);
   try {
-    if (manifest.attachments.included) await extractAttachments(archive, config.attachmentsDir);
     const dumpFile = join(work, DATABASE);
     await extractFile(archive, DATABASE, dumpFile);
     await restoreDatabase(config.databaseUrl, dumpFile, {
       workDir: work,
       migrationsFolder: config.migrationsFolder,
+      migrated,
+      // Only once the backup has proved good: one that fails must not push out the copies from
+      // before the restores that worked.
+      beforeReplace: async (attachments) => {
+        if (manifest.attachments.included) await extractAttachments(archive, config.attachmentsDir);
+        for (const id of attachments) {
+          const file = await stat(join(config.attachmentsDir, id)).catch(() => null);
+          if (!file?.isFile()) missingAttachments += 1;
+        }
+        if (hasData) {
+          safetyBackup = await createBackup(config, {
+            kind: 'pre-restore',
+            includeAttachments: false,
+          });
+        }
+      },
     });
+  } catch (error) {
+    // That copy is of what is still there, and would count against those from earlier restores.
+    // Where the tables were migrated on the way, it is the only one from before that.
+    if (safetyBackup && migrated && error instanceof RolledBackError) {
+      await deleteBackup(config.backupsDir, safetyBackup).catch(() => {});
+    }
+    throw error;
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -141,11 +173,5 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
   await pruneBackups(config.backupsDir, 'pre-restore', SAFETY_BACKUPS_KEPT).catch(
     (error: unknown) => console.error('Could not remove older backups', error),
   );
-
-  let missingAttachments = 0;
-  for (const id of await listedAttachments(config.databaseUrl)) {
-    const file = await stat(join(config.attachmentsDir, id)).catch(() => null);
-    if (!file?.isFile()) missingAttachments += 1;
-  }
   return { manifest, safetyBackup, missingAttachments };
 }

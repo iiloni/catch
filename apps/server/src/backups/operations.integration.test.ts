@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   mkdir,
   mkdtemp,
@@ -16,6 +16,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migrationsFolder } from '../db/migrations';
+import { writeArchive } from './archive';
 import { backUpBeforeUpdate } from './beforeUpdate';
 import { createBackup, restoreBackup } from './operations';
 import { dropLeftScratch, restoreDatabase } from './postgres';
@@ -425,4 +426,79 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       })
       .toEqual([]);
   }, 30_000);
+
+  /** An archive around a dump that is none, with all its checksums right. */
+  async function nonsense() {
+    const dumpFile = join(dir, 'nonsense');
+    await writeFile(dumpFile, 'nonsense');
+    const path = join(dir, `nonsense-${randomUUID()}.zip`);
+    await writeArchive(path, {
+      kind: 'manual',
+      createdAt: new Date(),
+      appVersion: null,
+      secret: 'a-secret',
+      database: {
+        postgres: '17',
+        migrations: 1,
+        latestMigration: 1,
+        users: 1,
+        notes: 1,
+        attachments: 0,
+      },
+      dumpFile,
+      attachments: null,
+    });
+    return path;
+  }
+
+  it('keeps the copies from before earlier restores when a restore fails', async () => {
+    const name = await createBackup(config, databaseOnly);
+    await restoreBackup(config, at(name));
+    const kept = await safetyBackups();
+    expect(kept).toHaveLength(1);
+    // Damaged where only loading it shows.
+    const bad = await nonsense();
+    for (let i = 0; i < 3; i++)
+      await expect(restoreBackup(config, bad)).rejects.toThrow(/pg_restore failed/);
+    expect(await safetyBackups()).toEqual(kept);
+    // Refused halfway through replacing the rows, which are then still the same as before.
+    await rename('later');
+    await sql`ALTER TABLE notes ADD CONSTRAINT broken CHECK (false) NOT VALID`;
+    try {
+      for (let i = 0; i < 3; i++)
+        await expect(restoreBackup(config, at(name))).rejects.toThrow(/psql failed/);
+    } finally {
+      await sql`ALTER TABLE notes DROP CONSTRAINT broken`;
+    }
+    expect(await notes()).toEqual(['later']);
+    expect(await safetyBackups()).toEqual(kept);
+  }, 90_000);
+
+  it('makes no safety backup for a restore onto tables that do not match', async () => {
+    const name = await createBackup(config, databaseOnly);
+    await sql`CREATE TABLE operators_own (a int)`;
+    try {
+      await expect(restoreBackup(config, at(name))).rejects.toThrow(/tables do not match/);
+    } finally {
+      await sql`DROP TABLE operators_own`;
+    }
+    expect(await safetyBackups()).toEqual([]);
+  }, 30_000);
+
+  it('refuses a backup whose attachments are not named by an id', async () => {
+    const database = `catch_test_${suffix}_harm`;
+    databases.push(database);
+    await admin.unsafe(`CREATE DATABASE "${database}"`);
+    const harm = connect(urlOf(database));
+    await migrate(drizzle(harm), { migrationsFolder });
+    await harm`CREATE TABLE named (id text, status text, deleted_at timestamptz)`;
+    await harm`INSERT INTO named VALUES ('../outside', 'ready', NULL)`;
+    await harm`DROP TABLE attachments CASCADE`;
+    await harm`ALTER TABLE named RENAME TO attachments`;
+    await harm.end();
+    const name = await createBackup({ ...config, databaseUrl: urlOf(database) }, databaseOnly);
+    await expect(restoreBackup(config, at(name))).rejects.toThrow(/attachments are damaged/);
+    expect(await notes()).toEqual(['kept']);
+    expect(await safetyBackups()).toEqual([]);
+  }, 60_000);
 });
