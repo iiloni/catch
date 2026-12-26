@@ -1,5 +1,5 @@
 import type { BackupOverview, BackupSchedule } from '@catch/shared';
-import { backupDueDate, localDateTime } from '@catch/shared';
+import { backupDay, backupDueDate, latestBackupDay } from '@catch/shared';
 import { eq } from 'drizzle-orm';
 import type { AuthSession } from '../auth';
 import { db } from '../db/client';
@@ -134,11 +134,18 @@ export async function restorableBackup(name: string) {
 
 export async function saveSchedule(schedule: BackupSchedule, now = new Date()) {
   const previous = await readSchedule(backupConfig.backupsDir);
-  const local = localDateTime(now, schedule.timeZone);
-  // Turning the schedule on, or moving its time, after today's time has passed starts it
-  // tomorrow rather than at once.
-  const lastRunDate = local.time >= schedule.time ? local.date : previous.lastRunDate;
-  await writeSchedule(backupConfig.backupsDir, { schedule, lastRunDate });
+  const before = previous.schedule;
+  const moved =
+    (schedule.enabled && !before.enabled) ||
+    schedule.time !== before.time ||
+    schedule.timeZone !== before.timeZone;
+  // Turning the schedule on, or moving its time, starts it the next time that time comes rather
+  // than at once. Any other change leaves a backup that is still due due.
+  const latest = latestBackupDay(schedule, now);
+  // Today's has run already when its time moves to later today.
+  const ranToday = previous.ran && previous.lastRunDate === backupDay(schedule, now).date;
+  const state = moved && !ranToday ? { lastRunDate: latest, ran: false } : previous;
+  await writeSchedule(backupConfig.backupsDir, { ...state, schedule });
 }
 
 async function runDueBackup() {
@@ -146,7 +153,7 @@ async function runDueBackup() {
   const due = backupDueDate(state.schedule, state.lastRunDate, new Date());
   if (!due || isBusy()) return;
   // Recorded first, so a backup that fails is reported once rather than retried each minute.
-  await writeSchedule(backupConfig.backupsDir, { ...state, lastRunDate: due });
+  await writeSchedule(backupConfig.backupsDir, { ...state, lastRunDate: due, ran: true });
   const name = await runBackup('scheduled', state.schedule.includeAttachments, state.schedule.keep);
   console.log(`Scheduled backup saved as ${name}`);
 }

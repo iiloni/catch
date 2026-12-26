@@ -2,8 +2,8 @@ import { type BackupItem, DEFAULT_BACKUP_SCHEDULE } from '@catch/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../db/client';
 import { createBackup, type RestoreOutcome, restoreBackup } from './operations';
-import { backupOverview, isBusy, runBackup, runRestore } from './service';
-import { destinationStatus, listBackups } from './store';
+import { backupOverview, isBusy, runBackup, runRestore, saveSchedule } from './service';
+import { destinationStatus, listBackups, readSchedule, writeSchedule } from './store';
 
 vi.mock('../linkPreviews', () => ({ resumePendingPreviews: vi.fn(async () => undefined) }));
 vi.mock('./operations', () => ({ createBackup: vi.fn(), restoreBackup: vi.fn() }));
@@ -11,7 +11,12 @@ vi.mock('./store', async (actual) => ({
   ...(await actual<typeof import('./store')>()),
   listBackups: vi.fn(),
   destinationStatus: vi.fn(),
-  readSchedule: vi.fn(async () => ({ schedule: DEFAULT_BACKUP_SCHEDULE, lastRunDate: null })),
+  readSchedule: vi.fn(async () => ({
+    schedule: DEFAULT_BACKUP_SCHEDULE,
+    lastRunDate: null,
+    ran: false,
+  })),
+  writeSchedule: vi.fn(async () => {}),
 }));
 
 function deferred<T>() {
@@ -97,4 +102,38 @@ it('does not call a restore that is done a failure when the admin cannot stay si
   logged.mockRestore();
   vi.mocked(listBackups).mockResolvedValueOnce([]);
   expect((await backupOverview()).lastRestore).toMatchObject({ error: null });
+});
+
+describe('the daily schedule', () => {
+  const schedule = { ...DEFAULT_BACKUP_SCHEDULE, enabled: true, time: '23:30' };
+
+  it('starts the next time its time comes, and never twice in a day', async () => {
+    const saved = async (
+      before: Partial<typeof schedule>,
+      lastRunDate: string | null,
+      at: string,
+      ran = true,
+    ) => {
+      vi.mocked(readSchedule).mockResolvedValueOnce({
+        schedule: { ...schedule, ...before },
+        lastRunDate,
+        ran,
+      });
+      await saveSchedule(schedule, new Date(at));
+      return vi.mocked(writeSchedule).mock.lastCall![1].lastRunDate;
+    };
+    // Turned on in the morning: due tonight, and not for the night before.
+    expect(await saved({ enabled: false }, null, '2026-10-05T08:00:00Z')).toBe('2026-10-04');
+    expect(await saved({ enabled: false }, '2026-01-01', '2026-10-05T23:45:00Z')).toBe(
+      '2026-10-05',
+    );
+    // Moved to tonight after today's has run.
+    expect(await saved({ time: '03:00' }, '2026-10-05', '2026-10-05T08:00:00Z')).toBe('2026-10-05');
+    // Turned on at 08:00 with a time that had passed, then moved to tonight: none has run today.
+    expect(await saved({ time: '03:00' }, '2026-10-05', '2026-10-05T08:01:00Z', false)).toBe(
+      '2026-10-04',
+    );
+    // Another change leaves last night's, which was missed, due.
+    expect(await saved({ keep: 3 }, '2026-10-03', '2026-10-05T08:00:00Z')).toBe('2026-10-03');
+  });
 });
