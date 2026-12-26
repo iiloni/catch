@@ -172,4 +172,13 @@ describe('API compatibility gate', () => {
       API_PROTOCOL_HEADER.toLowerCase(),
     );
   });
+
+  it('lets the Android app read when a failed answer says to come back', async () => {
+    const response = await app.request('/api/compatibility', {
+      headers: { Origin: 'https://localhost' },
+    });
+    expect(response.headers.get('Access-Control-Expose-Headers')?.toLowerCase()).toContain(
+      'retry-after',
+    );
+  });
 });

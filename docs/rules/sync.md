@@ -41,6 +41,12 @@ schema to `packages/shared`, add a shape route with a user filter and a column a
 write routes that return `{ txid }` (and are safe to replay), then add a persisted collection.
 If clients write to it, add it to `writableCollections` and `send()` in `collections.ts`.
 
+**Write to a synced table only inside `db.transaction`**, a single statement and a background job too.
+Postgres 16 and later can send a commit to Electric up to about 20 seconds late on a quiet server, until
+the release after 17.12 and 18.7. `db/walNudge.ts` checks 250 ms after each transaction, and wakes
+Postgres if it is behind. No other write is covered, such as a
+restore's, which `psql` makes. Make no outside request while a transaction is open.
+
 ## Collections
 
 - Electric rows skip the collection's Zod schema, so column types that need parsing (such as
@@ -51,6 +57,9 @@ If clients write to it, add it to `writableCollections` and `send()` in `collect
   `src/lib/outboxLeader.ts` (which wraps two private methods of the outbox library),
   `src/lib/takenWrites.ts` and `src/lib/shapeLog.ts` (which draw over its synced rows and wrap its
   sync) and route files so upgrades stay contained.
+- A new collection takes its shape's options from `streamOf`, which has a stream that failed try again
+  (`shapeRetry.ts`, ADR 0007). Only a connection, the compatibility check or a stream that was away
+  itself may call `tryAgainSoon`: a table that syncs must not hurry one that keeps failing.
 - Every tab streams and saves rows by itself. `saveInOrder` (`localStore.ts`) keeps the saved rows
   those of the offset saved with them, which the taken writes rely on (ADR 0007). It marks that offset
   (`gapless`); one without a valid mark is not resumed from but downloaded anew. It needs every

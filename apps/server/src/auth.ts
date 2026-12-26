@@ -145,12 +145,15 @@ export const auth = betterAuth({
         after: async (user, context) => {
           const invite = inviteToken(context);
           if (invite !== null) await recordInvitedUser(invite, user.id);
-          await db.insert(schema.boardColumns).values(
-            BOARD_COLUMNS.map((column, index) => ({
-              ...column,
-              userId: user.id,
-              position: `a${index}`,
-            })),
+          // In a transaction for `walNudge.ts`, as every write to a synced table.
+          await db.transaction((tx) =>
+            tx.insert(schema.boardColumns).values(
+              BOARD_COLUMNS.map((column, index) => ({
+                ...column,
+                userId: user.id,
+                position: `a${index}`,
+              })),
+            ),
           );
         },
       },
