@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import {
   mkdir,
   mkdtemp,
@@ -11,6 +12,7 @@ import {
   statfs,
   writeFile,
 } from 'node:fs/promises';
+import { type AddressInfo, createConnection, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { drizzle } from 'drizzle-orm/postgres-js';
@@ -22,12 +24,16 @@ import { DATABASE, extractFile, openArchive, writeArchive } from './archive';
 import { backUpBeforeUpdate, finishUpdate } from './beforeUpdate';
 import { directoryBesideDatabase } from './databaseDisk';
 import { createBackup, restoreBackup } from './operations';
-import { dropLeftScratch, restoreDatabase } from './postgres';
+import { databaseInfo, dropLeftScratch, restoreDatabase } from './postgres';
 import { type BackupConfig, listBackups } from './store';
 
 vi.mock('./databaseDisk', async (actual) => {
   const module = await actual<typeof import('./databaseDisk')>();
   return { ...module, directoryBesideDatabase: vi.fn(module.directoryBesideDatabase) };
+});
+vi.mock('./postgres', async (actual) => {
+  const module = await actual<typeof import('./postgres')>();
+  return { ...module, restoreDatabase: vi.fn(module.restoreDatabase) };
 });
 vi.mock('./lockTimeout', () => ({ LOCK_TIMEOUT_MS: 2000 }));
 vi.mock('node:fs/promises', async (actual) => {
@@ -473,8 +479,155 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     expect(await scratch()).toEqual([]);
   }, 40_000);
 
+  /** Another way to this file's database, which can be cut without touching Postgres itself. */
+  async function proxied() {
+    const real = new URL(config.databaseUrl);
+    const sockets: Socket[] = [];
+    const proxy = createServer((client) => {
+      const server = createConnection(Number(real.port || 5432), real.hostname);
+      for (const socket of [client, server]) sockets.push(socket.on('error', () => {}));
+      client.pipe(server).pipe(client);
+    }).listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const url = new URL(real);
+    url.hostname = '127.0.0.1';
+    url.port = String((proxy.address() as AddressInfo).port);
+    const cut = () => {
+      proxy.close();
+      for (const socket of sockets) socket.destroy();
+    };
+    return { url: url.href, cut };
+  }
+  async function dumped(name: string) {
+    const workDir = await mkdtemp(join(dir, 'work-'));
+    const dumpFile = join(workDir, DATABASE);
+    await extractFile(await openArchive(at(name)), DATABASE, dumpFile);
+    return { workDir, dumpFile };
+  }
+
+  it.each(['restore', 'query'])(
+    'ends when Postgres goes away while a %s waits for it',
+    async (kind) => {
+      const { workDir, dumpFile } = await dumped(await createBackup(config, databaseOnly));
+      await rename('later');
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { url, cut } = await proxied();
+      const holder = await hold('LOCK TABLE drizzle.__drizzle_migrations IN ACCESS EXCLUSIVE MODE');
+      try {
+        const outcome = (
+          kind === 'restore'
+            ? restoreDatabase(url, dumpFile, { workDir, migrationsFolder, migrated: true })
+            : databaseInfo(url)
+        ).then(
+          () => 'done',
+          () => 'failed',
+        );
+        const waiting = () => admin`
+          SELECT 1 FROM pg_locks JOIN pg_database ON pg_database.oid = database
+          WHERE datname = ${databases[0]!} AND NOT granted`;
+        await expect
+          .poll(async () => (await waiting()).length, { timeout: 15_000, interval: 50 })
+          .toBe(1);
+        cut();
+        const never = new Promise((resolve) => setTimeout(resolve, 12_000, 'still running'));
+        expect(await Promise.race([outcome, never])).toBe('failed');
+      } finally {
+        cut();
+        await holder.end();
+        logged.mockRestore();
+      }
+      expect(await notes()).toEqual(['later']);
+      // Nobody could clear up after the restore. The next look does.
+      await expect
+        .poll(
+          async () => {
+            await dropLeftScratch(config.databaseUrl);
+            return scratch();
+          },
+          { timeout: 10_000 },
+        )
+        .toEqual([]);
+    },
+    60_000,
+  );
+
+  /** Notes that take a while to load, for the search index. */
+  const fillWords = (rows: number) => sql`
+    INSERT INTO notes (id, user_id, content, search_text, position)
+    SELECT gen_random_uuid(), 'ada', '[]'::jsonb,
+      (SELECT string_agg(md5(n::text || word), ' ') FROM generate_series(1, 40) AS word), 'a' || n
+    FROM generate_series(1, ${rows}::int) AS n`;
+
+  it('never takes a scratch database that is loading after the connection naming it was cut', async () => {
+    await fillWords(8000);
+    const { workDir, dumpFile } = await dumped(await createBackup(config, databaseOnly));
+    await sql`DELETE FROM notes WHERE id <> ${NOTE}`;
+    await rename('later');
+    let restoring = true;
+    let looks = 0;
+    const loading = async () =>
+      (
+        await admin`
+          SELECT datname AS name FROM pg_stat_activity
+          WHERE state = 'active' AND datname LIKE 'catch_restore_%' AND query LIKE 'COPY%'
+            AND datname IN (SELECT application_name FROM pg_stat_activity
+              WHERE datname = ${databases[0]!})`
+      )[0]?.name as string | undefined;
+    const cutAndLook = async () => {
+      let name: string | undefined;
+      while (restoring && !name) name = await loading();
+      // Only that one, which says whose copy it is. The dump goes on loading. It comes back when it
+      // is next used, which the look must not have to wait for.
+      const cut = await admin`
+        SELECT pg_terminate_backend(pid, 1000) AS done FROM pg_stat_activity
+        WHERE datname = ${databases[0]!} AND application_name = ${name ?? ''}`;
+      expect(cut).toEqual([{ done: true }]);
+      do {
+        await dropLeftScratch(config.databaseUrl);
+        looks += 1;
+      } while (restoring);
+    };
+    const restored = restoreDatabase(config.databaseUrl, dumpFile, { workDir, migrationsFolder })
+      .then(
+        () => 'restored',
+        (error: Error) => error.message,
+      )
+      .finally(() => {
+        restoring = false;
+      });
+    const [outcome] = await Promise.all([restored, cutAndLook()]);
+    expect(looks).toBeGreaterThan(0);
+    expect(outcome).toBe('restored');
+    expect(await sql`SELECT 1 FROM notes`).toHaveLength(8001);
+    expect(await scratch()).toEqual([]);
+  }, 60_000);
+
+  it('has Postgres let go of a scratch database soon after what loads it is gone', async () => {
+    const { workDir, dumpFile } = await dumped(await createBackup(config, databaseOnly));
+    // Only a lost network shows it, so this reads what any session in that database starts with.
+    const found: unknown[] = [];
+    await restoreDatabase(config.databaseUrl, dumpFile, {
+      workDir,
+      migrationsFolder,
+      beforeReplace: async () => {
+        found.push(
+          ...(await admin`
+            SELECT setconfig FROM pg_db_role_setting JOIN pg_database ON pg_database.oid = setdatabase
+            JOIN pg_stat_activity AS live ON live.application_name = pg_database.datname
+            WHERE live.datname = ${databases[0]!}`),
+        );
+      },
+    });
+    expect(found).toEqual([
+      {
+        setconfig: expect.arrayContaining(['tcp_keepalives_idle=20', 'tcp_user_timeout=50000']),
+      },
+    ]);
+  }, 30_000);
+
   it('clears up after a killed restore at the next start, but not one still under way', async () => {
     const [left, used] = ['a', 'b'].map((id) => `catch_restore_${id}${suffix.slice(1)}`);
+    let monitor: postgres.Sql | undefined;
     for (const name of [left, used]) {
       await admin.unsafe(`CREATE ROLE "${name}"`);
       await admin.unsafe(`CREATE DATABASE "${name}" OWNER "${name}"`);
@@ -486,9 +639,13 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     const restoring = postgres(serverUrl, { max: 1, connection: { application_name: used! } });
     try {
       await restoring`SELECT 1`;
+      // Someone else's connection to one, such as a monitor's, does not make it one in use.
+      monitor = connect(urlOf(left!));
+      await monitor`SELECT 1`;
       await dropLeftScratch(url.toString());
       expect(await scratch()).toEqual([used, used]);
     } finally {
+      await monitor?.end();
       await restoring.end();
     }
     await expect
@@ -599,6 +756,17 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
   const free = (megabytes: number) =>
     vi.mocked(statfs).mockResolvedValue({ bavail: megabytes, bsize: MB, blocks: 1000 } as never);
 
+  /** The most that a refused restore says it needs, in MB. */
+  const namedRoom = async (restoring: Promise<unknown>) => {
+    const refusal = await restoring.then(
+      () => 'restored',
+      (error: Error) => error.message,
+    );
+    const named = /(\d+) MB of free space/.exec(refusal);
+    expect(refusal).toMatch(/MB of free space/);
+    return Number(named?.[1]);
+  };
+
   it('does not start a restore that the disk has no room for', async () => {
     await writeFile(file(), Buffer.alloc(64 * MB));
     const name = await createBackup(config, everything);
@@ -635,7 +803,8 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     expect(await scratch()).toEqual([]);
     // Checked again once the scratch database is there, of more than 8 MB: beside the safety backup
     // the rest takes four times that.
-    vi.mocked(statfs).mockResolvedValueOnce({ bavail: 1000, bsize: MB } as never);
+    for (let atFirst = 0; atFirst < 2; atFirst++)
+      vi.mocked(statfs).mockResolvedValueOnce({ bavail: 1000, bsize: MB } as never);
     vi.mocked(statfs).mockResolvedValue({ bavail: size! + (30 + 32) * MB, bsize: 1 } as never);
     await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
     expect(await scratch()).toEqual([]);
@@ -685,23 +854,47 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     }
   }, 60_000);
 
-  it('stops when the rows take so much room as text that the rest would not fit', async () => {
+  it('does not start a restore whose text would not fit once it is written out', async () => {
     // Postgres keeps such text compressed, so the size of the database does not tell.
-    await rename('lorem '.repeat(11 * MB));
+    await sql`UPDATE notes SET content = to_jsonb(repeat('lorem ', ${11 * MB}::int))`;
     const name = await createBackup(config, databaseOnly);
-    await rename('later');
-    const used = async () => {
-      const [work] = await readdir(at('.tmp'));
-      const file = work && (await stat(at(`.tmp/${work}/data.sql`)).catch(() => null));
-      return file ? file.size : 0;
-    };
-    vi.mocked(statfs).mockImplementation(
-      async () => ({ bavail: 130 * MB - (await used()), bsize: 1 }) as never,
-    );
-    await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
-    expect(await scratch()).toEqual([]);
+    const { size } = (await openArchive(at(name))).manifest.database;
+    await sql`UPDATE notes SET content = '[]', search_text = 'later'`;
+    await sql`VACUUM FULL notes`;
+    // Enough for six times the size of the database, and for the safety backup and the margin.
+    const room = 7 * size! + 40 * MB;
+    expect(room).toBeLessThan(130 * MB);
+    vi.mocked(statfs).mockResolvedValue({ bavail: room, bsize: 1 } as never);
+    vi.mocked(restoreDatabase).mockClear();
+    const needed = await namedRoom(restoreBackup(config, at(name)));
+    expect(needed).toBeGreaterThan(66 + (5 * size!) / MB);
+    expect(restoreDatabase).not.toHaveBeenCalled();
     expect(await safetyBackups()).toEqual([]);
     expect(await notes()).toEqual(['later']);
+    // One more, as the live database may have grown a little since.
+    free(needed + 1);
+    await restoreBackup(config, at(name));
+    const [restored] = await sql`SELECT length(content #>> '{}') AS length FROM notes`;
+    expect(restored?.length).toBe(66 * MB);
+  }, 60_000);
+
+  it('stops writing the rows out when the disk fills up with something else meanwhile', async () => {
+    await fill(3000);
+    const { workDir, dumpFile } = await dumped(await createBackup(config, databaseOnly));
+    await rename('later');
+    const stages: string[] = [];
+    const restoring = restoreDatabase(config.databaseUrl, dumpFile, {
+      workDir,
+      migrationsFolder,
+      hasRoom: async (stage) => {
+        stages.push(stage);
+        if (stage === 'written') throw new Error('no more room');
+      },
+    });
+    await expect(restoring).rejects.toThrow('no more room');
+    expect(stages).toContain('loaded');
+    expect(await scratch()).toEqual([]);
+    expect(new Set(await notes())).toEqual(new Set(['later']));
   }, 60_000);
 
   /** The same backup as a release up to 0.8.8 made it, which did not note the size of its data. */
@@ -754,7 +947,9 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     expect((await stat(path)).size).toBeLessThan(live / 20);
     vi.mocked(statfs).mockResolvedValue({ bavail: 1.5 * live, bsize: 1 } as never);
     vi.mocked(statfs).mockClear();
-    await expect(restoreBackup(config, path)).rejects.toThrow(/about \d+ MB of free space/);
+    await expect(restoreBackup(config, path)).rejects.toThrow(
+      /between \d+ and \d+ MB of free space/,
+    );
     // Asked before and after the dump was unpacked, and not again for the loading.
     expect(statfs).toHaveBeenCalledTimes(2);
     expect(await scratch()).toEqual([]);
@@ -762,13 +957,51 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     expect(await notes()).toEqual(['later']);
   }, 60_000);
 
+  /**
+   * A disk with this much free before a restore, which its dump and what it loads then take: that
+   * twice, as Postgres logs it too.
+   */
+  function disk(bytes: number) {
+    vi.mocked(statfs).mockImplementation(async () => {
+      const [found] = await admin`
+        SELECT pg_database_size(found.oid) AS size FROM pg_database AS found
+        JOIN pg_stat_activity AS live ON live.application_name = found.datname
+        WHERE live.datname = ${databases[0]!}`.catch(() => []);
+      let written = 2 * Number(found?.size ?? 0);
+      for (const work of await readdir(at('.tmp')).catch(() => []))
+        for (const part of [DATABASE, 'data.sql'])
+          written += (await realStat(at(`.tmp/${work}/${part}`)).catch(() => null))?.size ?? 0;
+      return { bavail: Math.floor(bytes - written), bsize: 1 } as never;
+    });
+  }
+
+  it('names room that is enough also for a backup that does not say its size', async () => {
+    await fill(10_000);
+    const path = await unsized(await createBackup(config, databaseOnly));
+    await sql`DELETE FROM notes WHERE id <> ${NOTE}`;
+    await sql`VACUUM FULL notes`;
+    // Refused before it loads, and while or after it does.
+    for (const megabytes of [45, 115]) {
+      await rename('later');
+      disk(megabytes * MB);
+      const needed = await namedRoom(restoreBackup(config, path));
+      expect(needed).toBeGreaterThan(megabytes);
+      expect(await notes()).toEqual(['later']);
+      // One more, as the live database may have grown a little since.
+      disk((needed + 1) * MB);
+      await restoreBackup(config, path);
+      expect(await sql`SELECT 1 FROM notes`).toHaveLength(10_001);
+      await sql`DELETE FROM notes WHERE id <> ${NOTE}`;
+      await sql`VACUUM FULL notes`;
+    }
+    // Without room for even the dump, its rows cannot be counted.
+    free(31);
+    await expect(restoreBackup(config, path)).rejects.toThrow(/needs more than \d+ MB/);
+  }, 60_000);
+
   it('measures the data while it loads, and stops there', async () => {
     // Text to search through takes seconds to load.
-    await sql`
-      INSERT INTO notes (id, user_id, content, search_text, position)
-      SELECT gen_random_uuid(), 'ada', '[]'::jsonb,
-        (SELECT string_agg(md5(n::text || word), ' ') FROM generate_series(1, 40) AS word), 'a' || n
-      FROM generate_series(1, 15000) AS n`;
+    await fillWords(15_000);
     const live = await liveSize();
     const archive = await openArchive(at(await createBackup(config, databaseOnly)));
     const work = await mkdtemp(join(dir, 'work-'));

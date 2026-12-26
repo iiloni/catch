@@ -24,36 +24,49 @@ const LOST_CLIENT = {
   tcp_user_timeout: 50_000,
 };
 
-const settings = (set: 'SET' | 'SET LOCAL') =>
-  Object.entries({ lock_timeout: LOCK_TIMEOUT_MS, ...LOST_CLIENT })
+const settings = (set: string, values: Record<string, number>) =>
+  Object.entries(values)
     .map(([name, value]) => `${set} ${name} = ${value};\n`)
     .join('');
 
-const applySettings = (sql: postgres.Sql) => sql.unsafe(settings('SET'));
+const SESSION = { lock_timeout: LOCK_TIMEOUT_MS, ...LOST_CLIENT };
+const applySettings = (sql: postgres.Sql) => sql.unsafe(settings('SET', SESSION));
+
+/** What this server's connections are called, and those of the Postgres tools that it runs. */
+const NAME = 'catch-backup';
 
 // Each step opens its own connection instead of the server's pool: the CLI runs these with
 // no server, and a restore points one at a scratch database. It stays open until it is ended:
 // a restore's own says that its scratch database is in use (`dropLeftScratch`). The settings
 // follow in a statement: a pooler such as PgBouncer refuses a connection that starts with them.
 // One that was cut off starts anew without them, so they are applied again after a long wait.
-async function connect(url: string, name = 'catch-backup') {
+async function connect(url: string, name = NAME) {
   const target = new URL(url);
   // One in the URL would win over the name given here.
   target.searchParams.delete('application_name');
   const sql = postgres(target.href, {
     max: 1,
     max_lifetime: null,
+    // As in db/client.ts: cut off while it asks for them, it would stop the server.
+    fetch_types: false,
     onnotice: () => {},
     connection: { application_name: name },
   });
   try {
     await applySettings(sql);
   } catch (error) {
-    await sql.end();
+    await close(sql);
     throw error;
   }
   return sql;
 }
+
+/**
+ * Ends a connection within seconds. One that was cut off while it waited for an answer, and cannot
+ * connect again, would otherwise never say that it ended. The restore would never be over, and the
+ * server would turn everyone away until it was started again.
+ */
+const close = (sql: postgres.Sql) => sql.end({ timeout: 5 });
 
 /** The connection as libpq's environment, which keeps the password out of process arguments. */
 function connectionEnv(url: string): NodeJS.ProcessEnv {
@@ -66,6 +79,7 @@ function connectionEnv(url: string): NodeJS.ProcessEnv {
     PGUSER: decodeURIComponent(parsed.username),
     PGPASSWORD: decodeURIComponent(parsed.password),
     PGDATABASE: decodeURIComponent(parsed.pathname.slice(1)),
+    PGAPPNAME: NAME,
     ...(sslmode ? { PGSSLMODE: sslmode } : {}),
   };
 }
@@ -148,7 +162,7 @@ export async function hasCatchData(url: string) {
       SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS found`;
     return row?.found === true;
   } finally {
-    await sql.end();
+    await close(sql);
   }
 }
 
@@ -182,7 +196,7 @@ export async function databaseInfo(url: string): Promise<DatabaseInfo & { size: 
       size: await databaseSize(sql),
     };
   } finally {
-    await sql.end();
+    await close(sql);
   }
 }
 
@@ -209,7 +223,7 @@ export async function serverPlace(url: string) {
         current_setting('data_directory') AS "dataDirectory"`;
     return place ?? null;
   } finally {
-    await sql.end();
+    await close(sql);
   }
 }
 
@@ -252,7 +266,7 @@ export async function dumpDatabase(url: string, file: string, hasRoom?: () => Pr
 
 /**
  * The size of a dump's rows as text, which is read and not written anywhere. A dump is compressed,
- * and may hold sixty times its own size.
+ * and may hold a hundred times its own size.
  */
 export async function rowsAsText(url: string, file: string) {
   let bytes = 0;
@@ -277,6 +291,10 @@ async function publicTables(sql: postgres.Sql) {
  * (docs/backups.md). The parts are for when Postgres is on a disk of its own: `files` is the rows
  * as text, up to 1.25 times, and `database` the rest, up to 4.8 and then 3.1.
  *
+ * Text that repeats itself, as logs do, takes far less in the database than written out, which
+ * happens once. So the rows are counted, and where they take more than that, a restore asks for
+ * them and for `database` on top, of which such data took 5.1 and then 3.1 times.
+ *
  * `loading` asks for as much as `loaded` all along, for what is there by then. That stops a backup
  * that turns out larger than `start` was told while there is still room to spare.
  */
@@ -293,7 +311,9 @@ const SCRATCH = /^catch_restore_[0-9a-f]{12}$/;
 /**
  * Drops the scratch databases, and their roles, of restores that were killed before they could:
  * each is a whole copy of everyone's data. A restore under way holds a connection by the name of
- * its own, which other servers on the same Postgres are seen by too.
+ * its own, which other servers on the same Postgres are seen by too, and others to the scratch
+ * database, so that losing one of them does not make it look left behind. Anyone else's connection
+ * there, or one that a pooler keeps for later, does not make it one in use.
  */
 export async function dropLeftScratch(url: string) {
   const sql = await connect(url);
@@ -307,7 +327,11 @@ export async function dropLeftScratch(url: string) {
         WHERE (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
       ) AS found
       WHERE name LIKE 'catch_restore_%'
-        AND name NOT IN (SELECT application_name FROM pg_stat_activity WHERE application_name IS NOT NULL)
+        AND NOT EXISTS (
+          SELECT FROM pg_stat_activity
+          WHERE application_name = name
+            OR datname = name AND application_name = ${NAME}
+              AND (state IS DISTINCT FROM 'idle' OR state_change > now() - interval '1 minute'))
       ORDER BY database DESC`;
     for (const { name, database } of left) {
       if (!SCRATCH.test(name)) continue;
@@ -318,7 +342,7 @@ export async function dropLeftScratch(url: string) {
       );
     }
   } finally {
-    await sql.end();
+    await close(sql);
   }
 }
 
@@ -365,6 +389,7 @@ export async function restoreDatabase(
   const live = await connect(url, scratchName);
   let scratchUrl = withDatabase(url, scratchName);
   let sandboxed = false;
+  let scratch: postgres.Sql | undefined;
   try {
     try {
       const [role] = await live<{ superuser: boolean; powerful: boolean }[]>`
@@ -387,6 +412,9 @@ export async function restoreDatabase(
       await live.unsafe(
         `CREATE DATABASE "${scratchName}"${sandboxed ? ` OWNER "${scratchName}"` : ''}`,
       );
+      // For the Postgres tools, which set none of these. One that is cut off would count as using
+      // it for two hours.
+      await live.unsafe(settings(`ALTER DATABASE "${scratchName}" SET`, LOST_CLIENT));
     } catch (error) {
       if (error instanceof BackupError) throw error;
       throw new BackupError(
@@ -395,6 +423,14 @@ export async function restoreDatabase(
         }`,
       );
     }
+    // Held from here on, beside the one that has its name (`dropLeftScratch`).
+    scratch = await connect(scratchUrl).catch((error: unknown) => {
+      throw new BackupError(
+        `Restoring needs a scratch database, which turned the server away: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
     let loaded = 0;
     let measuring = false;
     const roomToLoad = () => {
@@ -421,18 +457,13 @@ export async function restoreDatabase(
       roomToLoad,
     );
 
-    const scratch = await connect(scratchUrl);
-    let restored: string[];
-    let size: number;
-    try {
-      await migrate(drizzle(scratch), { migrationsFolder });
-      restored = await publicTables(scratch);
-      // Now it is certain, also for a backup that does not say.
-      size = await databaseSize(scratch);
-      await hasRoom('loaded', size);
-    } finally {
-      await scratch.end();
-    }
+    // It had nothing to do for a while. One that was cut off meanwhile starts anew, without these.
+    await applySettings(scratch);
+    await migrate(drizzle(scratch), { migrationsFolder });
+    const restored = await publicTables(scratch);
+    // Now it is certain, also for a backup that does not say.
+    const size = await databaseSize(scratch);
+    await hasRoom('loaded', size);
 
     const dataFile = join(workDir, 'data.sql');
     await run(
@@ -471,7 +502,7 @@ export async function restoreDatabase(
     await writeFile(
       clearFile,
       [
-        settings('SET LOCAL'),
+        settings('SET LOCAL', SESSION),
         tables.length > 0 ? `TRUNCATE TABLE ${tables.join(', ')} CASCADE;\n` : '',
       ].join(''),
     );
@@ -497,6 +528,7 @@ export async function restoreDatabase(
         : error;
     });
   } finally {
+    if (scratch) await close(scratch);
     // What is wrong with the connection shows in the next statement, which says what is left behind.
     await applySettings(live).catch(() => {});
     await live
@@ -507,7 +539,7 @@ export async function restoreDatabase(
         .unsafe(`DROP ROLE IF EXISTS "${scratchName}"`)
         .catch((error: unknown) => console.error(`Could not drop role ${scratchName}`, error));
     }
-    await live.end();
+    await close(live);
   }
 }
 
@@ -526,6 +558,6 @@ export async function listedAttachments(url: string) {
     }
     return ids;
   } finally {
-    await sql.end();
+    await close(sql);
   }
 }

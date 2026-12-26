@@ -73,24 +73,32 @@ export async function clearStaleWork(backupsDir: string, now = Date.now()) {
 
 const NO_ROOM = 'There is not enough free space for this backup.';
 
-/** Refuses what would fill a disk, before it starts. What goes to the same disk counts together. */
+/**
+ * Refuses what would fill a disk, before it starts. What goes to the same disk counts together.
+ * The message gets the `named` amounts for the disk that is short, each with what always stays free:
+ * what has to be free to start again, which is more than `bytes` once part of the work is there.
+ */
 export async function requireRoom(
-  needs: readonly { dir: string; bytes: number }[],
-  message: (bytes: number) => string = () => NO_ROOM,
+  needs: readonly { dir: string; bytes: number; named?: readonly number[] }[],
+  message: (named: number[]) => string = () => NO_ROOM,
 ) {
-  const disks: { dev: number; blocks: number; free: number; bytes: number }[] = [];
-  for (const { dir, bytes } of needs) {
+  const disks: { dev: number; blocks: number; free: number; bytes: number; named: number[] }[] = [];
+  for (const { dir, bytes, named = [] } of needs) {
     const [{ dev }, { blocks, bavail, bsize }] = await Promise.all([stat(dir), statfs(dir)]);
     const free = bavail * bsize;
     // Subvolumes of one disk are different devices with the same space.
     const same = disks.find(
       (disk) => disk.dev === dev || (disk.blocks === blocks && disk.free === free),
     );
-    if (same) same.bytes += bytes;
-    else disks.push({ dev, blocks, free, bytes });
+    if (same) {
+      same.bytes += bytes;
+      same.named = same.named.map((amount, at) => amount + named[at]!);
+    } else disks.push({ dev, blocks, free, bytes, named: [...named] });
   }
-  for (const { free, bytes } of disks) {
-    if (free < bytes + SPACE_MARGIN) throw new NoRoomError(message(bytes + SPACE_MARGIN));
+  for (const { free, bytes, named } of disks) {
+    if (free < bytes + SPACE_MARGIN) {
+      throw new NoRoomError(message(named.map((amount) => amount + SPACE_MARGIN)));
+    }
   }
 }
 
