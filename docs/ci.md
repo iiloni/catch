@@ -225,6 +225,19 @@ Agents assign a reused PR to its author too. A branch still on a worktree placeh
    The checks from before approval can already be green, so a watch that starts before the new
    run does ends at once. CI has passed only when `validation` has.
 
+   After a push, wait until that push's CI run is listed before adding `merge on pass` or
+   `run e2e`:
+
+   ```bash
+   gh run list --workflow ci.yml --commit "$(git rev-parse HEAD)"
+   ```
+
+   Runs started together cancel each other, and the one that survives may be the push's, which
+   doesn't know about the label. If that happened, don't rerun the label's cancelled run: GitHub
+   counts a required check only from the workflow's newest run on the commit, and a rerun keeps
+   its old place. Remove the label, wait until the run that starts is listed, and add the label
+   again.
+
    Approval means the owner is done testing by hand, so the agent also stops the worktree's
    stack with `./scripts/dev.sh down` while CI runs. If a failure needs local work, it runs `up`
    again and `down` once that is finished.
@@ -259,7 +272,8 @@ new run that fails `validation`. A pass from before stays until that run reports
 auto-merge and make the PR a draft first. E2E continues if `run e2e` remains; remove both labels to
 stop requesting the full suite.
 Use **Re-run all jobs** to repeat the plan for the original event and labels without
-PR reuse. To force the full plan, apply `run e2e`. Adding `merge on pass` can reuse a
+PR reuse. If the commit has a newer CI run, that can't unblock the merge: remove and add the label
+instead (step 2 above). To force the full plan, apply `run e2e`. Adding `merge on pass` can reuse a
 completed full run for the same PR, head and exact merge commit. CI verifies that
 `check` and both E2E projects passed, whatever the draft's gate reported. If the merge
 commit changed or evidence is missing, CI runs fresh checks.

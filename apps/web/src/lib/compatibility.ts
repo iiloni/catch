@@ -26,18 +26,15 @@ export function checkCompatibility(force = false): Promise<void> {
       cache: 'no-store',
       signal: AbortSignal.timeout(10_000),
     });
-    // Servers released before protocol 1 have no gate. Never send them new writes.
-    if (response.status === 404) {
-      updateSyncStatus({ incompatibility: 'server-too-old' });
-    } else {
-      if (!response.ok) throw new Error('Could not check API compatibility');
-      const range = protocolRangeSchema.safeParse(await response.json());
-      // A malformed bootstrap response is retryable, never a Zod write-validation failure.
-      if (!range.success) throw new Error('Could not verify API compatibility');
-      updateSyncStatus({
-        incompatibility: protocolCompatibility(API_PROTOCOL_VERSION, range.data),
-      });
-    }
+    // Every server since protocol 1 has this route. Without it, this is a proxy whose server is
+    // restarting, or a server from before. Nothing is sent to either, and it is asked again.
+    if (!response.ok) throw new Error('Could not check API compatibility');
+    const range = protocolRangeSchema.safeParse(await response.json());
+    // A malformed bootstrap response is retryable, never a Zod write-validation failure.
+    if (!range.success) throw new Error('Could not verify API compatibility');
+    updateSyncStatus({
+      incompatibility: protocolCompatibility(API_PROTOCOL_VERSION, range.data),
+    });
     checkedUntil = Date.now() + 60_000;
     // The server answers. A change still waiting says so itself once it has been tried.
     if (getSyncStatus().pending === 0) updateSyncStatus({ offline: false });

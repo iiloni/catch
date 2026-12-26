@@ -31,9 +31,10 @@ const ROLE_NAMES: Record<UserRole, string> = { user: 'User', admin: 'Admin' };
 type Props = {
   currentUserId: string;
   onAccessDenied: () => void;
+  onRoleChanged?: () => void;
 };
 
-export function UserManagement({ currentUserId, onAccessDenied }: Props) {
+export function UserManagement({ currentUserId, onAccessDenied, onRoleChanged }: Props) {
   const [query, setQuery] = useState({ search: '', offset: 0 });
   const [data, setData] = useState<UsersResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -83,6 +84,7 @@ export function UserManagement({ currentUserId, onAccessDenied }: Props) {
             users: current.users.map((row) => (row.id === updated.id ? updated : row)),
           },
       );
+      onRoleChanged?.();
       haptics.success();
       toast.success(
         `${account.name || account.email} is now ${role === 'admin' ? 'an admin' : 'a user'}`,

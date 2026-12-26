@@ -78,6 +78,34 @@ test('notes and queued changes survive a reload without the server, then sync', 
   await expectOnServer(browser, email, ['First', 'Queued']);
 });
 
+test('shows queued changes on a page that opens after a sign-out was cut short', async ({
+  page,
+  browser,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'The outbox does not depend on the layout.');
+  const email = await signUp(page);
+  await seedNotes(page, ['Synced before']);
+  await expect(card(page, 'Synced before')).toBeVisible();
+  await waitForSyncedRow(page, 'Synced before');
+  await page.route('**/api/**', (route) => route.abort());
+  await createNote(page, 'Still queued');
+  await expect(page.getByRole('button', { name: 'Offline, 1 change waiting' })).toBeVisible();
+  // As a tab leaves it that closes between marking the account and forgetting it.
+  await page.evaluate(() => {
+    const { id } = JSON.parse(localStorage.getItem('catch-user') ?? '');
+    localStorage.setItem(`catch-account-removed:${id}`, 'true');
+  });
+  await page.reload();
+  await expect(card(page, 'Still queued')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Offline, 1 change waiting' })).toBeVisible();
+
+  await page.unroute('**/api/**');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(offlineIndicator(page)).toBeHidden();
+  await expectOnServer(browser, email, ['Synced before', 'Still queued']);
+});
+
 test('says it is offline while a change the server has waits to stream back', async ({
   page,
   browser,
