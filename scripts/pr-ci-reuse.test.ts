@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { e2eJobs, requiredJobs, reusableMainRun, reusablePrRun } from './pr-ci-reuse.ts';
 
@@ -67,7 +68,7 @@ test('a draft gate that passes before approval keeps its full run reusable', asy
   ];
   for (const [jobs, expected] of [
     [lookupFailed, 20],
-    [[...lookupFailed, result('changed E2E specs', 'failure')], null],
+    [[...lookupFailed, result('changed E2E specs (1)', 'failure')], null],
   ] as const) {
     assert.equal(
       await reusablePrRun(request, runs, async (id) => (id === 20 ? full : { jobs })),
@@ -173,7 +174,7 @@ test('a scoped run cannot supply a full pass or hide a failed selected job', asy
   const scoped = [
     { ...result('check'), steps: [result(marker, 'skipped')] },
     ...e2eJobs.map((name) => ({ ...result(name, 'skipped'), steps: [] })),
-    { ...result('changed E2E specs', 'failure'), steps: [] },
+    { ...result('changed E2E specs (1)', 'failure'), steps: [] },
   ];
   assert.equal(
     await reusablePrRun(request, runs, async (id) => ({ jobs: id === 30 ? scoped : fullJobs() })),
@@ -293,7 +294,7 @@ test('a matching tree needs the independently selected scope and every promised 
     ['web', requiredJobs],
     ['server', ['check', ...e2eJobs]],
     ['site', requiredJobs],
-    ['specs', ['check', 'changed E2E specs']],
+    ['specs', ['check', 'changed E2E specs (1)']],
   ] as const) {
     const marker = { ...gate, steps: [result(`${prefix} using ${scope} at ${mergeSha}`)] };
     const jobs = [marker, ...names.map((name) => result(name))];
@@ -302,6 +303,59 @@ test('a matching tree needs the independently selected scope and every promised 
     assert.equal(await mainRun([pr], [approved], jobs.slice(0, -1), scope), null);
     assert.equal(await mainRun([pr], [approved], [gate, ...fullJobs()], scope), 23);
   }
+});
+
+test('main reuses a spec-only run only when its one spec job passed', async () => {
+  const marker = { ...gate, steps: [result(`${prefix} using specs at ${mergeSha}`)] };
+  const reuse = (...specJobs: { name: string; status: string; conclusion: string | null }[]) =>
+    mainRun(
+      [pr],
+      [approved],
+      // Names and results as GitHub reported them for #210, in run 51740891383.
+      [
+        result('reuse'),
+        ...specJobs,
+        result('check'),
+        result('e2e (desktop)', 'skipped'),
+        result('e2e android (${{ matrix.shard }}/${{ strategy.job-total }})', 'skipped'),
+        result('e2e (android)', 'skipped'),
+        result('e2e desktop (${{ matrix.shard }}/${{ strategy.job-total }})', 'skipped'),
+        result('checks before approval'),
+        marker,
+        result('waiting for approval', 'skipped'),
+      ],
+      'specs',
+    );
+  const name = 'changed E2E specs (1)';
+  const second = 'changed E2E specs (2)';
+  assert.equal(await reuse(result(name)), 23);
+  assert.equal(await reuse(), null);
+  for (const unfinished of [
+    { status: 'completed', conclusion: 'failure' },
+    { status: 'completed', conclusion: 'cancelled' },
+    { status: 'completed', conclusion: 'skipped' },
+    { status: 'in_progress', conclusion: null },
+    { status: 'queued', conclusion: null },
+  ]) {
+    assert.equal(await reuse({ name, ...unfinished }), null);
+    // GitHub leaves the number out for a job that never started.
+    assert.equal(await reuse({ name: 'changed E2E specs', ...unfinished }), null);
+    assert.equal(await reuse(result(name), { name: second, ...unfinished }), null);
+    assert.equal(await reuse({ name, ...unfinished }, result(second)), null);
+  }
+  // Any other set of spec jobs asks for fresh CI, even when all of them passed.
+  assert.equal(await reuse(result('changed E2E specs')), null);
+  assert.equal(await reuse(result(second)), null);
+  assert.equal(await reuse(result(name), result(second)), null);
+  assert.equal(await reuse(result(name), result(name)), null);
+});
+
+test("the spec job's name and matrix in ci.yml give the name main looks for", () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = workflow.match(/^ {2}e2e-selected:\n(?:(?: {4}.*)?\n)+/m)?.[0] ?? '';
+  // A different name or matrix must change `selectedJob` too, or main reruns every spec-only merge.
+  assert.match(job, /^ {4}name: changed E2E specs$/m);
+  assert.match(job, /^ {4}strategy:\n {6}matrix:\n {8}shard: \[1\]\n {4}\S/m);
 });
 
 test('even a successful full gate must prove a complete test run on the merge commit', async () => {
