@@ -886,9 +886,11 @@ let hasSent = () => false;
 async function tryOnceMore() {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to send before the wait is over.
   const sender = executor['executor'];
+  const [trying] = queuedWrites(executor);
   // One that the device could not store as failed has set no time for its next try either.
   await sender?.executeAll().catch(() => {});
-  if (isSigningOut()) return;
+  // The ones after it are first sent once it is through, to a server that is back.
+  if (isSigningOut() || queuedWrites(executor)[0]?.id !== trying?.id) return;
   sender?.resetRetryDelays();
   await sender?.executeAll();
 }

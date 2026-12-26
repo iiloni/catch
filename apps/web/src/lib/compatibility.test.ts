@@ -257,6 +257,38 @@ describe('client compatibility transport', () => {
       expect(back).toHaveBeenCalledTimes(3);
     });
 
+    it('at most every 30 seconds over a check that fails now and then, but in the end', async () => {
+      vi.useFakeTimers();
+      const { answers, back } = await listen();
+      const { checkCompatibility } = await import('./compatibility');
+      const comeAndGo = async (seconds: number) => {
+        for (let second = 0; second < seconds; second += 1) {
+          answers.check = second % 2 === 0 ? noAnswer : checked;
+          await checkCompatibility(true).catch(() => {});
+          await vi.advanceTimersByTimeAsync(1000);
+        }
+      };
+      await comeAndGo(2);
+      expect(back).toHaveBeenCalledOnce();
+      await comeAndGo(20);
+      expect(back).toHaveBeenCalledOnce();
+      // The last return, which nothing else would tell of.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(back).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(back).toHaveBeenCalledTimes(2);
+
+      // One held back is not told of while the server is away again.
+      await comeAndGo(4);
+      expect(back).toHaveBeenCalledTimes(3);
+      await comeAndGo(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(back).toHaveBeenCalledTimes(3);
+      answers.check = checked;
+      await checkCompatibility(true);
+      expect(back).toHaveBeenCalledTimes(4);
+    });
+
     it('never over a table that syncs while another keeps failing', async () => {
       const { answers, back, ask } = await listen();
       answers.tags = noAnswer;

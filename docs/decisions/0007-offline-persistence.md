@@ -112,7 +112,8 @@ server asks. A 4xx without the server's mark (ADR 0013) is a proxy's: it neither
 says that the server is back.
 
 `fetchFor` stays around all of this, so a stream that is held until its rows are there sends nothing,
-whoever comes back. The outbox has its own waits, which none of this shortens (below).
+whoever comes back. The outbox has its own waits, which `tryAgainSoon` does not shorten. A server that is
+back does (below).
 
 **HTTP development uses short polls.** With six or more collections, live long polls occupy all six
 HTTP/1.1 browser connections to the dev server. Lazy pages, HMR and writes then wait for a
@@ -212,6 +213,8 @@ random, so devices do not all return at once. A server that is still away gets n
   (below) would be sent over and over while another table keeps failing. While a change is blocked only
   the check wakes it, since tables can also fail now and then. For a change that the server itself fails
   on, tables wake it every 30 seconds at most.
+- Nor does the check wake it more often than that, for a server that comes and goes. A return too soon
+  after the last counts once the 30 seconds are over, if the server is still there.
 - That does not make the other tables try again, for the same reason. The check does so itself, once.
 - It does not say that the device is online: a change that gets through does.
 - Only the tab with the outbox sends, in order. What a try has sent as the server comes back may have

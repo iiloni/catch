@@ -34,11 +34,15 @@ let unreachable = false;
 /** The tables whose last request failed, by path, unless the server has come back since. */
 const awayTables = new Set<string>();
 /**
- * The least between two returns that a table tells of. A change that the server fails on would
- * otherwise be sent again each time that one of the many tables loses a request.
+ * The least between two returns that tables tell of, and between two that the check does. A change
+ * that cannot get through would otherwise be sent again each time that a server which comes and goes
+ * is back, or that one of the many tables loses a request.
  */
-const TABLE_RETURNS_APART_MS = 30_000;
+const RETURNS_APART_MS = 30_000;
 let tableReturnedAt = Number.NEGATIVE_INFINITY;
+let checkReturnedAt = Number.NEGATIVE_INFINITY;
+/** Whether a return by the check came too soon after the last, and waits to be told of. */
+let isHeldBack = false;
 /** The requests that may change something and have left, past the check before them. */
 let writesSent = 0;
 const backListeners = new Set<() => void>();
@@ -67,10 +71,26 @@ export function watchWritesSent() {
 function tableIsBack(table: string) {
   if (getSyncStatus().blocked) awayTables.delete(table);
   // Still counted as away, so that its next answer tells once the time is over.
-  if (!awayTables.has(table) || performance.now() < tableReturnedAt + TABLE_RETURNS_APART_MS)
-    return;
+  if (!awayTables.has(table) || performance.now() < tableReturnedAt + RETURNS_APART_MS) return;
   tableReturnedAt = performance.now();
   awayTables.clear();
+  serverIsBack();
+}
+
+/** The check works after it had not. It may never fail again, so one too soon is told of later. */
+function checkIsBack() {
+  const wait = checkReturnedAt + RETURNS_APART_MS - performance.now();
+  if (wait > 0) {
+    if (isHeldBack) return;
+    isHeldBack = true;
+    setTimeout(() => {
+      isHeldBack = false;
+      // Away again, the next return tells.
+      if (!unreachable) checkIsBack();
+    }, wait);
+    return;
+  }
+  checkReturnedAt = performance.now();
   serverIsBack();
 }
 
@@ -107,7 +127,7 @@ export function checkCompatibility(force = false): Promise<void> {
       unreachable = false;
       for (const table of awayBefore) awayTables.delete(table);
       tryAgainSoon();
-      serverIsBack();
+      checkIsBack();
     }
   })()
     .catch((error: unknown) => {

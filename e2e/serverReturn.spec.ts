@@ -1,6 +1,6 @@
 import { API_PROTOCOL_HEADER } from '../packages/shared/src/protocol';
 import { expect, type Page, type Request, type Route, test } from './fixtures';
-import { APP_LOAD_TIMEOUT, card, seedNotes, signUp, waitForSyncedRow } from './helpers';
+import { APP_LOAD_TIMEOUT, card, openApp, seedNotes, signUp, waitForSyncedRow } from './helpers';
 
 // The server goes away and comes back while the device keeps its connection, as when the server or
 // its proxy restarts: no `online` event ends the outbox's wait (ADR 0007).
@@ -107,7 +107,7 @@ for (const { name, away, back } of cases)
     await start(page);
     // A tab without the outbox, which must not send what waits in it.
     const second = await context.newPage();
-    await second.goto('/');
+    await openApp(second, '/');
     await expect(card(second, 'Bake bread')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
     await page.bringToFront();
     isAway = true;

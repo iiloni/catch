@@ -457,6 +457,7 @@ describe('a server that comes back while the device keeps its connection', {
     expect(sent()).toEqual(['Kitchen']);
     failing.add('compatibility');
     await check();
+    await pass(30_000);
     failing.clear();
     await check();
   }
@@ -486,6 +487,31 @@ describe('a server that comes back while the device keeps its connection', {
     await pass(100);
     expect(full).toHaveBeenCalled();
     expect(sent()).toEqual(['Kitchen', 'Kitchen', 'Garden']);
+  });
+
+  it('sends the next change once when the try under way got through, also if that fails', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    failing.clear();
+    let answer = () => {};
+    mocks.createTag.mockReset().mockImplementation(lost);
+    mocks.createTag.mockImplementationOnce(async () => {
+      await request();
+      return new Promise((resolve) => {
+        answer = () => resolve({ txid: null });
+      });
+    });
+    await check();
+    await pass(100);
+    failing.add('compatibility');
+    await check();
+    await pass(30_000);
+    failing.clear();
+    await check();
+    answer();
+    await pass(500);
+    expect(sent()).toEqual(['Kitchen', 'Garden']);
   });
 
   it('tries no more once the account is signing out by the time the try fails', async () => {
@@ -532,6 +558,22 @@ describe('a server that comes back while the device keeps its connection', {
         if ((second + index) % 2 === 0) failing.add(table);
         else failing.delete(table);
       await Promise.all(tables.map(ask));
+      await pass(1000);
+    }
+    expect(sent().length).toBeLessThanOrEqual(6);
+  });
+
+  it('gets a blocked change a few times a minute at most while it comes and goes', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const { ApiError } = await import('./api');
+    mocks.createTag.mockRejectedValue(new ApiError(403, 'Forbidden'));
+    await create('Kitchen');
+    await pass(60_000);
+    mocks.createTag.mockClear();
+    for (let second = 0; second < 120; second += 1) {
+      if (second % 2 === 0) failing.add('compatibility');
+      else failing.delete('compatibility');
+      await check();
       await pass(1000);
     }
     expect(sent().length).toBeLessThanOrEqual(6);
