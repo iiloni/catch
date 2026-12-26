@@ -549,6 +549,28 @@ describe('a server that comes back while the device keeps its connection', {
     expect(sent()).toEqual(['Kitchen']);
   });
 
+  it.each(['notes', 'compatibility'])(
+    'gets the waiting changes at once although %s had failed and returned before them',
+    async (name) => {
+      const answered = () => (name === 'compatibility' ? check() : ask(name));
+      failing.add(name);
+      await answered();
+      failing.delete(name);
+      await answered();
+      mocks.createTag.mockImplementation(lost);
+      failing.add(name);
+      await create('Kitchen');
+      // After tries at 0, 1, 3 and 7 seconds or a little later, the next is at 15.
+      await pass(11_000);
+      await answered();
+      takes();
+      failing.delete(name);
+      await answered();
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen']);
+    },
+  );
+
   it('gets a change that it fails on a few times a minute at most while tables fail', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(0);
     await waitLong();

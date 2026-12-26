@@ -39,6 +39,7 @@ const awayTables = new Set<string>();
  * is back, or that one of the many tables loses a request.
  */
 const RETURNS_APART_MS = 30_000;
+/** When each last told of one while changes waited. Without any, nothing was sent again. */
 let tableReturnedAt = Number.NEGATIVE_INFINITY;
 let checkReturnedAt = Number.NEGATIVE_INFINITY;
 /** Whether a return by the check came too soon after the last, and waits to be told of. */
@@ -72,7 +73,7 @@ function tableIsBack(table: string) {
   if (getSyncStatus().blocked) awayTables.delete(table);
   // Still counted as away, so that its next answer tells once the time is over.
   if (!awayTables.has(table) || performance.now() < tableReturnedAt + RETURNS_APART_MS) return;
-  tableReturnedAt = performance.now();
+  if (getSyncStatus().pending > 0) tableReturnedAt = performance.now();
   awayTables.clear();
   serverIsBack();
 }
@@ -90,7 +91,7 @@ function checkIsBack() {
     }, wait);
     return;
   }
-  checkReturnedAt = performance.now();
+  if (getSyncStatus().pending > 0) checkReturnedAt = performance.now();
   serverIsBack();
 }
 

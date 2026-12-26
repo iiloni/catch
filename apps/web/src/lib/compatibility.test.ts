@@ -242,6 +242,7 @@ describe('client compatibility transport', () => {
     it('at most every 30 seconds over tables that fail now and then, but in the end', async () => {
       vi.useFakeTimers();
       const { answers, back, ask } = await listen();
+      (await import('./syncStatus')).addPendingWrite('queued');
       for (let second = 0; second < 60; second += 1) {
         answers.notes = second % 2 === 0 ? serverError : works;
         answers.tags = second % 2 === 0 ? works : serverError;
@@ -260,6 +261,7 @@ describe('client compatibility transport', () => {
     it('at most every 30 seconds over a check that fails now and then, but in the end', async () => {
       vi.useFakeTimers();
       const { answers, back } = await listen();
+      (await import('./syncStatus')).addPendingWrite('queued');
       const { checkCompatibility } = await import('./compatibility');
       const comeAndGo = async (seconds: number) => {
         for (let second = 0; second < seconds; second += 1) {

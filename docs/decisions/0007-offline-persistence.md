@@ -214,7 +214,8 @@ random, so devices do not all return at once. A server that is still away gets n
   the check wakes it, since tables can also fail now and then. For a change that the server itself fails
   on, tables wake it every 30 seconds at most.
 - Nor does the check wake it more often than that, for a server that comes and goes. A return too soon
-  after the last counts once the 30 seconds are over, if the server is still there.
+  after the last counts once the 30 seconds are over, if the server is still there. Only a return while
+  changes waited starts either limit, or one lost request could delay what is sent after an outage.
 - That does not make the other tables try again, for the same reason. The check does so itself, once.
 - It does not say that the device is online: a change that gets through does.
 - Only the tab with the outbox sends, in order. What a try has sent as the server comes back may have
