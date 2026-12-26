@@ -156,7 +156,7 @@ async function subscribe(worker: ServiceWorkerRegistration) {
     // Signed out, perhaps in another tab, since the loop began: saving it now would leave
     // its reminders arriving here with nobody left to take them off.
     const { id } = account.user;
-    if (!isListed(id) || (await isSigningOut(id))) continue;
+    if ((await isSigningOut(id)) || !isListed(id)) continue;
     const before = localStorage.getItem(enabledKey(id));
     try {
       await api.savePushSubscription(
@@ -221,6 +221,8 @@ export function disablePush() {
   forgetEnabled();
   if (nativeReminders.available) return nativeReminders.disable().then(refreshPushState);
   return inTurn(async () => {
+    // A launch that was still saving accounts can have turned them on again since.
+    forgetEnabled();
     const subscription = await (await registration())?.pushManager.getSubscription();
     if (subscription) {
       // The server forgets it first, while the endpoint still names it. Offline it cannot,

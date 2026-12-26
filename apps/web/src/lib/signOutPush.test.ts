@@ -343,6 +343,24 @@ describe('notifications after a sign-out that was cut short', () => {
   });
 });
 
+it('leaves notifications off when they are turned off while the app starts', async () => {
+  await ringing();
+  let saved = () => {};
+  mocks.save.mockReturnValueOnce(new Promise<void>((resolve) => (saved = resolve)));
+  // Not saved for Ada yet, as after a restart that found another account's choice.
+  localStorage.removeItem('catch-push:ada');
+  localStorage.setItem('catch-push:bob', 'true');
+  await signIn(bob);
+  void tab.push.syncPush();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.save).toHaveBeenCalledOnce();
+  void tab.push.disablePush();
+  saved();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(localStorage.getItem('catch-push:ada')).toBeNull();
+  expect(localStorage.getItem('catch-push:bob')).toBeNull();
+});
+
 describe('notifications while another tab signs an account out', () => {
   it.each([[[ada]], [[bob, ada]]])('are not turned back on for it', async (users) => {
     if (users.length > 1) await signIn(bob);
@@ -380,6 +398,17 @@ describe('notifications after a sign-out that finished', () => {
     await signIn(ada);
     await start();
     expect(subscribed).toBeNull();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it('do not save an account that leaves as another tab looks whether it is leaving', async () => {
+    await ringing();
+    const { query } = navigator.locks;
+    vi.spyOn(navigator.locks, 'query').mockImplementationOnce(async () => {
+      tab.auth.forgetAccount('ada');
+      return query.call(navigator.locks);
+    });
+    await tab.push.syncPush();
     expect(mocks.save).not.toHaveBeenCalled();
   });
 

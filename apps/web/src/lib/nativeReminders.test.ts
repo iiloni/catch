@@ -246,12 +246,16 @@ describe('native reminders', () => {
     await vi.waitFor(() => expect(native.remove).toHaveBeenCalled());
   });
 
-  // Last: the flag holds until the page next loads.
+  // Last: the flag holds until the page next loads, or its sign-out is dropped.
   it('hands nothing more to the phone after signing out clears it', async () => {
     watchNativeReminders();
     await nativeReminders.clear('ada');
     expect(native.clear).toHaveBeenCalledWith({ account: 'ada' });
     native.watch.mock.calls[0]?.[0]([alarm]);
     expect(native.sync).not.toHaveBeenCalled();
+    await nativeReminders.resume();
+    expect(native.sync).toHaveBeenCalledWith(
+      expect.objectContaining({ account: 'ada', alarms: [alarm] }),
+    );
   });
 });
