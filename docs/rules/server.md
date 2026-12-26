@@ -15,6 +15,9 @@ paths:
 - `reminders.note_id` and `attachments.note_id` have no foreign key, because the note may be
   in `notes` or `vault_notes`. A route that deletes a note deletes its reminders and
   attachment rows itself.
+- Give every 4xx to a client's write an `error` in its JSON body. Devices keep retrying a change that
+  was refused without one, and it holds up the changes after it (ADR 0013). Add a new write route to
+  `routes/writeRefusals.integration.test.ts`.
 - Server-side page fetches must go through `safeFetch`, which blocks private addresses. A push
   subscription's endpoint must pass `isPushEndpoint` before the server posts to it.
 - The server stores only ciphertext of a vault note. Never add a route, log or column that takes

@@ -98,6 +98,18 @@ describe('native reminders', () => {
     expect(await nativeReminders.state()).toBe(state);
   });
 
+  it.each([
+    [{ enabled: false, permission: 'granted' }, 1],
+    [{ enabled: true, permission: 'granted' }, 0],
+    // Turning them on would ask for the permission, which only a tap may do.
+    [{ enabled: false, permission: 'prompt' }, 0],
+    [{ enabled: false, permission: 'denied' }, 0],
+  ])('resumes from %o', async (status, times) => {
+    native.status.mockResolvedValue(status);
+    await nativeReminders.resume();
+    expect(native.enable).toHaveBeenCalledTimes(times);
+  });
+
   it("passes on the system's 12 or 24 hour switch", async () => {
     await nativeReminders.state();
     expect(native.hour12).toHaveBeenCalledWith(false);
@@ -234,12 +246,16 @@ describe('native reminders', () => {
     await vi.waitFor(() => expect(native.remove).toHaveBeenCalled());
   });
 
-  // Last: the flag holds until the page next loads.
+  // Last: the flag holds until the page next loads, or its sign-out is dropped.
   it('hands nothing more to the phone after signing out clears it', async () => {
     watchNativeReminders();
     await nativeReminders.clear('ada');
     expect(native.clear).toHaveBeenCalledWith({ account: 'ada' });
     native.watch.mock.calls[0]?.[0]([alarm]);
     expect(native.sync).not.toHaveBeenCalled();
+    await nativeReminders.resume();
+    expect(native.sync).toHaveBeenCalledWith(
+      expect.objectContaining({ account: 'ada', alarms: [alarm] }),
+    );
   });
 });

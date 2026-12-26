@@ -22,7 +22,13 @@ import {
   storeSealedBlob,
 } from './attachmentFiles';
 import { getAuthToken } from './auth';
-import { attachmentsCollection, notesCollection, useAttachments, write } from './collections';
+import {
+  attachmentsCollection,
+  isDiscardedWrite,
+  notesCollection,
+  useAttachments,
+  write,
+} from './collections';
 import { compatibleFetch } from './compatibility';
 import { editorControls, editorNote } from './dockState';
 import { noteStore } from './noteStore';
@@ -121,13 +127,17 @@ async function storeAttachment(
     throw new Error('This note is no longer editable');
   }
   const transaction = write(() => attachmentsCollection.insert(attachment));
-  transaction.isPersisted.promise.catch(() =>
-    toast.error(`${attachment.name} could not be uploaded`),
-  );
+  reportFailedUpload(transaction, attachment.name);
   return {
     attachment,
     batch: { id: transaction.id, count: 1, persisted: transaction.isPersisted.promise },
   };
+}
+
+function reportFailedUpload({ id, isPersisted }: ReturnType<typeof write>, name: string) {
+  isPersisted.promise.catch(() => {
+    if (!isDiscardedWrite(id)) toast.error(`${name} could not be uploaded`);
+  });
 }
 
 /** The row that holds a sealed file's bytes. The server learns its size and its note. */
@@ -189,7 +199,7 @@ async function storeVaultFile(noteId: string, file: File): Promise<Attachment> {
     attachmentsCollection.insert(rows);
     changeVaultNoteFiles(noteId, (files) => [...files, entry]);
   });
-  transaction.isPersisted.promise.catch(() => toast.error(`${entry.name} could not be uploaded`));
+  reportFailedUpload(transaction, entry.name);
   const added = getVaultFiles(noteId).find((item) => item.id === id);
   if (!added) throw new Error('This note is no longer editable');
   return added;

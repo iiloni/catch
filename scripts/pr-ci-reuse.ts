@@ -6,6 +6,9 @@ import { z } from 'zod';
 
 export const e2eJobs = ['e2e (desktop)', 'e2e (android)'];
 export const requiredJobs = ['check', ...e2eJobs];
+// GitHub adds the matrix entry (`shard: [1]` in ci.yml) to the job's name. Only a job
+// skipped or cancelled before its matrix expands keeps the plain name.
+const selectedJob = 'changed E2E specs (1)';
 // These report on approval, not on tests, so their failure must not hide an older full run.
 const approvalJobs = ['validation', 'waiting for approval'];
 
@@ -160,7 +163,14 @@ export async function reusableMainRun(
     const full = check?.steps.find((s) => s.name === `Full CI for PR ${pr.number} at ${mergeSha}`);
     if (!passed(full)) return null;
   }
-  const required = scope === 'specs' ? ['check', 'changed E2E specs'] : requiredJobs;
+  // Names cannot show that a matrix entry is missing. Unless the one expected spec
+  // job is the only one, the matrix changed and main needs fresh CI.
+  if (
+    scope === 'specs' &&
+    jobs.filter((job) => job.name.startsWith('changed E2E specs')).length !== 1
+  )
+    return null;
+  const required = scope === 'specs' ? ['check', selectedJob] : requiredJobs;
   return required.every((name) => passed(jobs.find((job) => job.name === name))) ? run.id : null;
 }
 

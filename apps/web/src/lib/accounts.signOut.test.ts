@@ -40,6 +40,8 @@ vi.mock('./push', () => ({
   leavePush: mocks.leavePush,
   dropPushSubscription: mocks.dropPush,
   syncPush: async () => {},
+  forgetPush: () => {},
+  leftPush: () => false,
 }));
 vi.mock('./imports', () => ({ forgetImport: () => {} }));
 vi.mock('./serverUrl', () => ({ getServerUrl: () => 'https://catch.example' }));

@@ -71,12 +71,14 @@ import { z } from 'zod';
 import { ApiError, api } from './api';
 import {
   clearAttachmentFiles,
+  forgetAttachmentBlob,
   getAttachmentBlob,
   markAttachmentUploaded,
   refreshAttachmentUrls,
   watchAttachmentFiles,
 } from './attachmentFiles';
 import { getAuthToken, removedKey, resolveSignedInUser } from './auth';
+import { BlockedError, describeWrite, madeAnew, ownAnswer, withoutGone } from './blockedWrites';
 import { CompatibilityError } from './compatibility';
 import { historyOriginId, historyUploaded, takeHistoryContentKey } from './historyEvents';
 import {
@@ -96,10 +98,13 @@ import {
 import { mergeQueuedWrites } from './mergeQueuedWrites';
 import {
   createWrite,
+  dropDependants,
   dropRefused,
   keepTaken,
   OutboxLeader,
+  queuedWrites,
   readOutboxFirst,
+  serverHas,
   takeOut,
 } from './outboxLeader';
 import { getServerUrl } from './serverUrl';
@@ -478,7 +483,16 @@ async function pushWrites({
   const accepted = new Set<string>();
   let addImplied = () => {};
   const waits: { collection: WritableCollection; txid: number }[] = [];
+  /** Without the outbox, nothing sends it again. This tab may have the outbox by the time it fails. */
+  const isQueued = executor.isOfflineEnabled;
+  /** What is not through yet. */
+  let left: PendingMutation[] = [];
   try {
+    if (discarded.has(transaction.id)) {
+      if (heldUp?.id === transaction.id)
+        for (const globalKey of heldUp.accepted) accepted.add(globalKey);
+      throw new NonRetriableError('Discarded');
+    }
     const { requests, implied } = requestsFor(transaction.mutations, {
       idempotencyKey,
       metadata: transaction.metadata,
@@ -501,10 +515,12 @@ async function pushWrites({
     };
     // Notes and parents must exist before dependent rows. Preserve mutation order,
     // also during a retry after only the first requests reached the server.
-    for (const { mutations, request } of requests) {
+    for (const [index, { mutations, request }] of requests.entries()) {
+      left = requests.slice(index).flatMap((each) => each.mutations);
       const collection = writableOf(mutations[0]?.collection.id);
       const sentAt = await placeOf(collection);
-      const txid = (await request())?.txid ?? null;
+      const answer = request();
+      const txid = answer && ownAnswer(await answer).txid;
       for (const { globalKey } of mutations) accepted.add(globalKey);
       if (txid === null) continue;
       waits.push({ collection, txid });
@@ -513,18 +529,30 @@ async function pushWrites({
     }
     addImplied();
   } catch (error) {
-    const classified = classifyWriteError(error);
+    const isDiscarded = discarded.has(transaction.id);
+    const classified = classifyWriteError(error, isDiscarded);
+    // What was sent directly is undone rather than tried again, so it holds nothing up.
+    noteHeldUp(
+      classified instanceof BlockedError && isQueued
+        ? { id: transaction.id, left, accepted }
+        : null,
+    );
     addImplied();
     await splitTaken(transaction, taken);
     if (classified instanceof NonRetriableError) {
       await dropRefused(executor, transaction.id, accepted).catch((problem) =>
         console.warn('The writes after a refused one could not be corrected.', problem),
       );
+      if (isDiscarded)
+        await discardDependants(transaction, accepted).catch((problem) =>
+          console.warn('What followed a discarded change could not be discarded.', problem),
+        );
       settlePendingWrite(transaction.id);
     }
     throw classified;
   }
   updateSyncStatus({ offline: false, signedOut: false });
+  noteHeldUp(null);
   settlePendingWrite(transaction.id);
   // Out of the outbox now rather than once it streams back: a page that closed in between would
   // send it again at its next start, over anything newer. That page shows it instead. What cannot
@@ -805,11 +833,11 @@ function send(
 }
 
 async function sendAttachment(body: ReturnType<typeof createAttachmentSchema.parse>) {
-  const created = await api.createAttachment(body);
+  const created = ownAnswer(await api.createAttachment(body));
   if (body.sourceId) return created;
   const blob = await getAttachmentBlob(body.id);
   if (!blob) throw new NonRetriableError('The attachment file is missing on this device');
-  const result = await api.uploadAttachment(body.id, blob);
+  const result = ownAnswer(await api.uploadAttachment(body.id, blob));
   await markAttachmentUploaded(body.id);
   return result;
 }
@@ -819,11 +847,16 @@ async function sendAttachment(body: ReturnType<typeof createAttachmentSchema.par
  * the user may sign in again) and one that will never succeed. Retried errors get fixed
  * messages: the outbox gives up on any whose message mentions some 4xx status codes.
  */
-function classifyWriteError(error: unknown): Error {
+function classifyWriteError(error: unknown, quiet: boolean): Error {
   // A protocol mismatch must never become a permanent rejection that discards local edits.
   if (error instanceof CompatibilityError) return new Error(error.message);
-  if (error instanceof NonRetriableError) return reject(error.message);
-  if (error instanceof z.ZodError) return reject('Invalid change');
+  if (error instanceof NonRetriableError) return reject(error.message, quiet);
+  if (error instanceof z.ZodError) return reject('Invalid change', quiet);
+  // A page in place of the answer, such as a firewall's or a sign-in's, though it says it went well.
+  if (error instanceof BlockedError || error instanceof SyntaxError) {
+    updateSyncStatus({ offline: false });
+    return new BlockedError();
+  }
   if (error instanceof ApiError) {
     if (error.status === 401) {
       updateSyncStatus({ signedOut: true });
@@ -835,14 +868,16 @@ function classifyWriteError(error: unknown): Error {
     }
     // Refused, so the server is there, and no later success of this write will say so.
     updateSyncStatus({ offline: false });
+    if (!error.refused) return new BlockedError();
     // A 404 is an edit to a note or column deleted on another device before it arrived.
-    if (error.status === 404) return reject('It was deleted on another device.');
+    if (error.status === 404) return reject('It was deleted on another device.', quiet);
     // A 413 is the server's limit on one request or on an account's attachment storage, or
     // an upload that is not the size it was announced as. The server says which.
     return reject(
       error.status === 413
         ? (serverReason(error.message) ?? 'It is too large for the server.')
         : 'The server turned it down.',
+      quiet,
     );
   }
   // `fetch` rejects when the server cannot be reached.
@@ -859,8 +894,111 @@ function serverReason(body: string) {
   }
 }
 
-function reject(reason: string) {
-  reportUnsaved(reason);
+/** Writes the user gave up on, which are dropped in place of their next try. */
+const discarded = new Set<string>();
+
+/**
+ * The write that something in front of the server refuses, with what is left of it to send and the
+ * rows the server has. The ones after it wait, and only its next try can tell that it is through.
+ */
+type HeldUp = { id: string; left: PendingMutation[]; accepted: ReadonlySet<string> };
+let heldUp: HeldUp | null = null;
+
+function noteHeldUp(next: HeldUp | null) {
+  heldUp = next;
+  const described =
+    next &&
+    describeWrite(next.left, {
+      note: (id) => notesCollection.get(id),
+      isVaultNote: (id) => vaultNotesCollection.has(id),
+    });
+  const { blocked } = getSyncStatus();
+  if (!next || !described) updateSyncStatus({ blocked: null });
+  else if (
+    blocked?.id !== next.id ||
+    blocked.label !== described.label ||
+    blocked.lost !== described.lost
+  )
+    updateSyncStatus({ blocked: { id: next.id, ...described } });
+}
+
+/** The rows that a write makes and that will not be, once it is discarded. */
+const creationsOf = (mutations: readonly PendingMutation[], accepted: ReadonlySet<string>) =>
+  mutations.filter(
+    (mutation) =>
+      mutation.type === 'insert' &&
+      !accepted.has(mutation.globalKey) &&
+      // The server can have a file's row without its bytes, and it does not copy such a file.
+      (mutation.collection.id === attachmentsCollection.id || !serverHas(mutation)),
+  );
+
+/** Takes what was built on a discarded write out of those after it (`dropDependants`). */
+async function discardDependants(
+  { id, mutations }: { id: string; mutations: PendingMutation[] },
+  accepted: ReadonlySet<string>,
+) {
+  const creations = creationsOf(mutations, accepted);
+  const { dropped, emptied } = await dropDependants(executor, id, creations, withoutGone, madeAnew);
+  // They count as discarded too, for whoever waits to hear how they went.
+  for (const each of emptied) discarded.add(each);
+  for (const { collection, type, key, modified } of [...mutations, ...dropped]) {
+    // Its captures stay on the device, and would be queued again at the next start.
+    if (collection.id === noteHistoryCollection.id)
+      await markHistoryRejected(String(modified.latestCaptureId));
+    // Only now: until it is dropped, the upload may still get through, and needs the file.
+    if (collection.id === attachmentsCollection.id && type === 'insert')
+      await forgetAttachmentBlob(String(key)).catch(() => {});
+  }
+}
+
+/**
+ * Drops a change that something in front of the server keeps refusing, and undoes it here, so that
+ * the ones after it are sent. One that gets through after all before then stays. Files go with
+ * their blocks: use `discardBlocked` from `lib/discardBlocked.ts`. `prepare` is called once it is
+ * sure to go, and before it does.
+ */
+export async function discardBlockedWrite(id: string, prepare = () => {}) {
+  // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to send before the wait is over.
+  const sender = executor['executor'];
+  // It may be on its way now.
+  await sender?.executeAll();
+  if (heldUp?.id !== id) return;
+  prepare();
+  discarded.add(id);
+  sender?.resetRetryDelays();
+  await sender?.executeAll();
+}
+
+/** Whether the user gave up on the write with this transaction id, so its failure is no news. */
+export const isDiscardedWrite = (id: string) => discarded.has(id);
+
+/**
+ * The files whose upload goes when this blocked write is discarded, copies of them included, and
+ * whether the note of each stays.
+ */
+export function filesOfBlockedWrite(id: string) {
+  const queue = queuedWrites(executor);
+  const place = queue.findIndex((queued) => queued.id === id);
+  const [blocked, ...later] = queue.slice(Math.max(place, 0));
+  if (heldUp?.id !== id || place < 0 || !blocked) return [];
+  const gone = creationsOf(blocked.mutations, heldUp.accepted);
+  const isGone = (collectionId: string, key: unknown) =>
+    gone.some((creation) => creation.collection.id === collectionId && creation.key === key);
+  for (const mutation of later.flatMap(({ mutations }) => mutations))
+    if (mutation.type === 'insert' && withoutGone(mutation, isGone) === null) gone.push(mutation);
+  return gone
+    .filter(({ collection }) => collection.id === attachmentsCollection.id)
+    .map(({ modified }) => {
+      const file = attachmentSchema.parse(modified);
+      const isNoteGone = [notesCollection, vaultNotesCollection].some((notes) =>
+        isGone(notes.id, file.noteId),
+      );
+      return { file, keepsNote: !isNoteGone };
+    });
+}
+
+function reject(reason: string, quiet: boolean) {
+  if (!quiet) reportUnsaved(reason);
   return new NonRetriableError(reason);
 }
 
@@ -893,7 +1031,11 @@ const executor = startOfflineExecutor({
     for (const { id } of kept) addPendingWrite(id);
     return kept;
   },
-  onLeadershipChange: (isLeader) => updateSyncStatus({ sharedTab: !isLeader }),
+  onLeadershipChange: (isLeader) => {
+    updateSyncStatus({ sharedTab: !isLeader });
+    // The tab that has the outbox now finds out for itself.
+    if (!isLeader) noteHeldUp(null);
+  },
 });
 /** A write that was slow to be decided on may show under ones that were queued since. */
 const restoreTaken = () =>
@@ -965,9 +1107,11 @@ export function write(mutate: () => void): Transaction {
       // device: in a tab without the outbox, a write that could not be sent straight away.
       if (!(error instanceof NonRetriableError)) {
         reportUnsaved(
-          direct
-            ? 'Catch is open in another tab, and only that tab can save changes offline.'
-            : 'It could not be stored on this device.',
+          !direct
+            ? 'It could not be stored on this device.'
+            : error instanceof BlockedError
+              ? 'Something between this device and your server refused it.'
+              : 'Catch is open in another tab, and only that tab can save changes offline.',
         );
       }
     },
@@ -1460,7 +1604,7 @@ async function sendHistoryCapture(id: string): Promise<TxidResponse> {
       await storeHistoryRecord(record);
       result = await api.captureHistory(record.noteId, record.capture!);
     }
-    const parsed = historyCaptureResultSchema.parse(result);
+    const parsed = historyCaptureResultSchema.parse(ownAnswer(result));
     if (parsed.version && parsed.version.id !== id) {
       const archive = historyArchiveSchema.parse(
         await api.historyVersion(record.noteId, parsed.version.id),
@@ -1474,6 +1618,7 @@ async function sendHistoryCapture(id: string): Promise<TxidResponse> {
   } catch (error) {
     if (
       error instanceof ApiError &&
+      error.refused &&
       (error.status === 404 || error.status === 409 || error.status === 413)
     ) {
       await markHistoryRejected(id);

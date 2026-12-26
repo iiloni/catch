@@ -47,6 +47,17 @@ The header indicator and Settings > Update explain which side needs updating; ed
 say they are stored on the device. Loading pages stop waiting for a server snapshot while
 incompatible. Updates are required for sync only when the protocol is outside the range.
 
+**The server marks its own answers.** Every `/api/*` answer carries `X-Catch-Protocol`, which CORS
+exposes to the Android app. A device drops a queued change over a 4xx only when the answer has the
+mark and an `error` in its JSON body. Anything else may come from a proxy, and is tried again
+(ADR 0007). Servers up to v0.8.8 do not mark their answers. The device tells by the answer to its
+last `/api/compatibility` check: if that came without the mark, the `error` alone decides, so an older
+server, or one behind a proxy that takes the header off, can still refuse a change. Older apps ignore
+the mark, so no protocol bump is needed. Two answers have no `error` on purpose, since they say nothing
+about the change: a route that the server does not have, which an update can add, and a body that was
+cut off on its way. A 2xx to a write counts only when it names a `txid` or null, as every server's do:
+a sign-in page or gateway that answers with a page or JSON of its own has not saved the change.
+
 **Recover automatically.** Checks run on launch, resume, focus, reconnection, every five
 minutes and through Check for updates. Data requests recheck an expired bootstrap result
 (one minute); a request's 426 catches an upgrade racing a cached result. A successful check

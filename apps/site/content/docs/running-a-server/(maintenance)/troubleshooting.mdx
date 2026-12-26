@@ -43,9 +43,21 @@ Verify HTTP/2 on the client-facing proxy and that authenticated API responses ar
 
 Offline, only one tab per account can queue writes. Work in that tab. With several accounts, pending changes send only while their account is open. Search runs on each device's synced copy, so incomplete sync can mean incomplete results.
 
+## Changes are blocked
+
+**Blocked** in the cloud control means that something in front of Catch refused a change that Catch itself never saw. The change waits on that device, and so do the ones after it. Look at the proxy's or firewall's own log for what it answered to a request under `/api/`. The usual causes:
+
+- An upload limit, answered with 413. Allow at least 100 MiB for attachments (`client_max_body_size` in nginx), or more if you upload backups through the browser.
+- A web application firewall rule that takes the text of a note for an attack, answered with 403. Exclude `/api/` from that rule.
+- A method that is not let through. Catch uses GET, POST, PUT, PATCH and DELETE.
+
+An access page in front of the whole domain is different. Once its own sign-in has ended, it stops every request, so Catch says **Offline**, or sometimes **Signed out** if the page answers 401, although the Catch session is fine. Nothing is lost. Open `/api/health` on your domain in the same browser, sign in to the access page, and then reload Catch.
+
+Once the request is let through, the device sends what it kept, within a minute or when the app is next opened. Catch's server marks its own answers with an `X-Catch-Protocol` response header, so do not strip it: without it a device cannot always tell a proxy's refusal from the server's, and may drop a change.
+
 ## Uploads or attachments fail
 
-Check file size (100 MiB maximum), account attachment quota, server free space and attachment-directory permissions. A 413 can come from Catch's quota/body limits or from a smaller proxy upload limit. Allow enough proxy capacity for backups as well as files.
+Check file size (100 MiB maximum), account attachment quota, server free space and attachment-directory permissions. A 413 can come from Catch's quota/body limits, which the app reports as unsaved, or from a smaller proxy upload limit, which it shows as [blocked](#changes-are-blocked). Allow enough proxy capacity for backups as well as files.
 
 A pending upload means the original has not finished reaching the server. A thumbnail on another device does not guarantee that original is cached offline. After a database-only restore, missing originals cannot be reconstructed from the metadata; recover a full backup or the original file storage.
 

@@ -13,6 +13,7 @@ import {
   getSignedInUser,
   pageAccountGone,
   removedKey,
+  type SignedInUser,
   SWITCHED_KEY,
 } from './auth';
 import { clearLocalData } from './collections';
@@ -23,9 +24,17 @@ import { linkCaptureOpen } from './linkCapture';
 import { deleteLocalDatabase, deleteOutbox, queuedWriteIds } from './localStore';
 import { nativeReminders } from './nativeReminders';
 import { nativeWidgets } from './nativeWidgets';
-import { dropPushSubscription, leavePush, syncPush } from './push';
+import {
+  dropPushSubscription,
+  forgetPush,
+  leavePush,
+  leftPush,
+  resumePush,
+  syncPush,
+} from './push';
 import { getServerUrl } from './serverUrl';
 import { clearIncomingShares } from './shareInbox';
+import { isSigningOut, whileSigningOut } from './signOutLock';
 import { getPendingWriteIds, isSettledWrite } from './syncStatus';
 import { forgetUnfinished, rememberUnfinished, unfinishedSignOuts } from './unfinishedSignOuts';
 import { isUpdateReloadBlocked } from './useUpdateReloadBlocked';
@@ -135,6 +144,54 @@ async function leaveServer(
   await Promise.race([endSession().catch(() => undefined), timeUp]);
 }
 
+const isListed = (userId: string) => getAccounts().some(({ user }) => user.id === userId);
+
+/**
+ * How long after a sign-out ended to look at what it left: another tab's last changes to local
+ * storage can arrive after its lock has gone.
+ */
+const SIGN_OUT_SETTLE_MS = 1000;
+
+const resuming = new Set<string>();
+
+/**
+ * Turns an account's notifications back on after a sign-out that did not finish, as when its
+ * tab was closed midway: the account is still signed in, and nobody turned them off.
+ */
+async function resumeNotifications(userId: string) {
+  if (resuming.has(userId)) return;
+  resuming.add(userId);
+  try {
+    while (leftPush(userId)) {
+      const running = await isSigningOut(userId);
+      await after(SIGN_OUT_SETTLE_MS);
+      if (running || (await isSigningOut(userId))) continue;
+      if (isListed(userId)) await resumePush(userId);
+      return;
+    }
+  } catch (error) {
+    // The mark stays, and the next page tries again.
+    console.warn('Notifications could not be turned back on.', error);
+  } finally {
+    resuming.delete(userId);
+  }
+}
+
+/**
+ * Signs an account out with `leave`, where every tab can see that it is running. Does nothing
+ * for one that has left meanwhile.
+ */
+async function signingOut(userId: string, leave: () => Promise<void>) {
+  try {
+    await whileSigningOut(userId, async () => {
+      if (isListed(userId)) await leave();
+    });
+  } finally {
+    // It failed, and the account stays.
+    if (isListed(userId)) void resumeNotifications(userId);
+  }
+}
+
 /**
  * Leaves an account that was signed out in another tab. This page holds its notes and
  * outbox, so it loads again as another account, or at sign-in, once it holds no open note
@@ -164,8 +221,10 @@ export function followAccountChanges() {
     if (event.storageArea !== localStorage) return;
     followAccountNumber();
     follow();
+    if (pageUser) void resumeNotifications(pageUser.id);
   };
   window.addEventListener('storage', onStorage);
+  if (pageUser) void resumeNotifications(pageUser.id);
   return () => {
     window.removeEventListener('storage', onStorage);
     for (const stop of waiting) stop();
@@ -248,6 +307,10 @@ export async function finishSignOuts() {
 export async function signOutAccount(account: Account) {
   if (account.user.id === getSignedInUser()?.id) return signOutCurrentAccount();
   if (!(await clearAccountWidgets(account.user.id))) return;
+  await signingOut(account.user.id, () => leaveOther(account));
+}
+
+async function leaveOther(account: Account) {
   localStorage.setItem(removedKey(account.user.id), 'true');
   await leaveServer(account.user.id, account, () =>
     fetch(`${getServerUrl()}/api/auth/sign-out`, {
@@ -265,7 +328,6 @@ export async function signOutAccount(account: Account) {
   // with notifications off until they are turned on.
   for (const key of [
     `catch-import-${id}`,
-    `catch-push:${id}`,
     `catch-reminder-times:${id}`,
     `catch-reminder-times:${id}:unsent`,
     `catch-snooze:${id}`,
@@ -274,6 +336,7 @@ export async function signOutAccount(account: Account) {
   ]) {
     localStorage.removeItem(key);
   }
+  forgetPush(id);
   forgetAccount(id);
   // The browser's subscription was dropped if the server could not be told; this makes
   // one again for the accounts that stay.
@@ -285,6 +348,11 @@ export async function signOutCurrentAccount() {
   const user = getSignedInUser();
   const account = getAccounts().find((other) => other.user.id === user?.id);
   if (!(await clearAccountWidgets(user?.id))) return;
+  if (user) await signingOut(user.id, () => leaveCurrent(user, account));
+  else await leaveCurrent(null, undefined);
+}
+
+async function leaveCurrent(user: SignedInUser | null, account: Account | undefined) {
   if (user) localStorage.setItem(removedKey(user.id), 'true');
   // Read now: by the time a late request is sent, this device can have forgotten it.
   const token = getAuthToken() ?? '';
@@ -297,6 +365,7 @@ export async function signOutCurrentAccount() {
     if (user) rememberUnfinished(user.id);
   });
   forgetImport();
+  if (user) forgetPush(user.id);
   clearAuthToken();
   const next = getAccounts()[0];
   if (next) activateAccount(next.user.id);

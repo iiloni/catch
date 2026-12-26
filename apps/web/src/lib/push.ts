@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { api } from './api';
 import { type Account, getAccounts, getSignedInUser } from './auth';
 import { nativeReminders } from './nativeReminders';
+import { isSigningOut } from './signOutLock';
 import { createStore } from './store';
 
 /**
@@ -23,6 +24,12 @@ export const usePushState = state.use;
 
 const enabledKey = (userId: string) => `catch-push:${userId}`;
 const isEnabled = (userId: string) => localStorage.getItem(enabledKey(userId)) === 'true';
+/**
+ * Kept in place of `true` while an account that had notifications on signs out: off, unless the
+ * sign-out is cut short (`resumePush`).
+ */
+const LEAVING = 'leaving';
+const isListed = (userId: string) => getAccounts().some(({ user }) => user.id === userId);
 
 /**
  * Notifications are turned on for the device, and it then rings for every account signed in
@@ -148,16 +155,21 @@ async function subscribe(worker: ServiceWorkerRegistration) {
   for (const account of ordered) {
     // Signed out, perhaps in another tab, since the loop began: saving it now would leave
     // its reminders arriving here with nobody left to take them off.
-    if (!getAccounts().some(({ user }) => user.id === account.user.id)) continue;
+    const { id } = account.user;
+    if ((await isSigningOut(id)) || !isListed(id)) continue;
+    const before = localStorage.getItem(enabledKey(id));
     try {
       await api.savePushSubscription(
         { endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } },
         account.token,
       );
-      localStorage.setItem(enabledKey(account.user.id), 'true');
+      // Unless it began to sign out, or was turned off, while the server was asked.
+      if (isListed(id) && localStorage.getItem(enabledKey(id)) === before) {
+        localStorage.setItem(enabledKey(id), 'true');
+      }
     } catch (error) {
       // Another account's session may have ended; the next launch tries it again.
-      if (account.user.id === current) throw error;
+      if (id === current) throw error;
     }
   }
   return subscription;
@@ -205,10 +217,12 @@ const forgetEnabled = () => {
 
 /** Turns notifications off for the device: every account signed in on it stops ringing here. */
 export function disablePush() {
-  if (nativeReminders.available) return nativeReminders.disable().then(refreshPushState);
   const accounts = getAccounts();
   forgetEnabled();
+  if (nativeReminders.available) return nativeReminders.disable().then(refreshPushState);
   return inTurn(async () => {
+    // A launch that was still saving accounts can have turned them on again since.
+    forgetEnabled();
     const subscription = await (await registration())?.pushManager.getSubscription();
     if (subscription) {
       // The server forgets it first, while the endpoint still names it. Offline it cannot,
@@ -233,17 +247,26 @@ export function disablePush() {
  * An account is signing out of this device: the server must stop sending this browser its
  * reminders, while the session still stands. Not for long, though: a connection that never
  * answers must not hold up leaving. The accounts that stay keep ringing.
+ *
+ * What it had is remembered until the sign-out is over (`forgetPush`, `resumePush`).
  */
-export function leavePush(account: Account) {
-  if (nativeReminders.available) return Promise.resolve();
+export async function leavePush(account: Account) {
   const { id } = account.user;
+  if (nativeReminders.available) {
+    // The phone turns reminders off with its last account (`ReminderAlarms.clear`).
+    const on = (await nativeReminders.state()) === 'on';
+    if (on && isListed(id)) localStorage.setItem(enabledKey(id), LEAVING);
+    return;
+  }
   const wanted = deviceWantsPush();
-  localStorage.removeItem(enabledKey(id));
+  // A mark left by an earlier sign-out that was cut short stays, for this account alone.
+  if (wanted) localStorage.setItem(enabledKey(id), LEAVING);
   // Notifications are on for the device: the accounts that stay keep them on, even one the
   // server has not yet been able to save.
   if (wanted) {
     for (const { user } of getAccounts()) {
-      if (user.id !== id) localStorage.setItem(enabledKey(user.id), 'true');
+      const key = enabledKey(user.id);
+      if (localStorage.getItem(key) !== LEAVING) localStorage.setItem(key, 'true');
     }
   }
   return inTurn(async () => {
@@ -280,6 +303,25 @@ export function leavePush(account: Account) {
     await subscription.unsubscribe().catch(() => {});
     localStorage.removeItem(OWNERS_KEY);
   });
+}
+
+/** The account has left: signing in again starts with notifications off. */
+export const forgetPush = (userId: string) => localStorage.removeItem(enabledKey(userId));
+
+/** Whether a sign-out turned the account's notifications off and has not finished. */
+export const leftPush = (userId: string) => localStorage.getItem(enabledKey(userId)) === LEAVING;
+
+/**
+ * The account's sign-out was cut short, so it is still here: notifications go back on if they
+ * were on before it, and stay off if they have been turned off since.
+ */
+export async function resumePush(userId: string) {
+  if (!leftPush(userId)) return;
+  if (nativeReminders.available) {
+    await nativeReminders.resume();
+    forgetPush(userId);
+  } else localStorage.setItem(enabledKey(userId), 'true');
+  await syncPush();
 }
 
 /** For a sign-out that knows no account to leave: the browser stops taking anyone's pushes. */
