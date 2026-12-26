@@ -101,6 +101,19 @@ again, and its card appeared with the next live read. The proxy sends `no-store`
 `lib/shapeFetch.ts` asks for it, so each also works with an older version of the other. A page with
 no saved rows downloads its snapshot again.
 
+**Streams that failed come back together.** Electric's client has each stream wait by itself, for up to
+32 seconds, so one table could stay behind long after the others were syncing again. `retryingShape`
+(`lib/shapeRetry.ts`) tries again in its place and waits 10 seconds at most. All that wait try again, no
+sooner than a second after their last try, when one of them gets through, when the server answers
+`/api/compatibility` after it had not, or when the device has a connection or the app is returned to. A
+table that syncs all along brings nothing forward, or it would keep hurrying one that keeps failing. A
+shape request answered with a 429, or an error with a `Retry-After`, is left to Electric's client, which waits at least as long as the
+server asks. A 4xx without the server's mark (ADR 0013) is a proxy's: it neither ends the stream nor
+says that the server is back.
+
+`fetchFor` stays around all of this, so a stream that is held until its rows are there sends nothing,
+whoever comes back. The outbox has its own waits, which none of this shortens.
+
 **HTTP development uses short polls.** With six or more collections, live long polls occupy all six
 HTTP/1.1 browser connections to the dev server. Lazy pages, HMR and writes then wait for a
 20-second sync timeout. `lib/shapeFetch.ts` makes live requests to an HTTP development

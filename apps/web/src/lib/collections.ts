@@ -46,7 +46,7 @@ import {
   vaultSchema,
   type WidgetSnapshot,
 } from '@catch/shared';
-import { snakeCamelMapper } from '@electric-sql/client';
+import { BackoffDefaults, snakeCamelMapper } from '@electric-sql/client';
 import {
   type PersistedCollectionPersistence,
   type PersistedSyncWrappedOptions,
@@ -117,6 +117,7 @@ import {
 import { getServerUrl } from './serverUrl';
 import { shapeFetch } from './shapeFetch';
 import { type LogPosition, ShapeLogs } from './shapeLog';
+import { MAX_WAIT_MS, retryingShape, tryAgainSoon } from './shapeRetry';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
 import { watchPreferences } from './storage';
@@ -184,6 +185,16 @@ function persisted<TOptions extends object>(options: TOptions, schemaVersion: nu
   ) as unknown as TOptions;
 }
 
+/** How a collection's shape is read from the server. */
+const streamOf = (id: string) => ({
+  url: `${getServerUrl()}/api/shapes/${id}`,
+  fetchClient: shapeLogs.fetchFor(id, retryingShape(shapeFetch)),
+  // For the answers its client still retries by itself, which say when to come back.
+  backoffOptions: { ...BackoffDefaults, maxDelay: MAX_WAIT_MS },
+  headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
+  columnMapper: snakeCamelMapper(),
+});
+
 /**
  * All of the signed-in user's notes, synced from Postgres through Electric. Change them
  * through `write` (see `lib/notes.ts`), never directly.
@@ -195,10 +206,7 @@ export const notesCollection = createCollection(
       schema: noteSchema,
       getKey: (note) => note.id,
       shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/notes`,
-        fetchClient: shapeLogs.fetchFor('notes', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
+        ...streamOf('notes'),
         // Synced rows skip the collection schema, so parse timestamps here.
         parser: { timestamptz: (value: string) => new Date(value) },
       },
@@ -213,12 +221,7 @@ export const boardColumnsCollection = createCollection(
       id: 'board-columns',
       schema: boardColumnSchema,
       getKey: (column) => column.id,
-      shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/board-columns`,
-        fetchClient: shapeLogs.fetchFor('board-columns', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
-      },
+      shapeOptions: streamOf('board-columns'),
     }),
     1,
   ),
@@ -235,10 +238,7 @@ export const linkPreviewsCollection = createCollection(
       schema: linkPreviewSchema,
       getKey: (preview) => preview.url,
       shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/link-previews`,
-        fetchClient: shapeLogs.fetchFor('link-previews', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
+        ...streamOf('link-previews'),
         parser: { timestamptz: (value: string) => new Date(value) },
       },
     }),
@@ -253,10 +253,7 @@ export const attachmentsCollection = createCollection(
       schema: attachmentSchema,
       getKey: (attachment) => attachment.id,
       shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/attachments`,
-        fetchClient: shapeLogs.fetchFor('attachments', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
+        ...streamOf('attachments'),
         parser: { timestamptz: (value: string) => new Date(value) },
       },
     }),
@@ -270,12 +267,7 @@ export const tagsCollection = createCollection(
       id: 'tags',
       schema: tagSchema,
       getKey: (row) => row.id,
-      shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/tags`,
-        fetchClient: shapeLogs.fetchFor('tags', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
-      },
+      shapeOptions: streamOf('tags'),
     }),
     1,
   ),
@@ -287,12 +279,7 @@ export const noteTagsCollection = createCollection(
       id: 'note-tags',
       schema: noteTagsSchema,
       getKey: (row) => row.id,
-      shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/note-tags`,
-        fetchClient: shapeLogs.fetchFor('note-tags', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
-      },
+      shapeOptions: streamOf('note-tags'),
     }),
     1,
   ),
@@ -306,10 +293,7 @@ export const remindersCollection = createCollection(
       schema: reminderSchema,
       getKey: (reminder) => reminder.noteId,
       shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/reminders`,
-        fetchClient: shapeLogs.fetchFor('reminders', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
+        ...streamOf('reminders'),
         parser: { timestamptz: (value: string) => new Date(value) },
       },
     }),
@@ -325,10 +309,7 @@ export const noteSharesCollection = createCollection(
       schema: noteShareSchema,
       getKey: (share) => share.noteId,
       shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/note-shares`,
-        fetchClient: shapeLogs.fetchFor('note-shares', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
+        ...streamOf('note-shares'),
         parser: { timestamptz: (value: string) => new Date(value) },
       },
     }),
@@ -347,10 +328,7 @@ export const sharedNotesCollection = createCollection(
       schema: sharedNoteSchema,
       getKey: (shared) => shared.noteId,
       shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/shared-notes`,
-        fetchClient: shapeLogs.fetchFor('shared-notes', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
+        ...streamOf('shared-notes'),
         parser: { timestamptz: (value: string) => new Date(value) },
       },
     }),
@@ -376,10 +354,7 @@ export const vaultCollection = createCollection(
       schema: vaultSchema,
       getKey: (vault) => vault.userId,
       shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/vault`,
-        fetchClient: shapeLogs.fetchFor('vault', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
+        ...streamOf('vault'),
         parser: { timestamptz: (value: string) => new Date(value) },
       },
     }),
@@ -395,10 +370,7 @@ export const vaultNotesCollection = createCollection(
       schema: vaultNoteSchema,
       getKey: (note) => note.id,
       shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/vault-notes`,
-        fetchClient: shapeLogs.fetchFor('vault-notes', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
+        ...streamOf('vault-notes'),
         parser: { timestamptz: (value: string) => new Date(value) },
       },
     }),
@@ -414,10 +386,7 @@ export const noteHistoryCollection = createCollection(
       schema: historySummarySchema,
       getKey: (row) => row.id,
       shapeOptions: {
-        url: `${getServerUrl()}/api/shapes/note-history`,
-        fetchClient: shapeLogs.fetchFor('note-history', shapeFetch),
-        headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-        columnMapper: snakeCamelMapper(),
+        ...streamOf('note-history'),
         parser: { timestamptz: (value: string) => new Date(value) },
       },
     }),
@@ -1059,7 +1028,11 @@ readOutboxFirst(executor, () => outboxStorage.open(), {
 const updateConnection = () => updateSyncStatus({ offline: !onlineDetector.isConnected() });
 updateConnection();
 window.addEventListener('offline', updateConnection);
-onlineDetector.subscribe(updateConnection);
+onlineDetector.subscribe(() => {
+  updateConnection();
+  // Never each time a shape is answered: one that syncs must not hurry one that keeps failing.
+  if (onlineDetector.isConnected()) tryAgainSoon();
+});
 
 // Restores the writes an earlier visit left in the outbox, so they show until they sync.
 await executor.waitForInit();

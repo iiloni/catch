@@ -352,6 +352,84 @@ describe('client compatibility transport', () => {
       await vi.waitFor(() => expect(getSyncStatus().offline).toBe(true));
     });
 
+    it.each([
+      ['gets no answer', () => Promise.reject(new TypeError('Failed to fetch'))],
+      ['is answered for by a proxy', async () => new Response('Bad gateway', { status: 502 })],
+    ])(
+      'has the other streams try again once a server that %s is back, before a held request is answered',
+      async (_, fail) => {
+        vi.useFakeTimers();
+        const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+        try {
+          let reachable = false;
+          fetcher.mockImplementation((url: string) => {
+            if (!reachable) return fail();
+            // As the server holds a live request while there are no new rows.
+            if (url.endsWith('/tags')) return new Promise(() => {});
+            return Promise.resolve(url.endsWith('/compatibility') ? json(compatible) : rows());
+          });
+          const { compatibleShapeFetch } = await start();
+          const { retryingShape } = await import('./shapeRetry');
+          const notes = retryingShape(compatibleShapeFetch)(shape);
+          // The notes are a second into a wait of eight.
+          await vi.advanceTimersByTimeAsync(8000);
+          void retryingShape(compatibleShapeFetch)('https://catch.example/api/shapes/tags');
+          await vi.advanceTimersByTimeAsync(10);
+          reachable = true;
+          await vi.advanceTimersByTimeAsync(1010);
+          expect((await notes).status).toBe(200);
+        } finally {
+          random.mockRestore();
+        }
+      },
+    );
+
+    it('does not have the other streams try again while the check works and one table syncs', async () => {
+      vi.useFakeTimers();
+      const random = vi.spyOn(Math, 'random').mockReturnValue(1);
+      try {
+        const asked = { notes: 0, tags: 0 };
+        fetcher.mockImplementation(async (url: string) => {
+          if (url.endsWith('/compatibility')) return json(compatible);
+          asked[url.endsWith('/tags') ? 'tags' : 'notes'] += 1;
+          return url.endsWith('/tags') ? rows() : json({}, 502);
+        });
+        const { compatibleShapeFetch } = await start();
+        const { retryingShape } = await import('./shapeRetry');
+        const controller = new AbortController();
+        const notes = retryingShape(compatibleShapeFetch)(shape, { signal: controller.signal });
+        const ended = expect(notes).rejects.toMatchObject({ name: 'AbortError' });
+        const tags = retryingShape(compatibleShapeFetch);
+        for (let second = 0; second < 14; second++) {
+          await tags('https://catch.example/api/shapes/tags');
+          await vi.advanceTimersByTimeAsync(1000);
+        }
+        // At 0, 1, 3 and 7 seconds, and next at 15.
+        expect(asked).toEqual({ notes: 4, tags: 14 });
+        controller.abort();
+        await ended;
+      } finally {
+        random.mockRestore();
+      }
+    });
+
+    it('takes a refusal by a proxy neither for the server being back nor for the stream’s end', async () => {
+      const marked = (response: Response) => {
+        response.headers.set(API_PROTOCOL_HEADER, String(API_PROTOCOL_VERSION));
+        return response;
+      };
+      let answer = () => json({ error: 'Blocked' }, 403);
+      fetcher.mockImplementation(async (url: string) =>
+        url.endsWith('/compatibility') ? marked(json(compatible)) : answer(),
+      );
+      const { compatibleShapeFetch, getSyncStatus } = await start();
+      await expect(compatibleShapeFetch(shape)).rejects.toThrow('Not an answer from Electric');
+      expect(getSyncStatus().offline).toBe(false);
+      // Electric's own, over which its client starts the shape again.
+      answer = () => marked(json([{ headers: { control: 'must-refetch' } }], 409));
+      expect((await compatibleShapeFetch(shape)).status).toBe(409);
+    });
+
     it('is not offline over a request Electric called off', async () => {
       const controller = new AbortController();
       fetcher.mockResolvedValueOnce(json(compatible)).mockImplementationOnce(async () => {
