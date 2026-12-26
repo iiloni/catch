@@ -110,7 +110,7 @@ start.
 - Backups are not encrypted and include password hashes. Access is admin-only, files are
   written owner-only, and encryption is left to where they are copied.
 - A restore needs free space for several copies of the database and for what Postgres logs of
-  them, which it checks for before it starts, and briefly makes the whole server unavailable. A scratch copy that a killed restore
+  them, which it checks for before it starts and while it loads the backup, and briefly makes the whole server unavailable. A scratch copy that a killed restore
   left is dropped at the next start or restore. Writes a device queued before the restore are sent after it and apply
   to the restored data.
 - A restore rolls back every user. Per-user export and import remain separate, future work.

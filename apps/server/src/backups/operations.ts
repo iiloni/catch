@@ -24,6 +24,7 @@ import {
   type RestoreStage,
   ROOM,
   restoreDatabase,
+  rowsAsText,
 } from './postgres';
 import {
   type BackupConfig,
@@ -42,11 +43,12 @@ const totalSize = (files: readonly AttachmentFile[]) =>
   files.reduce((sum, file) => sum + file.size, 0);
 
 /** Refuses a restore that would fill a disk. A Postgres without room stops for everyone. */
-const requireRestoreRoom = (needs: Parameters<typeof requireRoom>[0]) =>
+const requireRestoreRoom = (needs: Parameters<typeof requireRoom>[0], stage: RestoreStage) =>
   requireRoom(
     needs,
     (needed) =>
-      `Restoring needs about ${Math.ceil(needed / 1024 / 1024)} MB of free space for a while, and the server has less.`,
+      // Halfway through loading, nobody knows how much is still to come.
+      `Restoring needs ${stage === 'loading' ? 'more than' : 'about'} ${Math.ceil(needed / 1024 / 1024)} MB of free space for a while, and the server has less.`,
   );
 
 type CreateOptions = {
@@ -156,8 +158,6 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
     files = await absentAttachments(archive, config.attachmentsDir);
   }
   const dumpSize = manifest.files[DATABASE]!.size;
-  // An earlier release's backup does not say how large it gets. This server's own data is a guide.
-  const size = manifest.database.size ?? Math.max(liveSize, 3 * dumpSize);
 
   let safetyBackup: string | null = null;
   let missingAttachments = 0;
@@ -175,15 +175,25 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
       const together = beside === backupsDir;
       // The safety backup is no larger than the data it is of.
       const written = dump + (together ? times.all : times.files) * data + liveSize;
-      return requireRestoreRoom([
-        { dir: backupsDir, bytes: written },
-        ...(beside && !together ? [{ dir: beside, bytes: times.database * data }] : []),
-        ...(files.length > 0 ? [{ dir: attachmentsDir, bytes: totalSize(files) }] : []),
-      ]);
+      return requireRestoreRoom(
+        [
+          { dir: backupsDir, bytes: written },
+          ...(beside && !together ? [{ dir: beside, bytes: times.database * data }] : []),
+          ...(files.length > 0 ? [{ dir: attachmentsDir, bytes: totalSize(files) }] : []),
+        ],
+        stage,
+      );
     };
-    await hasRoom('start', size, dumpSize);
+    const { size } = manifest.database;
+    await hasRoom('start', size ?? dumpSize, dumpSize);
     const dumpFile = join(work, DATABASE);
     await extractFile(archive, DATABASE, dumpFile);
+    // An earlier release's backup does not say how large its data is, and this server's own says
+    // nothing about it. The rows as text do: Postgres takes no less than half of that for nearly
+    // all data, and a small disk can fill sooner than the loading is stopped.
+    if (size === undefined) {
+      await hasRoom('start', (await rowsAsText(config.databaseUrl, dumpFile)) / 2);
+    }
     await restoreDatabase(config.databaseUrl, dumpFile, {
       workDir: work,
       migrationsFolder: config.migrationsFolder,

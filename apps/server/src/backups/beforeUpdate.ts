@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseBackupFileName } from '@catch/shared';
 import { z } from 'zod';
@@ -10,6 +10,7 @@ import {
   destinationStatus,
   listBackups,
   pruneBackups,
+  writeNote,
   writeState,
 } from './store';
 
@@ -18,6 +19,8 @@ import {
  * so that going back to one of those and forward again counts as the updates they are.
  */
 const LAST_VERSION = '.last-version';
+/** What an image without a release notes there, so that a release after it is seen to have run. */
+const UNRELEASED = 'unreleased';
 const STATE = 'update.json';
 // `scripts/update.sh` backs up just before it replaces the server, which should not add a second
 // backup of the same data.
@@ -26,6 +29,8 @@ const FRESH_MS = 15 * 60 * 1000;
 const RETRY_MS = 24 * 60 * 60 * 1000;
 
 const stateSchema = z.object({
+  /** What that file said when the last update was done, or null when that is not known. */
+  version: z.string().nullable().default(null),
   /** The backup made before the update under way, and what that update is. */
   made: z.object({ name: z.string(), update: z.string() }).nullable(),
   /** When the last update was done. A backup from before then was of the data before it. */
@@ -37,12 +42,16 @@ async function readState({ backupsDir }: BackupConfig): Promise<UpdateState> {
   try {
     return stateSchema.parse(JSON.parse(await readFile(join(backupsDir, STATE), 'utf8')));
   } catch {
-    return { made: null, finishedAt: null };
+    return { version: null, made: null, finishedAt: null };
   }
 }
 
-const lastVersion = async ({ backupsDir }: BackupConfig) =>
-  (await readFile(join(backupsDir, LAST_VERSION), 'utf8').catch(() => '')).trim() || null;
+/** Null when none was noted. Empty is one that an earlier release had no room to write down. */
+const lastVersion = ({ backupsDir }: BackupConfig) =>
+  readFile(join(backupsDir, LAST_VERSION), 'utf8').then(
+    (version) => version.trim(),
+    () => null,
+  );
 
 // Without it the next start makes a backup too many, which is no reason not to start.
 const writeUpdateState = (config: BackupConfig, state: UpdateState) =>
@@ -51,11 +60,18 @@ const writeUpdateState = (config: BackupConfig, state: UpdateState) =>
   );
 
 /** The backup this data has already, so that one update makes one. */
-async function backupOf(config: BackupConfig, update: string, state: UpdateState, now: number) {
+async function backupOf(
+  config: BackupConfig,
+  update: string,
+  state: UpdateState,
+  previous: string | null,
+  now: number,
+) {
   const age = (name: string) => now - (parseBackupFileName(name)?.createdAt.getTime() ?? 0);
-  const { made, finishedAt } = state;
-  // Releases that note no finished update could have run since without a trace.
-  const window = finishedAt ? RETRY_MS : FRESH_MS;
+  const { version, made, finishedAt } = state;
+  // A release that notes no finished update, as the last one here, could have run since without a
+  // trace.
+  const window = finishedAt && version === previous ? RETRY_MS : FRESH_MS;
   if (
     made?.update === update &&
     age(made.name) < window &&
@@ -87,11 +103,13 @@ export async function backUpBeforeUpdate(config: BackupConfig, keep: number, now
   const { latestMigration } = await databaseInfo(config.databaseUrl);
   const known = await latestKnownMigration(config.migrationsFolder);
   const pending = (latestMigration ?? 0) < known;
-  const newVersion = Boolean(config.appVersion && previous && previous !== config.appVersion);
+  const newVersion = Boolean(
+    config.appVersion && previous !== null && previous !== config.appVersion,
+  );
   if (!pending && !newVersion) return null;
 
   const update = `${latestMigration ?? 0} to ${known}, ${previous} to ${config.appVersion}`;
-  const existing = await backupOf(config, update, state, now);
+  const existing = await backupOf(config, update, state, previous, now);
   if (existing) {
     if (state.made?.name !== existing) {
       await writeUpdateState(config, { ...state, made: { name: existing, update } });
@@ -116,11 +134,11 @@ export async function backUpBeforeUpdate(config: BackupConfig, keep: number, now
  * without a release's version nothing else tells one that migrated from one that did not.
  */
 export async function finishUpdate(config: BackupConfig, now = new Date()) {
-  if (config.appVersion !== null && config.appVersion !== (await lastVersion(config))) {
-    await mkdir(config.backupsDir, { recursive: true, mode: 0o700 }).catch(() => {});
-    await writeFile(join(config.backupsDir, LAST_VERSION), `${config.appVersion}\n`).catch(
-      () => {},
+  const version = config.appVersion ?? UNRELEASED;
+  if (version !== (await lastVersion(config))) {
+    await writeNote(config.backupsDir, LAST_VERSION, `${version}\n`).catch((error: unknown) =>
+      console.warn('Could not note the version beside the backups', error),
     );
   }
-  await writeUpdateState(config, { made: null, finishedAt: now.toISOString() });
+  await writeUpdateState(config, { version, made: null, finishedAt: now.toISOString() });
 }
