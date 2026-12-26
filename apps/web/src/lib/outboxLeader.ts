@@ -317,6 +317,13 @@ export async function keepTaken(executor: OfflineExecutor, taken: readonly Trans
   }
 }
 
+/**
+ * Stores what this tab has queued once more, for when a sign-out that was cut short had deleted it,
+ * or kept a correction from being stored.
+ */
+export const storeQueue = (executor: OfflineExecutor) =>
+  storeAgain(executor, queuedWrites(executor));
+
 const storeAgain = (executor: OfflineExecutor, queued: Iterable<OfflineTransaction>) =>
   Promise.all(
     [...queued].map(async (transaction) => {

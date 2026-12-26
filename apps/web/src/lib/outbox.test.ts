@@ -9,6 +9,7 @@ vi.mock('./serverUrl', () => ({ getServerUrl: () => 'https://catch.example' }));
 vi.mock('./auth', () => ({
   getAuthToken: () => 'token',
   getSignedInUser: () => ({ id: USER }),
+  getAccounts: () => [{ user: { id: USER } }],
   resolveSignedInUser: async () => ({ id: USER, name: 'Ada', email: 'ada@example.com' }),
   removedKey: (userId: string) => `removed:${userId}`,
 }));
@@ -115,6 +116,54 @@ describe('an outbox that could not be read as the app opened', () => {
     happen();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(sent()).toHaveLength(1);
+  });
+});
+
+describe('a sign-out in another tab that is cut short', () => {
+  beforeEach(() => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    localStorage.clear();
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: async (_name: string, _options: unknown, run: (lock: object) => unknown) =>
+          run({}),
+        query: async () => ({ held: [] }),
+      },
+    });
+    mocks.createTag.mockReset();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('leaves what this tab has queued, though it deleted the outbox', async () => {
+    mocks.createTag.mockRejectedValue(new TypeError('Failed to fetch'));
+    const { resumeOutbox, tagsCollection, write } = await import('./collections');
+    const { deleteOutbox, queuedWriteIds } = await import('./localStore');
+    const { uuidv7 } = await import('uuidv7');
+    const { id } = write(() => {
+      const base = { userId: USER, parentId: null, icon: null, color: null };
+      tagsCollection.insert({ ...base, id: uuidv7(), name: 'Kitchen' });
+    });
+    await vi.waitFor(async () => expect(await queuedWriteIds(USER)).toEqual([id]));
+
+    localStorage.setItem(`removed:${USER}`, 'true');
+    deleteOutbox(USER);
+    await vi.waitFor(async () => expect(await queuedWriteIds(USER)).toEqual([]));
+    localStorage.removeItem(`removed:${USER}`);
+    await resumeOutbox();
+    expect(await queuedWriteIds(USER)).toEqual([id]);
+
+    mocks.createTag.mockClear();
+    mocks.createTag.mockResolvedValue({ txid: null });
+    await resumeOutbox();
+    await vi.waitFor(() => expect(mocks.createTag).toHaveBeenCalledOnce());
+    await vi.waitFor(async () => expect(await queuedWriteIds(USER)).toEqual([]));
+  });
+
+  it('is dropped before a page that opens then sends what it finds', async () => {
+    localStorage.setItem(`removed:${USER}`, 'true');
+    await import('./collections');
+    expect(localStorage.getItem(`removed:${USER}`)).toBeNull();
   });
 });
 
