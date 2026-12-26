@@ -31,9 +31,10 @@ the amount, and 0 turns the wait off.
 
 [`scripts/memory-limit.sh`](scripts/memory-limit.sh) holds the memory limits: one for each of the
 stack's containers, where `check`, `test` and `build` run, and one each for the browsers of `e2e`
-and for the native build of `android`. A run that reaches its limit is ended and says so. A stack
-that was already up gets its limits at the next `up`. On GitHub nothing waits for memory and
-nothing is limited.
+and for the native build of `android`. A run that fails because it reached its limit says so, with
+two exceptions: when Postgres or Electric reached theirs, and when Gradle reused a daemon from an
+earlier build. A stack that was already up gets its limits at the next `up`. On GitHub nothing
+waits for memory and nothing is limited.
 
 Only the app is published to the host, on one port per worktree. Postgres and Electric stay
 on the stack's private network. The pnpm download cache (`catch-pnpm-store`) is the only
