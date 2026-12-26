@@ -100,12 +100,17 @@ copy of one signs nobody in, and a restore leaves people to sign in again.
    (if their account is in the backup); everyone else signs in again.
 
 If the server is stopped halfway, the data is as it was before, or all of the backup's. The next
-start removes the temporary database, and the files in `.tmp/` go within hours. After a kill
-Postgres can take a minute to let go of the tables, and Catch waits for that when it starts.
+start removes the temporary database, and the files in `.tmp/` go within hours. After a kill, or when
+the connection to a Postgres on another machine is lost, Postgres can take a minute to let go of the
+tables, and Catch waits for that when it starts.
 
 A restore needs free space for a while: seven to eight times the size of the database, plus the
 attachments that the server lacks. It does not start without that, and stops before it has
 changed anything if the backup turns out to need more than there is.
+
+Backups made by v0.8.8 and older do not say how large their database is. A restore of one starts with
+less room, about six times the size of the backup's `database.dump`, and measures the data as it
+loads. It stops as soon as the rest would not fit.
 
 Postgres takes most of that room, on its own disk. The server asks Postgres which machine and disk
 it is on, and counts its share there if the backups or the attachments are on that disk too. If
@@ -137,7 +142,8 @@ server; the result says how many.
 When a new version starts, it backs up the database **before** running its migrations, into
 an `update` backup. This happens inside the server, so it covers `docker compose pull`, an
 automatic updater and `update.sh` alike. An update that cannot start gets one backup a day,
-however often the server restarts. If the backup cannot be made, the server does not
+however often the server restarts, or one every 15 minutes if v0.8.8 or older ran last: those do not
+note when they change the data. If the backup cannot be made, the server does not
 migrate and does not start; the log says why. `UPDATE_BACKUPS=false` turns this off.
 
 A table that something else keeps locked for a minute fails any backup or restore, rather than

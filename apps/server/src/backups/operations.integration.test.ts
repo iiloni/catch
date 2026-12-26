@@ -32,7 +32,12 @@ vi.mock('./databaseDisk', async (actual) => {
 vi.mock('./lockTimeout', () => ({ LOCK_TIMEOUT_MS: 2000 }));
 vi.mock('node:fs/promises', async (actual) => {
   const fs = await actual<typeof import('node:fs/promises')>();
-  return { ...fs, statfs: vi.fn(fs.statfs), stat: vi.fn(fs.stat) };
+  return {
+    ...fs,
+    statfs: vi.fn(fs.statfs),
+    stat: vi.fn(fs.stat),
+    writeFile: vi.fn(fs.writeFile),
+  };
 });
 
 /**
@@ -42,7 +47,7 @@ vi.mock('node:fs/promises', async (actual) => {
 const serverUrl = process.env.BACKUP_TEST_DATABASE_URL ?? '';
 const available = serverUrl !== '' && spawnSync('pg_dump', ['--version']).status === 0;
 
-const { stat: realStat } =
+const { stat: realStat, writeFile: realWriteFile } =
   await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
 
 const NOTE = '0199a0a0-0000-7000-8000-00000000000a';
@@ -423,15 +428,50 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     const name = await createBackup(config, databaseOnly);
     // Only a lost network shows it, so this reads what the session that holds the locks has set.
     await sql.unsafe(`
-      CREATE FUNCTION say_keepalive() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN RAISE EXCEPTION 'idle for %s', current_setting('tcp_keepalives_idle'); END $$;
-      CREATE TRIGGER say BEFORE INSERT ON notes FOR EACH ROW EXECUTE FUNCTION say_keepalive()`);
+      CREATE FUNCTION say_timeouts() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'quiet for %, unanswered for %',
+        current_setting('tcp_keepalives_idle'), current_setting('tcp_user_timeout'); END $$;
+      CREATE TRIGGER say BEFORE INSERT ON notes FOR EACH ROW EXECUTE FUNCTION say_timeouts()`);
     try {
-      await expect(restoreBackup(config, at(name))).rejects.toThrow(/idle for 20s/);
+      await expect(restoreBackup(config, at(name))).rejects.toThrow(
+        /quiet for 20s?, unanswered for 50(s|000)/,
+      );
     } finally {
-      await sql`DROP FUNCTION say_keepalive() CASCADE`;
+      await sql`DROP FUNCTION say_timeouts() CASCADE`;
     }
   }, 30_000);
+
+  it('gives up on a held table also when its connection was cut off on the way', async () => {
+    const archive = await openArchive(at(await createBackup(config, databaseOnly)));
+    const work = await mkdtemp(join(dir, 'work-'));
+    const dumpFile = join(work, DATABASE);
+    await extractFile(archive, DATABASE, dumpFile);
+    await rename('later');
+    const holders: postgres.Sql[] = [];
+    const restoring = restoreDatabase(config.databaseUrl, dumpFile, {
+      workDir: work,
+      migrationsFolder,
+      migrated: true,
+      beforeReplace: async () => {
+        const ended = await admin`
+          SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+          WHERE datname = ${databases[0]!} AND application_name LIKE 'catch_restore_%'`;
+        expect(ended).toHaveLength(1);
+        holders.push(await hold('LOCK TABLE drizzle.__drizzle_migrations'));
+      },
+    }).then(
+      () => 'restored',
+      (error: unknown) => `${error} ${error instanceof Error ? error.cause : ''}`,
+    );
+    // It would wait for as long as the table is held.
+    const waiting = new Promise((resolve) => setTimeout(resolve, 15_000, 'still waiting'));
+    const outcome = await Promise.race([restoring, waiting]);
+    for (const holder of holders) await holder.end();
+    await restoring;
+    expect(outcome).toMatch(/lock timeout/);
+    expect(await notes()).toEqual(['later']);
+    expect(await scratch()).toEqual([]);
+  }, 40_000);
 
   it('clears up after a killed restore at the next start, but not one still under way', async () => {
     const [left, used] = ['a', 'b'].map((id) => `catch_restore_${id}${suffix.slice(1)}`);
@@ -664,13 +704,14 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     expect(await notes()).toEqual(['later']);
   }, 60_000);
 
-  it('restores a backup from a release that did not note the size of its database', async () => {
-    const archive = await openArchive(at(await createBackup(config, databaseOnly)));
+  /** The same backup as a release up to 0.8.8 made it, which did not note the size of its data. */
+  async function unsized(name: string) {
+    const archive = await openArchive(at(name));
     const { size, ...database } = archive.manifest.database;
     expect(size).toBeGreaterThan(MB);
     const dumpFile = join(dir, 'older.dump');
     await extractFile(archive, DATABASE, dumpFile);
-    const path = join(dir, 'older.zip');
+    const path = join(dir, `older-${randomUUID()}.zip`);
     await writeArchive(path, {
       kind: 'manual',
       createdAt: new Date(),
@@ -680,9 +721,52 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       dumpFile,
       attachments: null,
     });
+    return path;
+  }
+  const liveSize = async () =>
+    Number((await sql`SELECT pg_database_size(current_database()) AS size`)[0]!.size);
+  /** Notes of the same content, 2 KB each, which a dump makes far smaller than the database. */
+  const fill = (rows: number) => sql`
+    INSERT INTO notes (id, user_id, content, position)
+    SELECT gen_random_uuid(), 'ada', to_jsonb(repeat('lorem ipsum ', 155)), 'a' || n
+    FROM generate_series(1, ${rows}::int) AS n`;
+
+  it('restores a small backup that does not say its size on a server that has grown', async () => {
+    const path = await unsized(await createBackup(config, databaseOnly));
     await rename('later');
+    await fill(40_000);
+    const live = await liveSize();
+    expect(live).toBeGreaterThan(60 * MB);
+    // The safety backup may take as much as the live data does. The rest is for the small backup.
+    vi.mocked(statfs).mockResolvedValue({ bavail: 2 * live + 32 * MB, bsize: 1 } as never);
     await restoreBackup(config, path);
     expect(await notes()).toEqual(['kept']);
+  }, 60_000);
+
+  it('stops loading a backup that turns out too large, long before the disk is full', async () => {
+    await fill(40_000);
+    const live = await liveSize();
+    const path = await unsized(await createBackup(config, databaseOnly));
+    await sql`DELETE FROM notes WHERE id <> ${NOTE}`;
+    await sql`VACUUM FULL notes`;
+    await rename('later');
+    expect((await stat(path)).size).toBeLessThan(live / 20);
+    // The scratch database and its log take the room, and all of them would leave a quarter.
+    const disk = 2.5 * live;
+    let least = disk;
+    vi.mocked(statfs).mockImplementation(async () => {
+      const [row] = await admin`
+        SELECT coalesce(sum(pg_database_size(oid)), 0)::text AS size FROM pg_database
+        WHERE datname LIKE 'catch_restore_%'`;
+      const left = disk - 2 * Number(row!.size);
+      least = Math.min(least, left);
+      return { bavail: left, bsize: 1 } as never;
+    });
+    await expect(restoreBackup(config, path)).rejects.toThrow(/MB of free space/);
+    expect(least).toBeGreaterThan(live);
+    expect(await scratch()).toEqual([]);
+    expect(await safetyBackups()).toEqual([]);
+    expect(await notes()).toEqual(['later']);
   }, 60_000);
 
   it('leaves room for the archive beside the dump it is made from', async () => {
@@ -740,6 +824,43 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       expect(await backUpBeforeUpdate(next(), 9)).not.toBeNull();
     }, 60_000);
 
+    it('backs up again after an older release that notes nothing ran in between', async () => {
+      await finishUpdate(config);
+      // Gone back to a release that only notes its version. The update to this one then fails.
+      await writeFile(at('.last-version'), '0.4.0\n');
+      const first = await backUpBeforeUpdate(config, 9, Date.now() + 1000);
+      expect(first).toMatch(/-update/);
+      // Restarted at once, it is still of the same data. Hours later that release may have run.
+      expect(await backUpBeforeUpdate(config, 9)).toBeNull();
+      const second = await backUpBeforeUpdate(config, 9, hours(5));
+      expect(second).toMatch(/-update/);
+      expect((await updates()).sort()).toEqual([first, second].sort());
+    }, 60_000);
+
+    it('backs up for the update after one whose version did not fit on the disk', async () => {
+      await finishUpdate(config);
+      const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.mocked(writeFile).mockImplementation(async (path) => {
+        await realWriteFile(path, '');
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      });
+      try {
+        await finishUpdate(next());
+      } finally {
+        vi.mocked(writeFile).mockReset();
+      }
+      expect(warned).toHaveBeenCalled();
+      expect(await lastVersionIn(config)).toBe('0.5.0\n');
+      expect(await backUpBeforeUpdate({ ...config, appVersion: '0.7.0' }, 9)).toMatch(/-update/);
+    }, 60_000);
+
+    it('counts a version that an older release could not write down as another one', async () => {
+      await writeFile(at('.last-version'), '');
+      expect(await backUpBeforeUpdate(config, 9)).toMatch(/-update/);
+      await finishUpdate(config, new Date(Date.now() + 1000));
+      expect(await backUpBeforeUpdate(config, 9)).toBeNull();
+    }, 60_000);
+
     it('counts an update that ran with these backups turned off', async () => {
       await writeFile(at('.last-version'), '0.5.0\n');
       const first = await backUpBeforeUpdate(next(), 9);
@@ -767,6 +888,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       const now = new Date('2026-10-05T08:00:00Z');
       await finishUpdate(unnamed, now);
       expect(JSON.parse(await readFile(at('update.json'), 'utf8'))).toEqual({
+        version: null,
         made: null,
         finishedAt: now.toISOString(),
       });

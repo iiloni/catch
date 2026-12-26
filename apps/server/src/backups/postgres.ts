@@ -11,25 +11,31 @@ import { BackupError, CommandError, RolledBackError } from './errors';
 import { LOCK_TIMEOUT_MS } from './lockTimeout';
 
 /**
- * How soon Postgres lets go of a connection whose other end is gone. A container that is killed
- * may not close its own, and Postgres would keep a restore's locks on every table for two hours,
- * with nobody able to start Catch. Shorter in all than the wait for a lock.
+ * How soon Postgres lets go of a connection whose other end is gone. One that is cut off, or killed
+ * with its machine, does not close its own, and Postgres would keep a restore's locks on every
+ * table for two hours, with nobody able to start Catch. Shorter in all than the wait for a lock.
+ * Keepalives are for a connection that is quiet. One with an answer still under way sends none, and
+ * would be tried for a quarter of an hour without the last of these, in milliseconds.
  */
-const KEEPALIVES = {
+const LOST_CLIENT = {
   tcp_keepalives_idle: 20,
   tcp_keepalives_interval: 10,
   tcp_keepalives_count: 3,
+  tcp_user_timeout: 50_000,
 };
 
-const settings = (values: Record<string, number>) =>
-  Object.entries(values)
-    .map(([name, value]) => `SET ${name} = ${value};\n`)
+const settings = (set: 'SET' | 'SET LOCAL') =>
+  Object.entries({ lock_timeout: LOCK_TIMEOUT_MS, ...LOST_CLIENT })
+    .map(([name, value]) => `${set} ${name} = ${value};\n`)
     .join('');
+
+const applySettings = (sql: postgres.Sql) => sql.unsafe(settings('SET'));
 
 // Each step opens its own connection instead of the server's pool: the CLI runs these with
 // no server, and a restore points one at a scratch database. It stays open until it is ended:
 // a restore's own says that its scratch database is in use (`dropLeftScratch`). The settings
 // follow in a statement: a pooler such as PgBouncer refuses a connection that starts with them.
+// One that was cut off starts anew without them, so they are applied again after a long wait.
 async function connect(url: string, name = 'catch-backup') {
   const target = new URL(url);
   // One in the URL would win over the name given here.
@@ -41,7 +47,7 @@ async function connect(url: string, name = 'catch-backup') {
     connection: { application_name: name },
   });
   try {
-    await sql.unsafe(settings({ lock_timeout: LOCK_TIMEOUT_MS, ...KEEPALIVES }));
+    await applySettings(sql);
   } catch (error) {
     await sql.end();
     throw error;
@@ -98,13 +104,19 @@ function run(command: string, args: string[], url: string, allowed?: () => Promi
       stderr = (stderr + chunk.toString()).slice(-2000);
     });
     let stopped: { reason: unknown } | null = null;
+    let asking = false;
     const watch =
       allowed &&
-      setInterval(() => {
-        allowed().catch((reason: unknown) => {
+      setInterval(async () => {
+        if (asking) return;
+        asking = true;
+        try {
+          await allowed();
+        } catch (reason) {
           stopped ??= { reason };
           child.kill();
-        });
+        }
+        asking = false;
       }, WATCH_MS);
     child.on('error', (error: NodeJS.ErrnoException) =>
       reject(
@@ -173,10 +185,10 @@ export async function databaseInfo(url: string): Promise<DatabaseInfo & { size: 
   }
 }
 
-/** The size on disk in bytes of the database a connection is to, indexes included. */
-async function databaseSize(sql: postgres.Sql) {
+/** The size on disk in bytes of a database, indexes included: the connection's own, or by name. */
+async function databaseSize(sql: postgres.Sql, name?: string) {
   const [row] = await sql<{ size: string }[]>`
-    SELECT pg_database_size(current_database())::text AS size`;
+    SELECT pg_database_size(${name ?? sql`current_database()`})::text AS size`;
   return Number(row?.size ?? 0);
 }
 
@@ -251,9 +263,11 @@ async function publicTables(sql: postgres.Sql) {
  * and sets the rows aside for Electric on disk as well. Measured at 5.4, 3.6 and 3.0 at most
  * (docs/backups.md). The parts are for when Postgres is on a disk of its own: `files` is the rows
  * as text, up to 1.25 times, and `database` the rest, up to 4.8 and then 3.1.
+ *
+ * `loaded` is asked for all through the loading as well, of as much as is there by then. That stops
+ * a backup that turns out larger than `start` was told while there is still room to spare.
  */
 export const ROOM = {
-  loading: { all: 0, files: 0, database: 0 },
   start: { all: 6, files: 2, database: 5.5 },
   loaded: { all: 4, files: 2, database: 3.5 },
   written: { all: 3.5, files: 1, database: 3.5 },
@@ -367,13 +381,19 @@ export async function restoreDatabase(
         }`,
       );
     }
+    let loaded = 0;
+    const roomToLoad = async () => {
+      // One time that Postgres cannot say is no reason to stop, and the size only grows.
+      loaded = await databaseSize(live, scratchName).catch(() => loaded);
+      await hasRoom('loaded', loaded);
+    };
     // Without a superuser to make a sandbox role, the dump is loaded as the live database's
     // owner, and SQL written to do harm can reach that database. docs/backups.md says so.
     await run(
       'pg_restore',
       ['--no-owner', '--no-privileges', '--exit-on-error', '--dbname', scratchName, dumpFile],
       scratchUrl,
-      () => hasRoom('loading', 0),
+      roomToLoad,
     );
 
     const scratch = await connect(scratchUrl);
@@ -406,6 +426,8 @@ export async function restoreDatabase(
     );
     await hasRoom('written', size);
 
+    // It may have been cut off while the dump loaded, and again during what comes before replacing.
+    await applySettings(live);
     const matchingTables = async () => {
       const tables = await publicTables(live);
       if (tables.join() !== restored.join()) {
@@ -415,6 +437,7 @@ export async function restoreDatabase(
     };
     if (migrated) await matchingTables();
     await beforeReplace?.(await listedAttachments(scratchUrl));
+    await applySettings(live);
     // The server's database is migrated already. A new server's (the CLI on a fresh host)
     // has no tables to restore into yet, and one that is behind is backed up as it is first.
     await migrate(drizzle(live), { migrationsFolder });
@@ -423,8 +446,7 @@ export async function restoreDatabase(
     await writeFile(
       clearFile,
       [
-        settings(KEEPALIVES),
-        `SET LOCAL lock_timeout = ${LOCK_TIMEOUT_MS};\n`,
+        settings('SET LOCAL'),
         tables.length > 0 ? `TRUNCATE TABLE ${tables.join(', ')} CASCADE;\n` : '',
       ].join(''),
     );
@@ -450,6 +472,8 @@ export async function restoreDatabase(
         : error;
     });
   } finally {
+    // What is wrong with the connection shows in the next statement, which says what is left behind.
+    await applySettings(live).catch(() => {});
     await live
       .unsafe(`DROP DATABASE IF EXISTS "${scratchName}" WITH (FORCE)`)
       .catch((error: unknown) => console.error(`Could not drop ${scratchName}`, error));

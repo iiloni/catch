@@ -156,8 +156,9 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
     files = await absentAttachments(archive, config.attachmentsDir);
   }
   const dumpSize = manifest.files[DATABASE]!.size;
-  // An earlier release's backup does not say how large it gets. This server's own data is a guide.
-  const size = manifest.database.size ?? Math.max(liveSize, 3 * dumpSize);
+  // An earlier release's backup does not say how large it gets, which is no less than its dump. The
+  // rest shows as it is loaded (`ROOM`). This server's own data says nothing about it.
+  const size = manifest.database.size ?? dumpSize;
 
   let safetyBackup: string | null = null;
   let missingAttachments = 0;
