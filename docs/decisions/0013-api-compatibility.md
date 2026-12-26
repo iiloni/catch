@@ -58,6 +58,13 @@ about the change: a route that the server does not have, which an update can add
 cut off on its way. A 2xx to a write counts only when it names a `txid` or null, as every server's do:
 a sign-in page or gateway that answers with a page or JSON of its own has not saved the change.
 
+**A server names the transaction of a change it had already.** A replayed write is answered as before,
+with an `appliedTxid` beside its `txid` (ADR 0007). Older apps ignore that field, and `txid` is null, or
+a number, wherever it was, so nothing changes for them. An app that gets no `appliedTxid`, as from a
+server up to v0.8.8, keeps nothing of the change until it syncs, as before. The `places` in a queued
+write's metadata are new too: older apps pass over them and send the same operation, and a write
+without them, which an older app queued, is sent as it is. No protocol bump is needed.
+
 **Recover automatically.** Checks run on launch, resume, focus, reconnection, every five
 minutes and through Check for updates. Data requests recheck an expired bootstrap result
 (one minute); a request's 426 catches an upgrade racing a cached result. A successful check

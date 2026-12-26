@@ -131,7 +131,7 @@ test('gallery preview choices sync independently for owners and readers, preserv
       headers: oldHeaders,
       data: { id, content },
     });
-    expect(await replay.json()).toEqual({ txid: null });
+    expect(await replay.json()).toEqual({ txid: null, appliedTxid: expect.any(Number) });
     for (const version of ['2', '3', '4']) {
       expect(
         (

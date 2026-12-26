@@ -148,14 +148,14 @@ export const historyRoutes = new Hono<AppEnv>()
             'History changed while this device was offline. The local version can still be saved as a new note.',
           );
         if (
-          !(await claimOperation(
+          await claimOperation(
             tx,
             control,
             'capture',
             body.originId,
             body.id,
             digest(canonicalHistory(body)),
-          ))
+          )
         )
           return { txid: null, versionId: null, version: null };
         const outcome = await appendHistory(tx, control, body);

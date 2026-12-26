@@ -808,7 +808,7 @@ test('tag API rejects cycles, cross-user references and reused colors, and safel
         data: { id: root, name: 'Replay', parentId: null, color: 'blue', icon: null },
       })
     ).json(),
-  ).toEqual({ txid: null });
+  ).toEqual({ txid: null, appliedTxid: expect.any(Number) });
   const otherContext = await browser.newContext();
   const other = await otherContext.newPage();
   try {
@@ -2070,7 +2070,7 @@ test('creating a color-linked tag offline adopts notes and preserves other-devic
           data: { id: root, name: 'Offline work', parentId: null, icon: null, color: 'blue' },
         })
       ).json(),
-    ).toEqual({ txid: null });
+    ).toEqual({ txid: null, appliedTxid: expect.any(Number) });
     await expect
       .poll(() => linkedNoteState(fresh, noteId))
       .toMatchObject({

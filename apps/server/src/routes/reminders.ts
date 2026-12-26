@@ -15,12 +15,13 @@ import {
   VAULT_REMINDER_TEXT,
 } from '@catch/shared';
 import { zValidator } from '@hono/zod-validator';
-import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../context';
 import { db } from '../db/client';
 import { notes, reminderSettings, reminders, vaultNotes } from '../db/schema';
+import { lastWriter } from '../lib/lastWriter';
 import { requireUser } from '../lib/requireUser';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -132,7 +133,7 @@ export const reminderRoutes = new Hono<AppEnv>()
     const { noteId } = c.req.valid('param');
     const body = c.req.valid('json');
     const now = new Date();
-    const txid = await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       const [note] = await tx
         .select({ id: notes.id })
         .from(notes)
@@ -147,12 +148,12 @@ export const reminderRoutes = new Hono<AppEnv>()
       // Locked, so a zone change rescheduling the user's reminders is not overwritten by a
       // save that read the old zone.
       const [settings] = await tx
-        .select({ timeZone: reminderSettings.timeZone })
+        .select({ timeZone: reminderSettings.timeZone, writer: lastWriter(reminderSettings) })
         .from(reminderSettings)
         .where(eq(reminderSettings.userId, userId))
         .for('update');
       const [existing] = await tx
-        .select()
+        .select({ ...getTableColumns(reminders), writer: lastWriter(reminders) })
         .from(reminders)
         .where(and(eq(reminders.noteId, noteId), eq(reminders.userId, userId)));
       // A queued write sent again after the server took it must not work its times out
@@ -166,7 +167,10 @@ export const reminderRoutes = new Hono<AppEnv>()
         sameRecurrence(existing.recurrence, body.recurrence) &&
         (existing.snoozedUntil?.getTime() ?? null) === (body.snoozedUntil?.getTime() ?? null)
       ) {
-        return undefined;
+        // A change of the zone reschedules a floating one in columns that are not synced, so its
+        // transaction never streams. It writes the settings too: any save of them since may be one.
+        const mayBeZone = existing.floating && settings && settings.writer >= existing.writer;
+        return { txid: null, ...(!mayBeZone && { appliedTxid: existing.writer }) };
       }
       const zone = reminderZone(body, settings?.timeZone);
       const timing = {
@@ -183,10 +187,10 @@ export const reminderRoutes = new Hono<AppEnv>()
           set: values,
           setWhere: eq(reminders.userId, userId),
         });
-      return currentTxid(tx);
+      return { txid: await currentTxid(tx) };
     });
-    if (txid === null) return c.json({ error: 'Note not found' }, 404);
-    return c.json({ txid: txid ?? null });
+    if (result === null) return c.json({ error: 'Note not found' }, 404);
+    return c.json(result);
   })
   .delete('/:noteId', noteParam, async (c) => {
     const userId = c.get('user')!.id;

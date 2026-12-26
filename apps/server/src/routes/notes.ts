@@ -7,7 +7,7 @@ import {
   updateNoteSchema,
 } from '@catch/shared';
 import { zValidator } from '@hono/zod-validator';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { type Context, Hono } from 'hono';
 import { z } from 'zod';
 import { deleteFiles } from '../attachments/files';
@@ -21,6 +21,7 @@ import {
   HistoryFailure,
   preserveOrdinary,
 } from '../history/store';
+import { differs, lastWriter } from '../lib/lastWriter';
 import { requireUser } from '../lib/requireUser';
 import { refreshSharedNote } from '../lib/sharing';
 import { lockTagTree } from '../lib/tagTreeLock';
@@ -57,7 +58,7 @@ class NoteIdTaken extends Error {}
 
 /**
  * Adds new notes, skipping any the user already has: clients replay queued writes, so a
- * note may be here from an earlier try. Returns null when every note was already here, and
+ * note may be here from an earlier try. Says so when every note was already here, and
  * throws `NoteIdTaken` when another user has one of the ids.
  */
 async function insertNotes(tx: Tx, userId: string, bodies: readonly CreateNote[]) {
@@ -86,14 +87,19 @@ async function insertNotes(tx: Tx, userId: string, bodies: readonly CreateNote[]
     .returning({ id: notes.id });
   const added = new Set(inserted.map((row) => row.id));
   const replayed = rows.filter((row) => !added.has(row.id)).map((row) => row.id);
+  let appliedTxid: number | undefined;
   if (replayed.length > 0) {
     const mine = await tx
-      .select({ id: notes.id })
+      .select({ id: notes.id, writer: lastWriter(notes) })
       .from(notes)
-      .where(and(eq(notes.userId, userId), inArray(notes.id, replayed)));
+      .where(and(eq(notes.userId, userId), inArray(notes.id, replayed)))
+      // They were made together, so whichever changed any of them since came after that. The
+      // oldest is the likeliest to be the one that made them.
+      .orderBy(desc(sql`age(${notes}.xmin)`));
     if (mine.length < new Set(replayed).size) throw new NoteIdTaken();
+    appliedTxid = mine[0]?.writer;
   }
-  if (added.size === 0) return null;
+  if (added.size === 0) return { txid: null, appliedTxid, links: [] };
   for (const row of rows.filter((row) => added.has(row.id))) {
     const control = await ensureHistory(tx, userId, row.id, 'note');
     if (row.content.length) await preserveOrdinary(tx, control, row.content, 'baseline');
@@ -115,9 +121,10 @@ async function createNotes(c: Context<AppEnv>, bodies: readonly CreateNote[]) {
     if (error instanceof NoteIdTaken) return c.json({ error: 'Note id is taken' }, 409);
     throw error;
   }
-  if (result === null) return c.json({ txid: null });
-  queuePreviews(user.id, result.links);
-  return c.json({ txid: result.txid }, 201);
+  const { links, ...answer } = result;
+  if (answer.txid === null) return c.json(answer);
+  queuePreviews(user.id, links);
+  return c.json(answer, 201);
 }
 
 const idParam = zValidator('param', z.object({ id: z.uuid() }));
@@ -153,9 +160,10 @@ export const notesRoutes = new Hono<AppEnv>()
           .for('update');
         if (!current) return null;
         const control = await ensureHistory(tx, user.id, id, 'note');
-        if (!(await beforeContentWrite(tx, control, current, history, body)))
-          return { txid: null, links: [], readers: [] };
+        const applied = await beforeContentWrite(tx, control, current, history, body);
+        if (applied) return { txid: null, ...applied, links: [], readers: [] };
       }
+      const mine = and(eq(notes.id, id), eq(notes.userId, user.id));
       const updated = await tx
         .update(notes)
         .set({
@@ -163,16 +171,27 @@ export const notesRoutes = new Hono<AppEnv>()
           ...(body.content ? { searchText: blocksToPlainText(body.content) } : {}),
           ...(notAnEdit ? { updatedAt: sql`${notes.updatedAt}` } : {}),
         })
-        .where(and(eq(notes.id, id), eq(notes.userId, user.id)))
+        // An edit always changes the note, by its time.
+        .where(notAnEdit ? and(mine, differs(notes, body)) : mine)
         .returning({ id: notes.id });
-      if (updated.length === 0) return null;
+      if (updated.length === 0) {
+        const [unchanged] = await tx.select({ id: notes.id }).from(notes).where(mine);
+        if (!unchanged) return null;
+      }
       // A plain color edit, including one queued before tags existed, replaces the primary.
       // New tag selections follow this request with their explicit assignment write.
       if (body.color !== undefined) {
         await tx
           .update(noteTags)
           .set({ primaryTagId: null })
-          .where(and(eq(noteTags.id, id), eq(noteTags.userId, user.id)));
+          .where(
+            and(
+              eq(noteTags.id, id),
+              eq(noteTags.userId, user.id),
+              // One without a main tag stays as it is (`lastWriter`).
+              isNotNull(noteTags.primaryTagId),
+            ),
+          );
       }
       const links = body.content ? await trackNoteLinks(tx, user.id, [body.content]) : [];
       // Rearranging, pinning and the like change nothing a reader of the note sees.
@@ -183,9 +202,10 @@ export const notesRoutes = new Hono<AppEnv>()
       return { txid: await currentTxid(tx), links, readers };
     });
     if (result === null) return c.json({ error: 'Note not found' }, 404);
-    queuePreviews(user.id, result.links);
-    for (const reader of result.readers) queuePreviews(reader.userId, reader.links);
-    return c.json({ txid: result.txid });
+    const { links, readers, ...answer } = result;
+    queuePreviews(user.id, links);
+    for (const reader of readers) queuePreviews(reader.userId, reader.links);
+    return c.json(answer);
   })
   .delete('/:id', idParam, async (c) => {
     const user = c.get('user')!;

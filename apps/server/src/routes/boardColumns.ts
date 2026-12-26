@@ -10,6 +10,7 @@ import { z } from 'zod';
 import type { AppEnv } from '../context';
 import { db } from '../db/client';
 import { boardColumns, notes } from '../db/schema';
+import { differs, lastWriter } from '../lib/lastWriter';
 import { requireUser } from '../lib/requireUser';
 import { lockTagTree } from '../lib/tagTreeLock';
 
@@ -21,33 +22,43 @@ export const boardColumnRoutes = new Hono<AppEnv>()
     const userId = c.get('user')!.id;
     const body = c.req.valid('json');
     if (body.id === DEFAULT_BOARD_STATUS) return c.json({ error: 'Reserved column id' }, 409);
-    const txid = await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx) => {
       const inserted = await tx
         .insert(boardColumns)
         .values({ ...body, userId })
         // Clients replay queued writes, so the column may already be here from an earlier try.
         .onConflictDoNothing()
         .returning({ id: boardColumns.id });
-      if (inserted.length === 0) return null;
+      if (inserted.length === 0) {
+        const [mine] = await tx
+          .select({ appliedTxid: lastWriter(boardColumns) })
+          .from(boardColumns)
+          .where(and(eq(boardColumns.userId, userId), eq(boardColumns.id, body.id)));
+        return { txid: null, ...mine };
+      }
       const [row] = await tx.execute<{ txid: string }>(
         sql`SELECT pg_current_xact_id()::xid::text AS txid`,
       );
-      return Number(row?.txid);
+      return { txid: Number(row?.txid) };
     });
-    if (txid === null) return c.json({ txid: null });
-    return c.json({ txid }, 201);
+    return c.json(result, result.txid === null ? 200 : 201);
   })
   .patch('/:id', idParam, zValidator('json', updateBoardColumnSchema), async (c) => {
     const userId = c.get('user')!.id;
     const { id } = c.req.valid('param');
     const body = c.req.valid('json');
     const txid = await db.transaction(async (tx) => {
-      const updated = await tx
+      const mine = and(eq(boardColumns.userId, userId), eq(boardColumns.id, id));
+      const [column] = await tx
+        .select({ id: boardColumns.id })
+        .from(boardColumns)
+        .where(mine)
+        .for('update');
+      if (!column) return null;
+      await tx
         .update(boardColumns)
         .set(body)
-        .where(and(eq(boardColumns.userId, userId), eq(boardColumns.id, id)))
-        .returning({ id: boardColumns.id });
-      if (updated.length === 0) return null;
+        .where(and(mine, differs(boardColumns, body)));
       const [row] = await tx.execute<{ txid: string }>(
         sql`SELECT pg_current_xact_id()::xid::text AS txid`,
       );
