@@ -34,7 +34,7 @@ const jsonBodyLimit = bodyLimit({
 });
 
 /** Uploads stream to disk under limits of their own. */
-function isStreamedUpload(method: string, path: string) {
+export function isStreamedUpload(method: string, path: string) {
   return (
     (method === 'PUT' && /^\/api\/attachments\/[^/]+\/content$/.test(path)) ||
     (method === 'POST' && path === '/api/admin/backups/upload')
@@ -90,6 +90,8 @@ export function createApp() {
         'electric-up-to-date',
         'content-range',
         'accept-ranges',
+        // A stream that failed waits as long as this says, in the Android app too.
+        'retry-after',
         API_PROTOCOL_HEADER,
       ],
     }),

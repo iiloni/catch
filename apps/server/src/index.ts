@@ -3,10 +3,11 @@ import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
-import { createApp } from './app';
+import { createApp, isStreamedUpload } from './app';
 import { startBackupSchedule } from './backups/service';
 import { env } from './env';
 import { appContentSecurityPolicy, securityHeaders } from './lib/securityHeaders';
+import { closeSlowRequests, UPLOAD_TIMEOUT_MS } from './lib/slowRequests';
 import { resumePendingPreviews } from './linkPreviews';
 import { startReminderSchedule } from './reminders/scheduler';
 
@@ -36,7 +37,10 @@ if (webDist && indexHtml !== null) {
   app.get('*', (c) => (c.req.path.startsWith('/api/') ? c.notFound() : c.html(indexHtml)));
 }
 
-serve({ fetch: app.fetch, port: env.PORT }, (info) => {
+// Node has one such limit for a whole server, so `closeSlowRequests` keeps its usual five
+// minutes for everything but files.
+const serverOptions = { requestTimeout: UPLOAD_TIMEOUT_MS };
+const server = serve({ fetch: app.fetch, port: env.PORT, serverOptions }, (info) => {
   console.log(`Catch server listening on http://localhost:${info.port}`);
   resumePendingPreviews().catch((error: unknown) => {
     console.error('Could not resume link previews', error);
@@ -44,3 +48,4 @@ serve({ fetch: app.fetch, port: env.PORT }, (info) => {
   startBackupSchedule();
   startReminderSchedule();
 });
+closeSlowRequests(server, { except: isStreamedUpload });

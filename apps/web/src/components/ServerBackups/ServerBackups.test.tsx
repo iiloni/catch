@@ -1,5 +1,11 @@
-import { type BackupItem, type BackupOverview, DEFAULT_BACKUP_SCHEDULE } from '@catch/shared';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  type BackupItem,
+  type BackupOverview,
+  type BackupSchedule,
+  DEFAULT_BACKUP_SCHEDULE,
+} from '@catch/shared';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -177,15 +183,18 @@ describe('ServerBackups', () => {
   });
 
   it('saves the schedule in this device’s time zone', async () => {
-    ready();
+    const { rerender } = ready();
     expect(screen.queryByLabelText('Backups to keep')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('switch', { name: 'Back up every day' }));
     const timeZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
-    expect(serverBackups.saveSchedule).toHaveBeenCalledWith({
-      ...DEFAULT_BACKUP_SCHEDULE,
-      enabled: true,
-      timeZone,
+    const saved = { ...DEFAULT_BACKUP_SCHEDULE, enabled: true, timeZone };
+    await waitFor(() => expect(serverBackups.saveSchedule).toHaveBeenCalledWith(saved));
+    vi.mocked(useServerBackups).mockReturnValue({
+      state: { status: 'ready', overview: { ...overview, schedule: saved } },
+      refresh,
+      expectRestore,
     });
+    rerender(page());
 
     const keep = await screen.findByLabelText('Backups to keep');
     // An emptied or out-of-range field goes back instead of saving.
@@ -194,12 +203,9 @@ describe('ServerBackups', () => {
     expect(keep).toHaveValue(7);
     fireEvent.change(keep, { target: { value: '30' } });
     fireEvent.blur(keep);
-    expect(serverBackups.saveSchedule).toHaveBeenLastCalledWith({
-      ...DEFAULT_BACKUP_SCHEDULE,
-      enabled: true,
-      keep: 30,
-      timeZone,
-    });
+    await waitFor(() =>
+      expect(serverBackups.saveSchedule).toHaveBeenLastCalledWith({ ...saved, keep: 30 }),
+    );
   });
 
   it('saves a time chosen on the clock once it is put away', async () => {
@@ -211,12 +217,14 @@ describe('ServerBackups', () => {
     // Each step on the face is a draft, not a save.
     expect(serverBackups.saveSchedule).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
-    expect(serverBackups.saveSchedule).toHaveBeenCalledWith({
-      ...DEFAULT_BACKUP_SCHEDULE,
-      enabled: true,
-      time: '05:30',
-      timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-    });
+    await waitFor(() =>
+      expect(serverBackups.saveSchedule).toHaveBeenCalledWith({
+        ...DEFAULT_BACKUP_SCHEDULE,
+        enabled: true,
+        time: '05:30',
+        timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+      }),
+    );
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -259,5 +267,117 @@ describe('ServerBackups', () => {
     showing({ status: 'restoring' });
     expect(screen.getByRole('progressbar', { name: 'Restoring the backup' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Back up now' })).not.toBeInTheDocument();
+  });
+});
+
+describe('the daily schedule', () => {
+  // Set by an admin somewhere else.
+  const schedule = { ...DEFAULT_BACKUP_SCHEDULE, enabled: true, timeZone: 'Pacific/Chatham' };
+  const here = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const state = (changes: Partial<BackupSchedule> = {}): ServerBackupsState => ({
+    status: 'ready',
+    overview: { ...overview, schedule: { ...schedule, ...changes } },
+  });
+  function show(changes: Partial<BackupSchedule> = {}) {
+    const { rerender } = showing(state(changes));
+    /** What the server answers next. */
+    return (next: Partial<BackupSchedule> = {}) => {
+      vi.mocked(useServerBackups).mockReturnValue({ state: state(next), refresh, expectRestore });
+      rerender(page());
+    };
+  }
+  function enterKeep(value: string) {
+    fireEvent.change(screen.getByLabelText('Backups to keep'), { target: { value } });
+    fireEvent.blur(screen.getByLabelText('Backups to keep'));
+  }
+  async function chooseFive() {
+    fireEvent.click(screen.getByRole('button', { name: /^Backup time: / }));
+    const clock = await screen.findByRole('dialog');
+    fireEvent.click(clock.querySelector('[data-hour="5"]') as HTMLElement);
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+  }
+
+  it('means this device’s time zone when it is turned on or given a time', async () => {
+    const answer = show({ enabled: false });
+    fireEvent.click(screen.getByRole('switch', { name: 'Back up every day' }));
+    await waitFor(() =>
+      expect(serverBackups.saveSchedule).toHaveBeenLastCalledWith({ ...schedule, timeZone: here }),
+    );
+    answer();
+    await screen.findByText(/Pacific\/Chatham time/);
+    await chooseFive();
+    await waitFor(() =>
+      expect(serverBackups.saveSchedule).toHaveBeenLastCalledWith({
+        ...schedule,
+        time: '05:00',
+        timeZone: here,
+      }),
+    );
+  });
+
+  it('keeps the time and its zone when the clock is opened and put away', async () => {
+    show();
+    fireEvent.click(screen.getByRole('button', { name: /^Backup time: / }));
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(serverBackups.saveSchedule).not.toHaveBeenCalled();
+  });
+
+  it('keeps the zone when only something else changes', async () => {
+    const answer = show();
+    enterKeep('9');
+    await waitFor(() =>
+      expect(serverBackups.saveSchedule).toHaveBeenLastCalledWith({ ...schedule, keep: 9 }),
+    );
+    answer({ keep: 9 });
+    fireEvent.click(
+      screen.getByRole('switch', { name: 'Include attachments in scheduled backups' }),
+    );
+    await waitFor(() =>
+      expect(serverBackups.saveSchedule).toHaveBeenLastCalledWith({
+        ...schedule,
+        keep: 9,
+        includeAttachments: false,
+      }),
+    );
+  });
+
+  it('keeps a change that is being saved when the server answers from before it', async () => {
+    let saved = () => {};
+    vi.mocked(serverBackups.saveSchedule).mockReturnValueOnce(
+      new Promise((resolve) => {
+        saved = () => resolve({ ok: true });
+      }),
+    );
+    const answer = show();
+    await chooseFive();
+    await waitFor(() => expect(serverBackups.saveSchedule).toHaveBeenCalledTimes(1));
+    answer();
+    enterKeep('9');
+    // The second waits for the first, and has its change too.
+    expect(serverBackups.saveSchedule).toHaveBeenCalledTimes(1);
+    saved();
+    await waitFor(() =>
+      expect(serverBackups.saveSchedule).toHaveBeenLastCalledWith(
+        expect.objectContaining({ time: '05:00', keep: 9 }),
+      ),
+    );
+  });
+
+  it('keeps what is being typed when a save before it is done', async () => {
+    // As the hook has it: its answer is on its way to the page when `refresh` is done.
+    vi.mocked(useServerBackups).mockImplementation(() => {
+      const [current, setCurrent] = useState(state({ enabled: false }));
+      return { state: current, refresh: async () => setCurrent(state()), expectRestore };
+    });
+    render(page());
+    fireEvent.click(screen.getByRole('switch', { name: 'Back up every day' }));
+    const keep = screen.getByLabelText('Backups to keep');
+    fireEvent.change(keep, { target: { value: '9' } });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(keep).toBeInTheDocument();
+    expect(keep).toHaveValue(9);
   });
 });

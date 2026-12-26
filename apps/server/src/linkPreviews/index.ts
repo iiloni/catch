@@ -109,10 +109,13 @@ async function run(userId: string, url: string) {
   } catch {
     values = { status: 'failed' };
   }
-  await db
-    .update(linkPreviews)
-    .set({ ...values, fetchedAt: new Date() })
-    .where(and(eq(linkPreviews.userId, userId), eq(linkPreviews.url, url)));
+  // Only now that the page has been fetched, so that nothing outside holds the transaction open.
+  await db.transaction((tx) =>
+    tx
+      .update(linkPreviews)
+      .set({ ...values, fetchedAt: new Date() })
+      .where(and(eq(linkPreviews.userId, userId), eq(linkPreviews.url, url))),
+  );
 }
 
 function drain() {

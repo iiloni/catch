@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { card, createNote, seedNotes, signUp, waitForPageTransition } from './helpers';
+import { card, createNote, reloadApp, seedNotes, signUp, waitForPageTransition } from './helpers';
 
 test('cold startup stays usable during sync and arriving notes enter progressively', async ({
   page,
@@ -48,7 +48,7 @@ test('cold startup stays usable during sync and arriving notes enter progressive
     await route.continue();
   });
   try {
-    await page.reload();
+    await reloadApp(page);
     await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-first-header-opacity', '[1,1,1]');
     await expect(page.getByRole('button', { name: 'New note' })).toBeEnabled();
@@ -101,7 +101,7 @@ test('reduced motion shows saved notes immediately on an offline cold load', asy
     });
     observer.observe(document, { subtree: true, attributes: true, childList: true });
   });
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Offline saved note')).toBeVisible();
   await expect(page.locator('#root')).not.toHaveAttribute('inert');
   await expect(page.locator('#app-launch')).toHaveCount(0);

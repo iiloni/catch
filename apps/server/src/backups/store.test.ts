@@ -1,3 +1,4 @@
+import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,8 +17,10 @@ import {
   listBackups,
   pruneBackups,
   readSchedule,
+  requireRoom,
   workDir,
   writeSchedule,
+  writeState,
 } from './store';
 
 let dir: string;
@@ -36,6 +39,19 @@ beforeEach(async () => {
   await mkdir(config.backupsDir);
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
+
+it('leaves no temporary file when it cannot write what it remembers', async () => {
+  // Nothing can be renamed to a directory.
+  await mkdir(join(config.backupsDir, 'update.json'));
+  await expect(writeState(config.backupsDir, 'update.json', {})).rejects.toThrow();
+  expect(await readdir(config.backupsDir)).toEqual(['update.json']);
+});
+
+it('counts what it leaves free in the room it says is needed', async () => {
+  const bytes = 1024 ** 5;
+  const refused = requireRoom([{ dir, bytes }], (needed) => `Needs ${needed - bytes} more`);
+  await expect(refused).rejects.toThrow(`Needs ${32 * 1024 * 1024} more`);
+});
 
 async function archive(path: string, { latestMigration = 1, secret = 'a-secret' } = {}) {
   const dumpFile = join(dir, 'dump');
@@ -128,6 +144,17 @@ describe('the backups directory', () => {
     ]);
   });
 
+  it('prunes the oldest of several made in the same second', async () => {
+    const at = new Date('2026-10-01T03:00:00Z');
+    const made: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      made.push(await freeBackupName(config.backupsDir, 'update', at));
+      await writeFile(join(config.backupsDir, made[i]!), 'x');
+    }
+    await pruneBackups(config.backupsDir, 'update', 2);
+    expect(await names()).toEqual(made.slice(-2).sort());
+  });
+
   it('never names a new backup after an existing one', async () => {
     const at = new Date('2026-10-01T03:00:00Z');
     const first = await freeBackupName(config.backupsDir, 'manual', at);
@@ -142,16 +169,15 @@ describe('the backups directory', () => {
   });
 
   it('takes in a verified archive as an upload, and refuses anything else', async () => {
-    const work = await workDir(config.backupsDir);
-    await archive(join(work, 'upload.zip'));
-    const name = await importBackup(config, join(work, 'upload.zip'));
+    const add = (file: string) => importBackup(config, createReadStream(join(dir, file)));
+    await archive(join(dir, 'upload.zip'));
+    const name = await add('upload.zip');
     expect(name).toBe('catch-backup-2026-09-30_10-00-00-upload.zip');
     expect(await describeBackup(config, name)).toMatchObject({ kind: 'upload', notes: 3 });
 
-    await writeFile(join(work, 'junk.zip'), 'junk');
-    await expect(importBackup(config, join(work, 'junk.zip'))).rejects.toThrow(
-      'It is not a zip archive.',
-    );
+    await writeFile(join(dir, 'junk.zip'), 'junk');
+    await expect(add('junk.zip')).rejects.toThrow('It is not a zip archive.');
+    expect(await readdir(join(config.backupsDir, '.tmp'))).toEqual([]);
     expect(await listBackups(config)).toHaveLength(1);
   });
 
@@ -159,21 +185,35 @@ describe('the backups directory', () => {
     const fresh = await workDir(config.backupsDir);
     const stale = await workDir(config.backupsDir);
     const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    // A directory keeps the time its last file was added, however long that takes to write.
+    const slow = await workDir(config.backupsDir);
+    await writeFile(join(slow, 'archive.zip'), 'still growing');
+    await writeFile(join(stale, 'data.sql'), 'left');
+    await utimes(join(stale, 'data.sql'), yesterday, yesterday);
+    await utimes(slow, yesterday, yesterday);
     await utimes(stale, yesterday, yesterday);
     await clearStaleWork(config.backupsDir);
-    expect(await readdir(join(config.backupsDir, '.tmp'))).toEqual([fresh.split('/').at(-1)]);
+    expect((await readdir(join(config.backupsDir, '.tmp'))).sort()).toEqual(
+      [fresh, slow].map((path) => path.split('/').at(-1)).sort(),
+    );
   });
 
   it('keeps the schedule in the directory, off until set', async () => {
     expect(await readSchedule(config.backupsDir)).toEqual({
       schedule: DEFAULT_BACKUP_SCHEDULE,
       lastRunDate: null,
+      ran: false,
     });
     const state = {
       schedule: { ...DEFAULT_BACKUP_SCHEDULE, enabled: true, time: '04:30', keep: 14 },
       lastRunDate: '2026-10-01',
+      ran: true,
     };
     await writeSchedule(config.backupsDir, state);
+    expect(await readSchedule(config.backupsDir)).toEqual(state);
+    // From a release that did not say whether one ran.
+    const { ran: _, ...older } = state;
+    await writeFile(join(config.backupsDir, 'schedule.json'), JSON.stringify(older));
     expect(await readSchedule(config.backupsDir)).toEqual(state);
     expect(await listBackups(config)).toEqual([]);
   });

@@ -1,6 +1,6 @@
 {
   "source": "iiloni/foundation",
-  "commit": "16f1fb5d3c45569d5600be7740be1deb511d0f32",
+  "commit": "c6bc8c0a34468c40c64eaa72df574818dfd96ce5",
   "app": {
     "slug": "catch",
     "name": "Catch",
@@ -9,15 +9,20 @@
     "records": "notes"
   },
   "files": {
+    "apps/server/src/db/walNudge.integration.test.ts": "cc758c285b9c47b8824feb5020f9b9287272960662a791233e1f9e6be0fb5b2e",
+    "apps/server/src/db/walNudge.test.ts": "f80c41774c1098ce2e18f21a9286e89fa9d6a2d2ab0e94d67e99aebb0079a554",
+    "apps/server/src/db/walNudge.ts": "e50a20ea9b21555db89db55ab50927953f5f4f46d52e09f3deb055339c2f6993",
     "apps/web/android/app/src/main/java/org/iloni/acme/HapticFeedbackPlugin.java": "466cd8417ed8a989eb108a94b33cc12761c642f71fce110d14b01370e353634a",
     "apps/web/android/app/src/main/java/org/iloni/acme/ResumeRepaint.java": "e3b9f2e5f1aa5ca582d68cc76f5767a20bb14070b9a5e9073ed4157776036f17",
     "apps/web/android/app/src/test/java/org/iloni/acme/ResumeRepaintTest.java": "064a09c8f51c2be4b245fbc3613a65952e51cb2f1631c1326e8f24102c8796fc",
     "apps/web/src/base.css": "390152ec205e2bbf4395638a54606e0f2c2f616c64a57edb816a64993a834164",
     "apps/web/src/lib/motion.test.ts": "963f7c6bb68b6944afb418707282d5f24042741805534eb540460af6f425086a",
     "apps/web/src/lib/motion.ts": "4ca1257aeb37d5bce6e8f25c1feef7fc1b04537ec8f63b9879f6a52b59588c7d",
+    "apps/web/src/lib/shapeRetry.test.ts": "88c8bc9e180fc1f9c977797f162d235e366b226a4fd28690a688d436b3e2f63a",
+    "apps/web/src/lib/shapeRetry.ts": "8a9056a31b6b18b35ff4007beda54c83b2513f42e86166e727f0d15d14120633",
     "e2e/fixtures.ts": "b99382040442af03f34ab1013b613a543310d6e500b532893e6d15a914215c48",
-    "scripts/android-device.sh": "49c40a3bd20a0819c4c01fa497b3e65b9f2942f7f9abf8686100d0c9e32c4d25",
-    "scripts/android-device.test.ts": "a17c2825701fa551adaa9d25a247b09c3522491232c9911a6451c8b944e198dd",
+    "scripts/android-device.sh": "cd8448f326aabb7715c46d69266111d56f6d36df9a1ce9ee49122928e8e14da7",
+    "scripts/android-device.test.ts": "2cc8614d32eb302fa6f4be23d2df3ea4f93e2449a053ecaed0bb99641fd05c6c",
     "scripts/changelog.ts": "993542437e82125a09d3468f03e6a8eec90edcaeb185fc961511fb45c232802a",
     "scripts/foundation.ts": "c656ed5845dfc73b4a6e4bbd12f4b4ab5d9855595f895fb2b28e880354aadc8a",
     "scripts/turn-queue.sh": "60b262922cf5db09b94704cdc16754a75e01caa7a8707eaca74e10af7f84fa1a",

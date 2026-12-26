@@ -14,6 +14,9 @@ paths:
   another stack changes the host's networks. The app retries its own data requests.
 - E2E setup goes through `e2e/helpers.ts`: `signUp` makes the account through the API, and
   `seedNotes` adds the notes a test is not about writing.
+- Open and reload the app with `openApp` and `reloadApp` (`e2e/helpers.ts`). `page.goto` returns
+  before the app has drawn anything, so the wait after it needs `APP_LOAD_TIMEOUT` rather than
+  the default five seconds. So does a wait for the editor of a note opened by its address.
 - An element is visible before its
   animation ends, so a raw pointer gesture (`page.mouse`, CDP touch) first waits for its target
   to arrive (`settledBox`, `openDeck`, `waitForPageTransition`). A CDP touch lifted while still

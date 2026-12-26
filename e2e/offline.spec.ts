@@ -1,9 +1,11 @@
+import { API_PROTOCOL_HEADER, API_PROTOCOL_VERSION } from '../packages/shared/src/protocol';
 import { type Browser, expect, type Page, test } from './fixtures';
 import {
   card,
   caretToEnd,
   createNote,
   openNote,
+  reloadApp,
   seedNotes,
   signIn,
   signUp,
@@ -65,7 +67,7 @@ test('notes and queued changes survive a reload without the server, then sync', 
 
   await page.route('**/api/**', (route) => route.abort());
   await createNote(page, 'Queued');
-  await page.reload();
+  await reloadApp(page);
   // Synced notes are kept on the device, and so is the write still waiting to go.
   await expect(card(page, 'First')).toContainText('Readable without the server');
   await expect(card(page, 'Queued')).toBeVisible();
@@ -96,7 +98,7 @@ test('shows queued changes on a page that opens after a sign-out was cut short',
     const { id } = JSON.parse(localStorage.getItem('catch-user') ?? '');
     localStorage.setItem(`catch-account-removed:${id}`, 'true');
   });
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Still queued')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Offline, 1 change waiting' })).toBeVisible();
 
@@ -136,6 +138,52 @@ test('says it is offline while a change the server has waits to stream back', as
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(offlineIndicator(page)).toBeHidden({ timeout: 15_000 });
   await expectOnServer(browser, email, ['Reached the server', 'Still here']);
+});
+
+test('a table that has waited long for the server syncs as soon as another gets through', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'What a stream does after a failure does not depend on the layout.');
+  test.slow();
+  // Waits between tries are random. At their longest, the one after the fifth failure is 16 seconds
+  // in Electric's client and 10 in the app's own.
+  await page.addInitScript(() => {
+    Math.random = () => 0.999;
+  });
+  await signUp(page);
+  await seedNotes(page, ['Synced before']);
+  await waitForSyncedRow(page, 'Synced before');
+  const refused = { notes: false, tags: false };
+  let failures = 0;
+  await page.route(/\/api\/shapes\/(notes|tags)\b/, async (route) => {
+    const shape = route.request().url().includes('/shapes/notes') ? 'notes' : 'tags';
+    if (!refused[shape]) return route.fallback();
+    if (shape === 'notes') failures += 1;
+    // One failed try is enough for the tags, which are away only for a moment.
+    else refused.tags = false;
+    await route.abort('connectionrefused');
+  });
+  refused.notes = true;
+  await expect.poll(() => failures, { timeout: 40_000 }).toBe(5);
+  refused.notes = false;
+  // As another device adds it.
+  const token = await page.evaluate(() => localStorage.getItem('catch-auth-token'));
+  const added = await page.request.post('/api/notes', {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      [API_PROTOCOL_HEADER]: String(API_PROTOCOL_VERSION),
+    },
+    data: {
+      id: crypto.randomUUID().replace(/^(.{14})./, '$17'),
+      content: [{ type: 'heading', props: { level: 3 }, content: 'From another device' }],
+    },
+  });
+  expect(added.ok()).toBeTruthy();
+  refused.tags = true;
+  await expect.poll(() => refused.tags).toBe(false);
+  await page.waitForResponse((response) => response.url().includes('/api/shapes/tags'));
+  await expect(card(page, 'From another device')).toBeVisible();
 });
 
 test('closing the tab that keeps the queue hands it to another open tab', async ({

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, type Page, type Route, test } from './fixtures';
-import { openDeck, signUp } from './helpers';
+import { APP_LOAD_TIMEOUT, openApp, openDeck, reloadApp, signUp } from './helpers';
 
 const id = () => {
   const value = randomUUID();
@@ -153,7 +153,7 @@ test('the capture form saves to a chosen custom Deck column with primary and sec
   await signUp(page);
   const { column } = await seedChoices(page);
   await page.route('**/api/link-previews/intake', (route) => route.fulfill({ status: 404 }));
-  await page.goto('/capture#url=https%3A%2F%2Fexample.com%2Fincoming&title=Captured%20link');
+  await openApp(page, '/capture#url=https%3A%2F%2Fexample.com%2Fincoming&title=Captured%20link');
   await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Captured link');
   await choosePlacement(page, column);
   await page.getByRole('button', { name: 'Save link', exact: true }).click();
@@ -173,7 +173,7 @@ test('the capture form saves to a chosen custom Deck column with primary and sec
       .getByRole('region', { name: 'Inbox column' })
       .locator('[data-gallery-preview="https://example.com/incoming"]'),
   ).toBeVisible();
-  await page.reload();
+  await reloadApp(page);
   await selectInbox(page, isMobile);
   await expect(
     page
@@ -203,7 +203,7 @@ test('a link share uses its dialog choices offline and completed receipts preser
   await page.route('**/api/**', (route) => route.abort());
   const editor = page.getByRole('dialog', { name: 'Edit note' });
   const link = await stage(page);
-  await page.goto(`/share?id=${link}`);
+  await openApp(page, `/share?id=${link}`);
   await expect(page.getByLabel('Title', { exact: true })).toHaveValue('Shared link');
   await choosePlacement(page, column);
   await page.getByRole('button', { name: 'Save link', exact: true }).click();
@@ -236,7 +236,9 @@ test('a link share uses its dialog choices offline and completed receipts preser
     { link, web, later, column },
   );
   await page.goto(`/share?id=${link}`);
-  await expect(editor.getByRole('textbox')).toContainText('Shared link');
+  await expect(editor.getByRole('textbox')).toContainText('Shared link', {
+    timeout: APP_LOAD_TIMEOUT,
+  });
   await expect(editor.getByRole('button', { name: 'Reading / Web', exact: true })).toHaveCount(0);
   await expect(editor.getByRole('button', { name: 'Later', exact: true })).toHaveCount(0);
   await expect(editor.locator('[data-note-color="red"]').first()).toBeVisible();
@@ -252,7 +254,7 @@ test('a pending native link share offers placement and tag choices inside the ap
   const { column } = await seedChoices(page);
   await page.route('**/api/link-previews/intake', (route) => route.fulfill({ status: 404 }));
   const link = await stage(page);
-  await page.reload();
+  await reloadApp(page);
   const capture = page.getByRole('dialog', { name: 'Add Rich Link', exact: true });
   await expect(capture.getByLabel('URL', { exact: true })).toHaveValue(
     'https://example.com/incoming',
@@ -263,7 +265,9 @@ test('a pending native link share offers placement and tag choices inside the ap
   await page.goto(`/share?id=${link}`);
   const editor = page.getByRole('dialog', { name: 'Edit note' });
   // Tags are already in the preview while the pane is off screen; wait for its editor.
-  await expect(editor.getByRole('textbox')).toContainText('Shared link');
+  await expect(editor.getByRole('textbox')).toContainText('Shared link', {
+    timeout: APP_LOAD_TIMEOUT,
+  });
   await expect(editor.getByRole('button', { name: 'Reading / Web', exact: true })).toBeVisible();
   await expect(editor.getByRole('button', { name: 'Later', exact: true })).toBeVisible();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();

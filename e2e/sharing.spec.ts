@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { caretToEnd, signUp } from './helpers';
+import { APP_LOAD_TIMEOUT, caretToEnd, openApp, signUp } from './helpers';
 
 async function stageShare(page: Page, files = false) {
   return page.evaluate(async (files) => {
@@ -53,11 +53,11 @@ test('shared text and multiple files become one note, with no duplicate after re
 });
 
 test('a share survives signup and its full reload', async ({ page }) => {
-  await page.goto('/login');
+  await openApp(page, '/login');
   // Firefox reports a navigation that interrupts the sign-in page's own loading as failed.
   await expect(page.getByLabel('Email')).toBeVisible();
   const id = await stageShare(page);
-  await page.goto(`/share?id=${id}`);
+  await openApp(page, `/share?id=${id}`);
   await expect(page).toHaveURL(/\/login\?redirect=.*share/);
   await page.getByRole('button', { name: 'Need an account? Sign up' }).click();
   await page.getByLabel('Email').fill(`share-${Date.now()}-${Math.random()}@example.com`);
@@ -143,7 +143,9 @@ test.describe('production PWA share target', () => {
     await expect(media.getByText('first.txt', { exact: true })).toBeVisible();
     await expect(media.getByText('second.txt', { exact: true })).toBeVisible();
     await page.reload();
-    await expect(editor.getByRole('textbox')).toContainText('Saved from another app');
+    await expect(editor.getByRole('textbox')).toContainText('Saved from another app', {
+      timeout: APP_LOAD_TIMEOUT,
+    });
     await context.setOffline(false);
     await expect(editor.getByRole('status').filter({ hasText: 'Synced' }).first()).toBeVisible({
       timeout: 15_000,
