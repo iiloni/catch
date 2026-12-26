@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { expect, test } from './fixtures';
-import { card, openNote, seedNotes, signUp } from './helpers';
+import { card, openNote, reloadApp, seedNotes, signUp } from './helpers';
 
 const first = 'https://example.com/first';
 const second = 'https://example.com/second';
@@ -137,7 +137,7 @@ test('an offline preview choice survives reload, and hiding it falls back to tex
     const { waitForPendingWritesStored } = await import('/src/lib/collections.ts');
     await waitForPendingWritesStored();
   });
-  await page.reload();
+  await reloadApp(page);
   const chosen = page.locator(`[data-note-card="${id}"]`);
   await expect(chosen.locator('[data-gallery-preview]')).toHaveAttribute(
     'data-gallery-preview',

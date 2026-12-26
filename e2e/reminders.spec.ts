@@ -7,6 +7,7 @@ import {
   noteToolbar,
   openGalleryPage,
   openNote,
+  reloadApp,
   seedNotes,
   signUp,
 } from './helpers';
@@ -94,7 +95,7 @@ test('a note is given a repeating reminder, which is then removed', async ({ pag
   ).toBeVisible();
 
   // The server has it: it is still there after a reload, and on the Reminders page.
-  await page.reload();
+  await reloadApp(page);
   await expect(
     card(page, 'Call the dentist').getByRole('img', { name: /^Reminder: / }),
   ).toBeVisible();

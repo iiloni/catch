@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { bearerToken, card, signUp } from './helpers';
+import { bearerToken, card, openApp, signUp } from './helpers';
 
 const metadata = {
   title: 'Atuin — shell history',
@@ -71,7 +71,7 @@ test('capture survives login with its URL and selected text and never saves on c
     title: 'Browser title',
     text: 'A selected passage',
   });
-  await page.goto(`/capture#${fragment}`);
+  await openApp(page, `/capture#${fragment}`);
   await expect(page).toHaveURL(/\/login\?/);
   expect(new URL(page.url()).searchParams.get('redirect')).toBe('/capture');
   expect(new URLSearchParams(new URL(page.url()).hash.slice(1)).get('text')).toBe(
@@ -103,7 +103,8 @@ test('an older server permits manual capture and the note survives an offline re
   await page.route('**/api/link-previews/intake', (route) =>
     route.fulfill({ status: 404, body: 'Not found' }),
   );
-  await page.goto(
+  await openApp(
+    page,
     `/capture#${new URLSearchParams({ url: 'https://example.com/', title: 'Offline reading' })}`,
   );
   await expect(page.getByText(/Update your Catch server/)).toBeVisible();
@@ -111,7 +112,7 @@ test('an older server permits manual capture and the note survives an offline re
   await page.route('**/api/**', (route) => route.abort());
   await page.getByRole('button', { name: 'Save link', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Link saved', exact: true })).toBeVisible();
-  await page.goto('/');
+  await openApp(page, '/');
   const captured = page
     .locator('[data-note-card]')
     .filter({ has: page.locator('[data-gallery-preview="https://example.com/"]') });

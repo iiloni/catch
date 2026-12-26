@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, type Page, test } from './fixtures';
+import { openApp } from './helpers';
 
 // Restoring is not driven from here: it would put back the database under every other test.
 // It is covered against a database of its own in apps/server/src/backups.
@@ -8,7 +9,7 @@ async function openBackups(page: Page) {
   const answered = page.waitForResponse((response) =>
     new URL(response.url()).pathname.endsWith('/api/admin/backups'),
   );
-  await page.goto('/settings/admin/backups');
+  await openApp(page, '/settings/admin/backups');
   return answered;
 }
 

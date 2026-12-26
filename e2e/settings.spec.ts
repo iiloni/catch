@@ -1,5 +1,13 @@
 import { type CDPSession, expect, type Locator, type Page, test } from './fixtures';
-import { createNote, openNote, settledBox, signUp, waitForPageTransition } from './helpers';
+import {
+  createNote,
+  openApp,
+  openNote,
+  reloadApp,
+  settledBox,
+  signUp,
+  waitForPageTransition,
+} from './helpers';
 
 test('users change their account name in settings and keep it after reload', async ({ page }) => {
   const email = await signUp(page);
@@ -12,7 +20,7 @@ test('users change their account name in settings and keep it after reload', asy
   await expect(dialog).toBeHidden();
   await expect(summary).toContainText('New Account Name');
   await expect(summary).toContainText(email);
-  await page.reload();
+  await reloadApp(page);
   await expect(summary).toContainText('New Account Name');
   await page.getByRole('button', { name: 'Change name' }).click();
   await expect(dialog.getByLabel('Name', { exact: true })).toHaveValue('New Account Name');
@@ -137,7 +145,7 @@ test('settings titles collapse into glass pills with an edge blur on every user 
 }) => {
   await signUp(page);
   await page.setViewportSize({ width: isMobile ? 320 : 1024, height: 300 });
-  await page.goto('/settings/general');
+  await openApp(page, '/settings/general');
 
   for (const [path, label] of [
     ['general', 'General'],
@@ -277,7 +285,7 @@ test('mobile settings leave with a pull at either scroll edge', async ({
   }
 
   // A directly opened short page has no Settings history entry to return through.
-  await page.goto('/settings/account');
+  await openApp(page, '/settings/account');
   await expect(page.getByRole('button', { name: 'Sign out', exact: true })).toBeVisible();
   await waitForPageTransition(page);
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
