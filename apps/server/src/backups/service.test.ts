@@ -1,5 +1,6 @@
 import { type BackupItem, DEFAULT_BACKUP_SCHEDULE } from '@catch/shared';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { db } from '../db/client';
 import { createBackup, type RestoreOutcome, restoreBackup } from './operations';
 import { backupOverview, isBusy, runBackup, runRestore } from './service';
 import { destinationStatus, listBackups } from './store';
@@ -79,4 +80,21 @@ describe('backupOverview', () => {
     expect(during.running).toMatchObject({ kind: 'restore' });
     expect(during.lastRestore).toBeNull();
   });
+});
+
+it('does not call a restore that is done a failure when the admin cannot stay signed in', async () => {
+  vi.mocked(restoreBackup).mockResolvedValueOnce({
+    manifest: {} as RestoreOutcome['manifest'],
+    safetyBackup: null,
+    missingAttachments: 0,
+  });
+  vi.spyOn(db, 'select').mockImplementationOnce(() => {
+    throw new Error('The connection was lost');
+  });
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await runRestore(NAME, { userId: 'ada' } as never);
+  expect(logged).toHaveBeenCalled();
+  logged.mockRestore();
+  vi.mocked(listBackups).mockResolvedValueOnce([]);
+  expect((await backupOverview()).lastRestore).toMatchObject({ error: null });
 });
