@@ -215,6 +215,19 @@ describe('client compatibility transport', () => {
     expect((await send()).ok).toBe(true);
   });
 
+  it('takes a sign-in page in place of the server for being offline, not for a refused write', async () => {
+    const page = () => new Response('<html>Sign in</html>', { status: 200 });
+    fetcher.mockImplementation(async () => page());
+    const { compatibleFetch } = await import('./compatibility');
+    const { getSyncStatus } = await import('./syncStatus');
+    // An error from reading the page would count as an answer to the write, which was never sent.
+    await expect(
+      compatibleFetch('https://catch.example/api/notes', { method: 'POST' }),
+    ).rejects.toThrow('Could not verify API compatibility');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(getSyncStatus().offline).toBe(true);
+  });
+
   it.each([new Error('Offline'), json({ min: 2, max: 1 }), json({}, 503)])(
     'keeps unavailable or malformed bootstrap responses retryable',
     async (response) => {

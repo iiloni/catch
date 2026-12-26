@@ -1,7 +1,11 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SyncStatus } from '@/lib/syncStatus';
 import { SyncIndicator, showsSyncIndicator } from './SyncIndicator';
+
+const mocks = vi.hoisted(() => ({ discard: vi.fn(async () => {}), toast: vi.fn() }));
+vi.mock('sonner', () => ({ toast: { error: mocks.toast } }));
+vi.mock('@/lib/discardBlocked', () => ({ discardBlocked: mocks.discard }));
 
 const status = (changes: Partial<SyncStatus>): SyncStatus => ({
   pending: 0,
@@ -9,8 +13,11 @@ const status = (changes: Partial<SyncStatus>): SyncStatus => ({
   signedOut: false,
   sharedTab: false,
   incompatibility: null,
+  blocked: null,
   ...changes,
 });
+
+const blocked = { id: 'write-1', label: 'Note “Milk”', lost: 'All of it is deleted.' };
 
 describe('showsSyncIndicator', () => {
   it('shows only while changes cannot reach the server', () => {
@@ -18,6 +25,7 @@ describe('showsSyncIndicator', () => {
     expect(showsSyncIndicator(status({ offline: true }))).toBe(true);
     expect(showsSyncIndicator(status({ signedOut: true }))).toBe(true);
     expect(showsSyncIndicator(status({ incompatibility: 'client-too-old' }))).toBe(true);
+    expect(showsSyncIndicator(status({ blocked }))).toBe(true);
   });
 });
 
@@ -51,5 +59,48 @@ describe('SyncIndicator', () => {
     render(<SyncIndicator status={status({ offline: true, sharedTab: true })} />);
     fireEvent.click(screen.getByRole('button', { name: 'Offline' }));
     expect(screen.getByText(/only that tab can save changes offline/)).toBeInTheDocument();
+  });
+
+  it('says which change is blocked, and discards it only once confirmed', async () => {
+    render(<SyncIndicator status={status({ blocked, pending: 3 })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Blocked, 3 changes waiting' }));
+    const details = screen.getByRole('dialog', { name: 'Blocked change' });
+    expect(details).toHaveTextContent('Note “Milk”');
+    expect(details).toHaveTextContent('It is kept on this device and tried again');
+    fireEvent.click(screen.getByRole('button', { name: 'Discard change…' }));
+    expect(details).toHaveTextContent('All of it is deleted. It cannot be brought back.');
+    fireEvent.click(screen.getByRole('button', { name: 'Keep it' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard change…' }));
+    expect(mocks.discard).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    await vi.waitFor(() => expect(mocks.discard).toHaveBeenCalledExactlyOnceWith('write-1'));
+  });
+
+  it('says so when the change could not be discarded', async () => {
+    mocks.discard.mockRejectedValueOnce(new Error('No database'));
+    render(<SyncIndicator status={status({ blocked, pending: 1 })} />);
+    fireEvent.click(screen.getByRole('button', { name: /Blocked/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard change…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    await vi.waitFor(() => expect(mocks.toast).toHaveBeenCalledOnce());
+    expect(mocks.toast.mock.calls[0]?.[0]).toBe('The change could not be discarded');
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled();
+  });
+
+  it('asks again for the next blocked change', () => {
+    const { rerender } = render(<SyncIndicator status={status({ blocked, pending: 2 })} />);
+    fireEvent.click(screen.getByRole('button', { name: /Blocked/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard change…' }));
+    rerender(
+      <SyncIndicator status={status({ blocked: { ...blocked, id: 'write-2' }, pending: 1 })} />,
+    );
+    expect(screen.queryByRole('button', { name: 'Discard' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Discard change…' })).toBeInTheDocument();
+  });
+
+  it('gives being offline first, which is why nothing is sent then', () => {
+    render(<SyncIndicator status={status({ blocked, offline: true, pending: 1 })} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Offline, 1 change waiting' }));
+    expect(screen.queryByRole('button', { name: 'Discard change…' })).toBeNull();
   });
 });

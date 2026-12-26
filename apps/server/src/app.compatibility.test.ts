@@ -22,6 +22,18 @@ describe('API compatibility gate', () => {
   });
 
   it.each([
+    ['the check a device learns it from', '/api/compatibility', 200],
+    ['a refused protocol', '/api/shapes/notes?offset=-1', 426],
+    ['a sign-in', '/api/auth/get-session', 200],
+    ['a route it does not have', '/api/not-yet', 426],
+  ])('marks %s as its own answer, readable from the Android app', async (_name, path, status) => {
+    const response = await app.request(path, { headers: { Origin: 'https://localhost' } });
+    expect(response.status).toBe(status);
+    expect(response.headers.get(API_PROTOCOL_HEADER)).toBe(String(SUPPORTED_API_PROTOCOLS.max));
+    expect(response.headers.get('Access-Control-Expose-Headers')).toContain(API_PROTOCOL_HEADER);
+  });
+
+  it.each([
     undefined,
     '',
     '0',

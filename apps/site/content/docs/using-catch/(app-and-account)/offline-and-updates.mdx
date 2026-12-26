@@ -29,7 +29,9 @@ The [vault](/docs/using-catch/vault) also works offline after it has synced here
 
 The cloud control in a page header explains why sync stopped and shows how many changes are waiting. The editor says **Saved on this device** when it has stored changes locally.
 
-Catch sends queued changes in order when it reconnects. Temporary network/server failures and rate limits retry. A refused change, such as an invalid edit or a quota failure, can be rolled back and reported as unsaved; it is not guaranteed to retry forever. Read errors rather than treating every failure as offline work.
+Catch sends queued changes in order when it reconnects. Temporary network/server failures and rate limits retry. A change that your Catch server refuses, such as an invalid edit or a quota failure, can be rolled back and reported as unsaved; it is not guaranteed to retry forever. Read errors rather than treating every failure as offline work.
+
+If the control says **Blocked**, a proxy, firewall or tunnel between this device and your server refused a change before Catch saw it. The change stays on this device and Catch keeps trying it. The changes after it wait, so that they arrive in order. Open the control to see which change it is, and ask whoever runs the server to allow it: [Changes are blocked](/docs/running-a-server/troubleshooting#changes-are-blocked) lists the usual causes. If it cannot be allowed, choose **Discard change…**. Catch says what is lost before it discards anything, and then sends the rest. Discarding a new note that never reached the server deletes the note, along with everything you added to it since.
 
 If the control says **Signed out**, use its **Sign in** action and sign in as the same account. This recovery action keeps the local copy and queue. It differs from choosing **Sign out** in Account settings, which deletes them.
 

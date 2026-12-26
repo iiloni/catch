@@ -7,8 +7,8 @@ import type { SaveState } from '@/lib/useNoteAutosave';
 import { cn } from '@/lib/utils';
 
 export function SaveStatus({ state, compact = false }: { state: SaveState; compact?: boolean }) {
-  // Offline, a save waits in the outbox until the connection comes back.
-  const { offline, signedOut, pending, incompatibility } = useSyncStatus();
+  // Offline, or behind a blocked change, a save waits in the outbox.
+  const { offline, signedOut, pending, incompatibility, blocked } = useSyncStatus();
   const syncing = state === 'saving' || pending > 0;
   const wasSyncing = useRef(syncing);
   const [recentlySynced, setRecentlySynced] = useState(false);
@@ -22,7 +22,7 @@ export function SaveStatus({ state, compact = false }: { state: SaveState; compa
     return () => window.clearTimeout(timer);
   }, [syncing, state]);
 
-  const local = syncing && (offline || signedOut || Boolean(incompatibility));
+  const local = syncing && (offline || signedOut || Boolean(incompatibility || blocked));
   const visible = syncing || recentlySynced || state === 'error';
   const mode = state === 'error' ? 'error' : local ? 'local' : syncing ? 'syncing' : 'synced';
   return (

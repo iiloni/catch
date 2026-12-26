@@ -443,7 +443,9 @@ export async function restoreHistoryVersion(
     sessions.delete(noteId);
     return result;
   } catch (error) {
-    if (error instanceof ApiError && error.status < 500) await deletePendingRestore(noteId);
+    // A proxy's refusal does not say whether an earlier try reached the server.
+    if (error instanceof ApiError && error.refused && error.status < 500)
+      await deletePendingRestore(noteId);
     throw error;
   }
 }
@@ -457,7 +459,7 @@ export async function resolveHistoryRestore(noteId: string) {
     await deletePendingRestore(noteId);
     return result;
   } catch (error) {
-    if (error instanceof ApiError && error.status === 404) {
+    if (error instanceof ApiError && error.refused && error.status === 404) {
       await deletePendingRestore(noteId);
       return null;
     }
