@@ -1,8 +1,8 @@
 import { expect, type Page, test } from './fixtures';
 import {
-  APP_LOAD_TIMEOUT,
   card,
   caretToEnd,
+  openApp,
   openNote,
   seedNotes,
   signUp,
@@ -54,7 +54,7 @@ async function reopenOffline(page: Page) {
   const reopened = await page.context().newPage();
   await reopened.route('**/api/**', (route) => route.abort());
   await page.close();
-  await reopened.goto('/');
+  await openApp(reopened, '/');
   return reopened;
 }
 
@@ -112,7 +112,7 @@ test('an edit whose answer was lost is there after a restart offline, and in the
   expect(answers[1]?.txid).toBeNull();
 
   const reopened = await reopenOffline(page);
-  await expect(card(reopened, 'Trip')).toContainText('AAA BBB', { timeout: APP_LOAD_TIMEOUT });
+  await expect(card(reopened, 'Trip')).toContainText('AAA BBB');
   await typeOffline(reopened, ' CCC');
   const sent = nextEdit(reopened, 'CCC');
   await goOnline(reopened);
@@ -127,7 +127,7 @@ test('an edit made offline is there although its answer was lost after a restart
   test.skip(isMobile, NOT_LAYOUT);
   await openTrip(page);
   const offline = await reopenOffline(page);
-  await expect(card(offline, 'Trip')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(card(offline, 'Trip')).toBeVisible();
   await typeOffline(offline, ' BBB');
 
   // The next page finds the edit in the queue and sends it.
@@ -135,12 +135,12 @@ test('an edit made offline is there although its answer was lost after a restart
   await offline.close();
   await blockShapes(online);
   const answers = await loseAnswer(online, 'PATCH', /\/api\/notes\/[^/]+$/);
-  await online.goto('/');
+  await openApp(online, '/');
   await expect.poll(() => answers.length, { timeout: 30_000 }).toBeGreaterThan(1);
   await waitForSent(online, 'BBB');
 
   const reopened = await reopenOffline(online);
-  await expect(card(reopened, 'Trip')).toContainText('AAA BBB', { timeout: APP_LOAD_TIMEOUT });
+  await expect(card(reopened, 'Trip')).toContainText('AAA BBB');
 });
 
 test('an edit whose answer was lost makes way for a newer one of another device', async ({
@@ -181,8 +181,8 @@ test('an edit whose answer was lost makes way for a newer one of another device'
 
   const reopened = await page.context().newPage();
   await page.close();
-  await reopened.goto('/');
-  await expect(card(reopened, 'Trip, theirs')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await openApp(reopened, '/');
+  await expect(card(reopened, 'Trip, theirs')).toBeVisible();
   await expect(reopened.getByText('Mine')).toHaveCount(0);
   // Nothing puts it back.
   await reopened.waitForTimeout(2000);
@@ -201,7 +201,7 @@ test('a new note whose answer was lost is there after a restart offline', async 
   expect(answers.map(({ txid }) => txid)).toEqual([expect.any(Number), null]);
 
   const reopened = await reopenOffline(page);
-  await expect(card(reopened, 'Just made')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(card(reopened, 'Just made')).toBeVisible();
 });
 
 test('a tag whose answer was lost stays when the next one is added', async ({ page, isMobile }) => {
@@ -235,7 +235,7 @@ test('a tag whose answer was lost stays when the next one is added', async ({ pa
   expect(await tagsOf(page, note)).toEqual(['Health']);
 
   const reopened = await reopenOffline(page);
-  await expect(card(reopened, 'Trip')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(card(reopened, 'Trip')).toBeVisible();
   expect(await tagsOf(reopened, note)).toEqual(['Health']);
   const second = await addTag(reopened, 'Ideas');
   const sent = nextEdit(reopened, second.id);
@@ -287,9 +287,7 @@ test('a vault note’s edit whose answer was lost shows once unlocked after a re
   expect(kept).not.toContain('Sealed');
 
   const reopened = await reopenOffline(page);
-  await reopened
-    .getByRole('button', { name: 'Open the vault' })
-    .click({ timeout: APP_LOAD_TIMEOUT });
+  await reopened.getByRole('button', { name: 'Open the vault' }).click();
   const locked = reopened.getByRole('dialog', { name: 'Vault' });
   await locked.getByLabel('Vault password').fill(password);
   await locked.getByRole('button', { name: 'Unlock', exact: true }).click();
