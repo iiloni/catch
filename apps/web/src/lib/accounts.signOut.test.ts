@@ -1,8 +1,12 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const account = (id: string) => ({ user: { id, name: '', email: '' }, token: id });
 const mocks = vi.hoisted(() => ({
   accounts: [] as { user: { id: string } }[],
+  serverSignOut: vi.fn(),
+  leavePush: vi.fn(),
+  dropPush: vi.fn(),
+  clearReminders: vi.fn(),
   clearLocal: vi.fn(),
   deleteDatabase: vi.fn(),
   deleteOutbox: vi.fn(),
@@ -10,9 +14,15 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('./auth', () => ({
   getSignedInUser: () => ({ id: 'ada' }),
+  getAuthToken: () => 'ada',
   getAccounts: () => mocks.accounts,
   clearAuthToken: () => void mocks.accounts.splice(0, 1),
-  authClient: { signOut: async () => {} },
+  forgetAccount: (id: string) => {
+    mocks.accounts = mocks.accounts.filter(({ user }) => user.id !== id);
+  },
+  activateAccount: () => true,
+  accountPath: () => '/',
+  authClient: { signOut: mocks.serverSignOut },
   removedKey: (userId: string) => `catch-account-removed:${userId}`,
 }));
 vi.mock('./collections', () => ({ clearLocalData: mocks.clearLocal }));
@@ -25,14 +35,18 @@ vi.mock('./attachmentFiles', () => ({ deleteAttachmentFiles: mocks.deleteRest })
 vi.mock('./shareInbox', () => ({ clearIncomingShares: mocks.deleteRest }));
 vi.mock('./vaultKeyStore', () => ({ forgetVault: mocks.deleteRest }));
 vi.mock('./nativeWidgets', () => ({ nativeWidgets: { clear: async () => {} } }));
-vi.mock('./nativeReminders', () => ({ nativeReminders: { clear: async () => {} } }));
-vi.mock('./push', () => ({ leavePush: async () => {} }));
+vi.mock('./nativeReminders', () => ({ nativeReminders: { clear: mocks.clearReminders } }));
+vi.mock('./push', () => ({
+  leavePush: mocks.leavePush,
+  dropPushSubscription: mocks.dropPush,
+  syncPush: async () => {},
+}));
 vi.mock('./imports', () => ({ forgetImport: () => {} }));
-vi.mock('./serverUrl', () => ({}));
+vi.mock('./serverUrl', () => ({ getServerUrl: () => 'https://catch.example' }));
 vi.mock('./syncStatus', () => ({}));
 vi.mock('./linkCapture', () => ({ linkCaptureOpen: {} }));
 
-import { finishSignOuts, signOutCurrentAccount } from './accounts';
+import { finishSignOuts, signOutAccount, signOutCurrentAccount } from './accounts';
 import { rememberUnfinished, unfinishedSignOuts } from './unfinishedSignOuts';
 
 beforeEach(() => {
@@ -40,6 +54,11 @@ beforeEach(() => {
   localStorage.clear();
   mocks.accounts = [account('ada')];
   mocks.deleteDatabase.mockResolvedValue(undefined);
+  mocks.clearLocal.mockResolvedValue(undefined);
+  mocks.serverSignOut.mockResolvedValue({});
+  mocks.leavePush.mockResolvedValue(undefined);
+  mocks.dropPush.mockResolvedValue(undefined);
+  mocks.clearReminders.mockResolvedValue(undefined);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   // jsdom reports the page load that follows a sign-out, which it cannot make.
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -94,4 +113,88 @@ it('keeps the data of an account that has signed in again', async () => {
   expect(mocks.deleteRest).not.toHaveBeenCalled();
   expect(mocks.deleteOutbox).not.toHaveBeenCalled();
   expect(unfinishedSignOuts()).toEqual([]);
+});
+
+describe('while the server does not answer', () => {
+  const never = () => new Promise<never>(() => {});
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const left = () => mocks.accounts.map(({ user }) => user.id);
+
+  it.each([
+    ['its session', () => mocks.serverSignOut.mockImplementation(never)],
+    [
+      'its reminders and its session',
+      () => {
+        mocks.serverSignOut.mockImplementation(never);
+        mocks.leavePush.mockImplementation(never);
+      },
+    ],
+  ])('leaves the account in use in five seconds, asked to end %s', async (_, hang) => {
+    mocks.accounts = [account('ada'), account('bob')];
+    hang();
+    void signOutCurrentAccount();
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(mocks.clearLocal).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(mocks.clearLocal).toHaveBeenCalledOnce();
+    expect(left()).toEqual(['bob']);
+    // Asked even with no time left to wait, with the token that is then forgotten here.
+    expect(mocks.serverSignOut).toHaveBeenCalledWith({
+      fetchOptions: { auth: { type: 'Bearer', token: 'ada' }, keepalive: true },
+    });
+  });
+
+  it('leaves another account in five seconds, deleting only its data', async () => {
+    mocks.accounts = [account('ada'), account('bob')];
+    const fetcher = vi.fn(never);
+    vi.stubGlobal('fetch', fetcher);
+    mocks.leavePush.mockImplementation(never);
+    void signOutAccount(account('bob'));
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(mocks.deleteOutbox).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://catch.example/api/auth/sign-out',
+      expect.objectContaining({
+        credentials: 'omit',
+        keepalive: true,
+        headers: expect.objectContaining({ Authorization: 'Bearer bob' }),
+      }),
+    );
+    expect(left()).toEqual(['ada']);
+    expect(mocks.deleteOutbox.mock.calls).toEqual([['bob']]);
+    expect(mocks.deleteDatabase.mock.calls).toEqual([['bob']]);
+    expect(mocks.clearLocal).not.toHaveBeenCalled();
+  });
+
+  it('leaves although neither the browser nor the phone lets go of the reminders', async () => {
+    mocks.leavePush.mockImplementation(never);
+    mocks.dropPush.mockImplementation(never);
+    mocks.clearReminders.mockImplementation(never);
+    void signOutCurrentAccount();
+    await vi.advanceTimersByTimeAsync(6100);
+    expect(mocks.serverSignOut).toHaveBeenCalledOnce();
+    expect(left()).toEqual([]);
+  });
+});
+
+it('ends the session although the reminders cannot be stopped', async () => {
+  mocks.leavePush.mockRejectedValue(new Error('No service worker'));
+  mocks.clearReminders.mockRejectedValue(new Error('No bridge'));
+  await signOutCurrentAccount();
+  expect(mocks.serverSignOut).toHaveBeenCalledOnce();
+  expect(mocks.accounts).toEqual([]);
+});
+
+it('gives the server the time it needs when it answers', async () => {
+  const order: string[] = [];
+  mocks.leavePush.mockImplementation(async () => void order.push('reminders'));
+  mocks.serverSignOut.mockImplementation(async () => void order.push('session'));
+  mocks.clearLocal.mockImplementation(async () => void order.push('data'));
+  await signOutCurrentAccount();
+  expect(order).toEqual(['reminders', 'session', 'data']);
 });
