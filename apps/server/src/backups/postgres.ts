@@ -10,8 +10,19 @@ import type { DatabaseInfo } from './archive';
 import { BackupError } from './errors';
 
 // Each step opens its own connection instead of the server's pool: the CLI runs these with
-// no server, and a restore points one at a scratch database.
-const connect = (url: string) => postgres(url, { max: 1, onnotice: () => {} });
+// no server, and a restore points one at a scratch database. It stays open until it is ended:
+// a restore's own says that its scratch database is in use (`dropLeftScratch`).
+function connect(url: string, name = 'catch-backup') {
+  const target = new URL(url);
+  // One in the URL would win over the name given here.
+  target.searchParams.delete('application_name');
+  return postgres(target.href, {
+    max: 1,
+    max_lifetime: null,
+    onnotice: () => {},
+    connection: { application_name: name },
+  });
+}
 
 /** The connection as libpq's environment, which keeps the password out of process arguments. */
 function connectionEnv(url: string): NodeJS.ProcessEnv {
@@ -159,6 +170,40 @@ async function publicTables(sql: postgres.Sql) {
   return rows.map((row) => row.name);
 }
 
+const SCRATCH = /^catch_restore_[0-9a-f]{12}$/;
+
+/**
+ * Drops the scratch databases, and their roles, of restores that were killed before they could:
+ * each is a whole copy of everyone's data. A restore under way holds a connection by the name of
+ * its own, which other servers on the same Postgres are seen by too.
+ */
+export async function dropLeftScratch(url: string) {
+  const sql = connect(url);
+  try {
+    const left = await sql<{ name: string; database: boolean }[]>`
+      SELECT name, database FROM (
+        SELECT datname AS name, true AS database FROM pg_database
+        WHERE pg_has_role(current_user, datdba, 'MEMBER')
+        UNION ALL
+        SELECT rolname, false FROM pg_roles
+        WHERE (SELECT rolsuper FROM pg_roles WHERE rolname = current_user)
+      ) AS found
+      WHERE name LIKE 'catch_restore_%'
+        AND name NOT IN (SELECT application_name FROM pg_stat_activity WHERE application_name IS NOT NULL)
+      ORDER BY database DESC`;
+    for (const { name, database } of left) {
+      if (!SCRATCH.test(name)) continue;
+      await sql.unsafe(
+        database
+          ? `DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`
+          : `DROP ROLE IF EXISTS "${name}"`,
+      );
+    }
+  } finally {
+    await sql.end();
+  }
+}
+
 /**
  * Replaces the database's rows with a dump's, in three steps:
  *
@@ -180,8 +225,8 @@ export async function restoreDatabase(
   dumpFile: string,
   { workDir, migrationsFolder }: { workDir: string; migrationsFolder: string },
 ) {
-  const live = connect(url);
   const scratchName = `catch_restore_${randomBytes(6).toString('hex')}`;
+  const live = connect(url, scratchName);
   let scratchUrl = withDatabase(url, scratchName);
   let sandboxed = false;
   try {

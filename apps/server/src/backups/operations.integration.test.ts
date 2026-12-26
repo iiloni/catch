@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   mkdir,
@@ -18,7 +18,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migrationsFolder } from '../db/migrations';
 import { backUpBeforeUpdate } from './beforeUpdate';
 import { createBackup, restoreBackup } from './operations';
-import { restoreDatabase } from './postgres';
+import { dropLeftScratch, restoreDatabase } from './postgres';
 import { type BackupConfig, listBackups } from './store';
 
 /**
@@ -283,6 +283,19 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     (await listBackups(config))
       .filter(({ kind }) => kind === 'pre-restore')
       .map(({ name }) => name);
+  /** The databases and roles a restore works in, which none may leave behind. */
+  const scratch = async () =>
+    (
+      await admin`
+        SELECT datname AS name FROM pg_database WHERE datname LIKE 'catch_restore_%'
+        UNION ALL SELECT rolname FROM pg_roles WHERE rolname LIKE 'catch_restore_%'`
+    ).map(({ name }) => name as string);
+  /** A session that has a table in use until it is ended. */
+  async function hold(statement: string) {
+    const holder = connect(config.databaseUrl);
+    await holder.unsafe(`BEGIN; ${statement}`);
+    return holder;
+  }
 
   beforeAll(async () => {
     admin = connect(serverUrl);
@@ -337,4 +350,79 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     expect(await notes()).toEqual(['oldest']);
     expect((await safetyBackups()).sort()).toEqual([...made.slice(1), safetyBackup].sort());
   }, 60_000);
+
+  it('loses nothing to a restore that is killed halfway, and clears up after it', async () => {
+    const name = await createBackup(config, everything);
+    await rename('later');
+    await rm(file());
+    // It gets as far as emptying the tables, and waits there.
+    const reader = await hold('SELECT 1 FROM notes');
+    const restore = spawn(
+      'node_modules/.bin/tsx',
+      ['src/backups/cli.ts', 'restore', at(name), '--yes'],
+      {
+        detached: true,
+        stdio: 'ignore',
+        env: {
+          ...process.env,
+          DATABASE_URL: config.databaseUrl,
+          BACKUPS_DIR: config.backupsDir,
+          ATTACHMENTS_DIR: config.attachmentsDir,
+        },
+      },
+    );
+    const ended = new Promise((resolve) => restore.once('exit', resolve));
+    try {
+      await expect
+        .poll(
+          async () =>
+            (
+              await admin`
+                SELECT 1 FROM pg_locks JOIN pg_database ON pg_database.oid = database
+                WHERE datname = ${databases[0]!} AND NOT granted`
+            ).length,
+          { timeout: 40_000, interval: 100 },
+        )
+        .toBe(1);
+      // Already in its place: once the rows are in, nobody may be left to put it there.
+      expect(await content()).toBe('photo');
+    } finally {
+      process.kill(-restore.pid!, 'SIGKILL');
+      await ended;
+      await reader.end();
+    }
+    expect(await notes()).toEqual(['later']);
+    expect(await scratch()).toHaveLength(2);
+
+    expect((await restoreBackup(config, at(name))).missingAttachments).toBe(0);
+    expect(await scratch()).toEqual([]);
+    expect(await notes()).toEqual(['kept']);
+    expect(await content()).toBe('photo');
+  }, 90_000);
+
+  it('clears up after a killed restore at the next start, but not one still under way', async () => {
+    const [left, used] = ['a', 'b'].map((id) => `catch_restore_${id}${suffix.slice(1)}`);
+    for (const name of [left, used]) {
+      await admin.unsafe(`CREATE ROLE "${name}"`);
+      await admin.unsafe(`CREATE DATABASE "${name}" OWNER "${name}"`);
+    }
+    const url = new URL(config.databaseUrl);
+    // Every connection of this server says so, whatever it is for.
+    url.searchParams.set('application_name', left!);
+    // As another server's restore on the same Postgres is seen.
+    const restoring = postgres(serverUrl, { max: 1, connection: { application_name: used! } });
+    try {
+      await restoring`SELECT 1`;
+      await dropLeftScratch(url.toString());
+      expect(await scratch()).toEqual([used, used]);
+    } finally {
+      await restoring.end();
+    }
+    await expect
+      .poll(async () => {
+        await dropLeftScratch(config.databaseUrl);
+        return scratch();
+      })
+      .toEqual([]);
+  }, 30_000);
 });

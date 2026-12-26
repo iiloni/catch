@@ -13,6 +13,7 @@ import {
 import { BackupError } from './errors';
 import {
   databaseInfo,
+  dropLeftScratch,
   dumpDatabase,
   hasCatchData,
   latestKnownMigration,
@@ -101,6 +102,11 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
       'This backup was made by a newer version of Catch. Update Catch, then restore it.',
     );
   }
+
+  // Whole copies of the database, which would take the room this one needs.
+  await dropLeftScratch(config.databaseUrl).catch((error: unknown) =>
+    console.error('Could not remove what an interrupted restore left', error),
+  );
 
   let safetyBackup: string | null = null;
   if (await hasCatchData(config.databaseUrl)) {

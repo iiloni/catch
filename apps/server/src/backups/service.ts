@@ -9,6 +9,7 @@ import { forgetVapidKeys } from '../push';
 import { backupConfig } from './config';
 import { BackupError } from './errors';
 import { createBackup, restoreBackup } from './operations';
+import { dropLeftScratch } from './postgres';
 import {
   backupPath,
   clearStaleWork,
@@ -147,9 +148,16 @@ async function runDueBackup() {
 
 /** Checks the schedule each minute. A missed day is caught up when the server next runs. */
 export function startBackupSchedule() {
-  const tick = () =>
-    runDueBackup().catch((error: unknown) => console.error('Scheduled backup failed', error));
-  clearStaleWork(backupConfig.backupsDir).catch(() => {});
+  const tick = () => {
+    // A restore killed by a restart left its copy of the data only just before this start.
+    if (!isBusy()) clearStaleWork(backupConfig.backupsDir).catch(() => {});
+    return runDueBackup().catch((error: unknown) =>
+      console.error('Scheduled backup failed', error),
+    );
+  };
+  dropLeftScratch(backupConfig.databaseUrl).catch((error: unknown) =>
+    console.error('Could not remove what an interrupted restore left', error),
+  );
   setInterval(tick, 60_000).unref();
   void tick();
 }

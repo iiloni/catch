@@ -159,9 +159,17 @@ describe('the backups directory', () => {
     const fresh = await workDir(config.backupsDir);
     const stale = await workDir(config.backupsDir);
     const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    // A directory keeps the time its last file was added, however long that takes to write.
+    const slow = await workDir(config.backupsDir);
+    await writeFile(join(slow, 'archive.zip'), 'still growing');
+    await writeFile(join(stale, 'data.sql'), 'left');
+    await utimes(join(stale, 'data.sql'), yesterday, yesterday);
+    await utimes(slow, yesterday, yesterday);
     await utimes(stale, yesterday, yesterday);
     await clearStaleWork(config.backupsDir);
-    expect(await readdir(join(config.backupsDir, '.tmp'))).toEqual([fresh.split('/').at(-1)]);
+    expect((await readdir(join(config.backupsDir, '.tmp'))).sort()).toEqual(
+      [fresh, slow].map((path) => path.split('/').at(-1)).sort(),
+    );
   });
 
   it('keeps the schedule in the directory, off until set', async () => {
