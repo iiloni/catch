@@ -209,6 +209,30 @@ test('a page kept open after its account signed out does not act as another', as
   await tab.close();
 });
 
+test('signing out does not wait for a server that never answers', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'Signing out does not depend on the layout.');
+  await signUp(page);
+  await seedNotes(page, ['Synced note']);
+  await page.goto('/settings/account');
+  const stored = () =>
+    page.evaluate(async () => ({
+      token: localStorage.getItem('catch-auth-token'),
+      unfinished: localStorage.getItem('catch-unfinished-sign-outs'),
+      outboxes: (await indexedDB.databases()).filter(({ name }) => name?.includes('outbox')).length,
+    }));
+  let asked = 0;
+  // Neither fulfilled nor continued: the request stays open.
+  await page.route('**/api/auth/sign-out', () => {
+    asked += 1;
+  });
+  await page
+    .getByRole('button', { name: 'Sign out', exact: true })
+    .click({ timeout: APP_LOAD_TIMEOUT });
+  await expect(page).toHaveURL(/\/login$/, { timeout: APP_LOAD_TIMEOUT });
+  expect(asked).toBe(1);
+  await expect.poll(stored).toEqual({ token: null, unfinished: null, outboxes: 0 });
+});
+
 test('changing a name belongs to the tab’s account while another is active on the device', async ({
   page,
   isMobile,

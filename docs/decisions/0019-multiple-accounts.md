@@ -120,6 +120,12 @@ have not synced. The count is read from the outbox's store, since the account ma
 no tab, or another tab may keep its outbox. A store that cannot be read is a reason to ask too,
 and the question then says so instead of giving a number.
 
+The server gets five seconds in all to stop the account's reminders and end its session. The device
+then removes the account's data all the same, and the request to end the session goes on in the
+background. If it never arrives, as when signing out offline, the session stays valid on that server
+until it expires. A push subscription the server was not told about in time is dropped by the
+browser, which gets one second more.
+
 A database that does not close holds a sign-out up for five seconds at most. The account then leaves
 all the same, `catch-unfinished-sign-outs` remembers it, and the pages that load after it delete the
 rest (`finishSignOuts`), unless it has signed in again. The same goes for data that could not be
