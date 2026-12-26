@@ -53,6 +53,7 @@ checkout's stack. Never hard-code container or project names.
 - `./scripts/dev.sh e2e <file> [--grep <pattern>]`: targeted Playwright tests.
 - `./scripts/dev.sh generate`: create a migration after editing `apps/server/src/db/schema.ts`.
 - `./scripts/dev.sh android`: install Catch Dev on a connected phone (`DEVELOPMENT.md`).
+  Agents always pass `--target` with the serial of an emulator they started themselves.
 - `./scripts/dev.sh site`, `screenshots`: run the public site; recapture its pictures of the app.
 - `./scripts/dev.sh logs app`, `psql`, `shell`, `seed`, `reset -y`, `backup`, `down`: see
   `./scripts/dev.sh help`.

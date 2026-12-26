@@ -7,6 +7,8 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 source "$repo_root/scripts/turn-queue.sh"
 # shellcheck source=scripts/worktree-processes.sh
 source "$repo_root/scripts/worktree-processes.sh"
+# shellcheck source=scripts/android-device.sh
+source "$repo_root/scripts/android-device.sh"
 env_file=${CATCH_WORKTREE_ENV:-"$repo_root/.env.worktree"}
 export CATCH_UID=${CATCH_UID:-$(id -u)}
 export CATCH_GID=${CATCH_GID:-$(id -g)}
@@ -181,19 +183,26 @@ case "$command" in
         # Runs on the host (adb, JDK, SDK). Both modes install the separate Catch Dev app.
         static=false
         usb=false
-        cap_args=()
-        for argument in "$@"; do
-            case "$argument" in
+        target=''
+        extra_args=()
+        while (($#)); do
+            case "$1" in
                 --static) static=true ;;
                 --usb) usb=true ;;
-                *) cap_args+=("$argument") ;;
+                --target | --target=*)
+                    if [[ $1 == --target ]]; then
+                        target=${2:-}
+                        [[ $# -eq 1 ]] || shift
+                    else
+                        target=${1#*=}
+                    fi
+                    [[ -n $target ]] || { echo "--target needs a serial, model or device name." >&2; exit 2; }
+                    ;;
+                *) extra_args+=("$1") ;;
             esac
+            shift
         done
-        command -v adb >/dev/null || { echo "adb not found; install Android platform-tools." >&2; exit 1; }
-        if ! adb devices | awk 'NR > 1 && $2 == "device" { found = 1 } END { exit !found }'; then
-            echo "No Android device connected. Plug in over USB or run 'adb connect <ip>:<port>'." >&2
-            exit 1
-        fi
+        android_select_device "$target"
         record_android_session "$repo_root"
         "$repo_root/scripts/dev.sh" up
         port=$(env_value CATCH_PORT)
@@ -215,14 +224,20 @@ case "$command" in
             export CATCH_DEV_SERVER_URL="http://$host:$port"
             pnpm --dir "$repo_root/apps/web" build
             echo "Installing bundled Catch Dev without live reload, using $CATCH_DEV_SERVER_URL for the API."
-            pnpm --dir "$repo_root/apps/web" exec cap run android "${forward[@]}" "${cap_args[@]}" --flavor dev
+            pnpm --dir "$repo_root/apps/web" exec cap sync android
+            (cd "$repo_root/apps/web/android" && ./gradlew assembleDevDebug "${extra_args[@]}")
+            ! $usb || android_forward_port "$port"
+            android_install "$repo_root/apps/web/android/app/build/outputs/apk/dev/debug/app-dev-debug.apk"
+            android_launch
         else
             unset CATCH_DEV_SERVER_URL
             # Live reload ignores the copied assets, so any web build will do.
             [[ -f "$repo_root/apps/web/dist/index.html" ]] || pnpm --dir "$repo_root/apps/web" build
             echo "Live reload from http://$host:$port. Keep this running; Ctrl+C restores the Capacitor config."
+            cap_target=$(android_cap_target)
             pnpm --dir "$repo_root/apps/web" exec cap run android \
-                --live-reload --host "$host" --port "$port" "${forward[@]}" "${cap_args[@]}" --flavor dev
+                --live-reload --host "$host" --port "$port" "${forward[@]}" "${extra_args[@]}" \
+                --target "$cap_target" --flavor dev
         fi
         ;;
     site)
@@ -297,10 +312,15 @@ Usage: ./scripts/dev.sh <command>
   test --integration  Server tests requiring Postgres or FFmpeg
   build [channel]     Build all packages (in the container; dev by default, or stable, preview)
   e2e [args]          Playwright tests from the host (2 or 4 workers; override with E2E_WORKERS)
-  android [--static] [--usb]
+  android [--static] [--usb] [--target <device>]
                       Start the stack and install Catch Dev on a connected Android device
-                      --static: fresh bundled APK without live reload; API uses this dev stack
+                      --target: a serial, the start of one, or part of the model or device
+                      name (or set ANDROID_SERIAL). Without it, a terminal gets the only
+                      physical device or is asked; an agent or a script must name one
+                      --static: fresh bundled APK without live reload, sending only what changed
+                      since the last install; API uses this dev stack
                       --usb: reach the dev server via adb instead of Tailscale (either mode)
+                      Other options pass to cap run, or to Gradle with --static
   site                Run the public site (apps/site) with hot reload and print its URL
   screenshots         Recapture the site's app screenshots from this stack (on the host)
   shell               Open a shell in the app container
