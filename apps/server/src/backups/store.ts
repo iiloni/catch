@@ -90,7 +90,7 @@ export async function requireRoom(
     else disks.push({ dev, blocks, free, bytes });
   }
   for (const { free, bytes } of disks) {
-    if (free < bytes + SPACE_MARGIN) throw new NoRoomError(message(bytes));
+    if (free < bytes + SPACE_MARGIN) throw new NoRoomError(message(bytes + SPACE_MARGIN));
   }
 }
 

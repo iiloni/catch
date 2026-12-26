@@ -17,6 +17,7 @@ import {
   listBackups,
   pruneBackups,
   readSchedule,
+  requireRoom,
   workDir,
   writeSchedule,
   writeState,
@@ -44,6 +45,12 @@ it('leaves no temporary file when it cannot write what it remembers', async () =
   await mkdir(join(config.backupsDir, 'update.json'));
   await expect(writeState(config.backupsDir, 'update.json', {})).rejects.toThrow();
   expect(await readdir(config.backupsDir)).toEqual(['update.json']);
+});
+
+it('counts what it leaves free in the room it says is needed', async () => {
+  const bytes = 1024 ** 5;
+  const refused = requireRoom([{ dir, bytes }], (needed) => `Needs ${needed - bytes} more`);
+  await expect(refused).rejects.toThrow(`Needs ${32 * 1024 * 1024} more`);
 });
 
 async function archive(path: string, { latestMigration = 1, secret = 'a-secret' } = {}) {
