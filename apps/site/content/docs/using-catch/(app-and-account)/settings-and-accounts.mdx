@@ -49,7 +49,7 @@ When several accounts are signed in, browser addresses contain the account's pla
 
 ## Sign out
 
-Use **Sign out** in Account settings, or the sign-out control beside an account in the avatar list. Catch removes only that account from this device. Its server notes remain, but its local database, pending changes and files are deleted. With another account signed in, Catch switches to it.
+Use **Sign out** in Account settings, or the sign-out control beside an account in the avatar list. Catch removes only that account from this device. Its server notes remain, but its local database, pending changes and files are deleted. With another account signed in, Catch switches to it. If the server doesn't answer, Catch waits about five seconds and removes the account from the device anyway. The session on the server then stays valid until it expires.
 
 Wait for pending work to sync first. The warning about unsynced changes is a warning that they will be deleted, not an offer to save them elsewhere.
 

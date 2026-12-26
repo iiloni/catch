@@ -51,7 +51,8 @@ If clients write to it, add it to `writableCollections` and `send()` in `collect
   `src/lib/takenWrites.ts` and `src/lib/shapeLog.ts` (which draw over its synced rows and wrap its
   sync) and route files so upgrades stay contained.
 - Every tab streams and saves rows by itself. `saveInOrder` (`localStore.ts`) keeps the saved rows
-  those of the offset saved with them, which the taken writes rely on (ADR 0007). It needs every
+  those of the offset saved with them, which the taken writes rely on (ADR 0007). It marks that offset
+  (`gapless`); one without a valid mark is not resumed from but downloaded anew. It needs every
   collection to sync eagerly and to fetch through `shapeLogs.fetchFor`. A request that sets other
   fields than the mutation's `changes` needs a case in `sentFields` (`collections.ts`).
 - Collections open the signed-in user's local database when the module loads (top-level
