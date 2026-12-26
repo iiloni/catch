@@ -7,6 +7,7 @@ import {
   readFile,
   rm,
   stat,
+  statfs,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,15 +15,19 @@ import { join } from 'node:path';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrationsFolder } from '../db/migrations';
-import { writeArchive } from './archive';
+import { DATABASE, extractFile, openArchive, writeArchive } from './archive';
 import { backUpBeforeUpdate } from './beforeUpdate';
 import { createBackup, restoreBackup } from './operations';
 import { dropLeftScratch, restoreDatabase } from './postgres';
 import { type BackupConfig, listBackups } from './store';
 
 vi.mock('./lockTimeout', () => ({ LOCK_TIMEOUT_MS: 2000 }));
+vi.mock('node:fs/promises', async (actual) => {
+  const fs = await actual<typeof import('node:fs/promises')>();
+  return { ...fs, statfs: vi.fn(fs.statfs) };
+});
 
 /**
  * Backs up and restores real databases with the real pg_dump, pg_restore and psql. It needs
@@ -332,6 +337,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       VALUES (${FILE}, 'ada', ${NOTE}, 'photo.png', 'image/png', 5, 'image', 'ready')`;
   });
 
+  afterEach(() => void vi.mocked(statfs).mockReset());
   afterAll(async () => {
     await sql?.end();
     for (const name of databases)
@@ -523,4 +529,64 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       .finally(() => reader.end());
     expect(await notes()).toEqual(['later']);
   }, 60_000);
+
+  const MB = 1024 * 1024;
+  /** Says a disk has this much left, without filling one. */
+  const free = (megabytes: number) =>
+    vi.mocked(statfs).mockResolvedValue({ bavail: megabytes, bsize: MB, blocks: 1000 } as never);
+
+  it('does not start a restore that the disk has no room for', async () => {
+    await writeFile(file(), Buffer.alloc(64 * MB));
+    const name = await createBackup(config, everything);
+    await rename('later');
+    const unchanged = async () => {
+      expect(await notes()).toEqual(['later']);
+      expect(await safetyBackups()).toEqual([]);
+      expect(await scratch()).toEqual([]);
+    };
+    // For the database, which is there several times over for a while.
+    free(50);
+    await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
+    await unchanged();
+    // And for the files on top, when they go to the same disk.
+    await rm(file());
+    free(130);
+    await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
+    await unchanged();
+    expect(await content()).toBeNull();
+    // Files that are here already take none.
+    await writeFile(file(), Buffer.alloc(64 * MB));
+    expect((await restoreBackup(config, at(name))).safetyBackup).toBeTruthy();
+    expect(await notes()).toEqual(['kept']);
+  }, 60_000);
+
+  it('restores a backup from a release that did not note the size of its database', async () => {
+    const archive = await openArchive(at(await createBackup(config, databaseOnly)));
+    const { size, ...database } = archive.manifest.database;
+    expect(size).toBeGreaterThan(MB);
+    const dumpFile = join(dir, 'older.dump');
+    await extractFile(archive, DATABASE, dumpFile);
+    const path = join(dir, 'older.zip');
+    await writeArchive(path, {
+      kind: 'manual',
+      createdAt: new Date(),
+      appVersion: '0.8.8',
+      secret: 'a-secret',
+      database,
+      dumpFile,
+      attachments: null,
+    });
+    await rename('later');
+    await restoreBackup(config, path);
+    expect(await notes()).toEqual(['kept']);
+  }, 60_000);
+
+  it('leaves room for the archive beside the dump it is made from', async () => {
+    // Fits until the dump is there, and then no longer.
+    free(33);
+    vi.mocked(statfs).mockResolvedValueOnce({ bavail: 33, bsize: MB, blocks: 1000 } as never);
+    vi.mocked(statfs).mockResolvedValueOnce({ bavail: 32, bsize: MB, blocks: 1000 } as never);
+    await expect(createBackup(config, databaseOnly)).rejects.toThrow(/not enough free space/);
+    expect(await listBackups(config)).toEqual([]);
+  }, 30_000);
 });

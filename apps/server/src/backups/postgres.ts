@@ -102,7 +102,7 @@ export async function hasCatchData(url: string) {
 }
 
 /** What a backup's manifest says about the database, read when the backup starts. */
-export async function databaseInfo(url: string): Promise<DatabaseInfo> {
+export async function databaseInfo(url: string): Promise<DatabaseInfo & { size: number }> {
   if (!(await hasCatchData(url))) throw new BackupError('This server has no data to back up yet.');
   const sql = connect(url);
   try {
@@ -128,10 +128,18 @@ export async function databaseInfo(url: string): Promise<DatabaseInfo> {
       users: await count('user'),
       notes: await count('notes'),
       attachments: await count('attachments', sql`status = 'ready' AND deleted_at IS NULL`),
+      size: await databaseSize(sql),
     };
   } finally {
     await sql.end();
   }
+}
+
+/** The size on disk in bytes of the database a connection is to, indexes included. */
+async function databaseSize(sql: postgres.Sql) {
+  const [row] = await sql<{ size: string }[]>`
+    SELECT pg_database_size(current_database())::text AS size`;
+  return Number(row?.size ?? 0);
 }
 
 const journalSchema = z.object({ entries: z.array(z.object({ when: z.number().int() })) });
@@ -231,12 +239,15 @@ export async function restoreDatabase(
     workDir,
     migrationsFolder,
     migrated,
+    onLoaded,
     beforeReplace,
   }: {
     workDir: string;
     migrationsFolder: string;
     /** Whether the live database has this build's schema already. */
     migrated?: boolean;
+    /** Runs once the dump is in the scratch database, with the size that has. */
+    onLoaded?: (size: number) => Promise<unknown>;
     /**
      * Runs once the dump has proved good, just before the live rows are replaced, with the
      * attachments whose files the new rows expect.
@@ -289,6 +300,7 @@ export async function restoreDatabase(
     try {
       await migrate(drizzle(scratch), { migrationsFolder });
       restored = await publicTables(scratch);
+      await onLoaded?.(await databaseSize(scratch));
     } finally {
       await scratch.end();
     }
