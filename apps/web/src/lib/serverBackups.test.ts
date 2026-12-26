@@ -13,7 +13,7 @@ const overview = {
   lastRestore: null,
 };
 const denied = vi.fn();
-let server: 'up' | 'restoring' | 'unreachable' | 'proxy';
+let server: 'up' | 'restoring' | 'unreachable' | 'proxy' | 'broken';
 
 beforeEach(() => {
   server = 'up';
@@ -30,6 +30,8 @@ beforeEach(() => {
           { status: 503 },
         );
       if (server === 'proxy') return new Response('Service Unavailable', { status: 503 });
+      if (server === 'broken' && !String(input).endsWith('/api/compatibility'))
+        return Response.json({ error: 'Something went wrong.' }, { status: 500 });
       return Response.json(
         String(input).endsWith('/api/compatibility') ? SUPPORTED_API_PROTOCOLS : overview,
       );
@@ -66,6 +68,27 @@ it('waits for a restore that outlasts the compatibility check, and a dropped con
   const asked = vi.mocked(fetch).mock.calls.length;
   await pass(60_000);
   expect(fetch).toHaveBeenCalledTimes(asked);
+});
+
+it('gives up on a restore when the server is back but cannot answer', async () => {
+  await checkCompatibility(true);
+  const { result } = renderHook(() => useServerBackups(denied));
+  server = 'restoring';
+  act(() => result.current.expectRestore());
+  await pass(5_000);
+  expect(result.current.state.status).toBe('restoring');
+  server = 'broken';
+  await pass(10_000);
+  expect(result.current.state.status).toBe('unavailable');
+});
+
+it('does not take the answer of a proxy for a restore', async () => {
+  await checkCompatibility(true);
+  const { result } = renderHook(() => useServerBackups(denied));
+  await pass(0);
+  server = 'proxy';
+  await act(() => result.current.refresh());
+  expect(result.current.state.status).toBe('unavailable');
 });
 
 let ahead = 0;

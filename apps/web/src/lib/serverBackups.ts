@@ -26,6 +26,8 @@ export class BackupRequestError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** Whether the API itself said so, rather than a proxy in front of it. */
+    readonly fromApi = false,
   ) {
     super(message);
   }
@@ -46,6 +48,7 @@ function failure(status: number, body: string) {
   return new BackupRequestError(
     status,
     error.success ? error.data.error : 'The server did not answer as expected.',
+    error.success,
   );
 }
 
@@ -135,8 +138,9 @@ export type ServerBackupsState =
 const POLL_MS = 1500;
 
 /**
- * Whether the server itself says that it is restoring, for a page opened meanwhile: the
- * compatibility check ahead of every request is refused then too, and does not say why.
+ * Whether the server itself says that it is restoring, when a request does not tell: the
+ * compatibility check ahead of every one is refused then too, and does not say why. Null when
+ * the server does not answer.
  */
 async function isRestoring() {
   try {
@@ -146,9 +150,12 @@ async function isRestoring() {
       signal: AbortSignal.timeout(10_000),
     });
     // A proxy whose server is down answers 503 too, with a page of its own.
-    return answer.status === 503 && errorSchema.safeParse(await answer.json()).success;
+    if (answer.ok) return false;
+    return answer.status === 503 && errorSchema.safeParse(await answer.json()).success
+      ? true
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -181,11 +188,15 @@ export function useServerBackups(onAccessDenied: () => void) {
       // The server turns everyone away during a restore, also from the compatibility check that
       // is repeated now and then, whose failure has no status. Neither that nor a connection
       // that drops on the way means that the restore has ended.
-      if (status === 503 || (!restoring.current && status === 0 && (await isRestoring()))) {
+      const waited = restoring.current;
+      if (status === 503 && error instanceof BackupRequestError && error.fromApi) {
         restoring.current = true;
+      } else if (waited || status === 0) {
+        restoring.current = (await isRestoring()) ?? waited;
       }
-      again = restoring.current;
-      next = { status: restoring.current ? 'restoring' : 'unavailable' };
+      // One that has just ended is asked once more: this answer may be from before that.
+      again = waited || restoring.current;
+      next = { status: again ? 'restoring' : 'unavailable' };
     }
     if (!mounted.current) return;
     setState(next);
