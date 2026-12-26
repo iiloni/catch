@@ -100,7 +100,8 @@ copy of one signs nobody in, and a restore leaves people to sign in again.
    (if their account is in the backup); everyone else signs in again.
 
 If the server is stopped halfway, the data is as it was before, or all of the backup's. The next
-start removes the temporary database, and the files in `.tmp/` go within hours.
+start removes the temporary database, and the files in `.tmp/` go within hours. After a kill
+Postgres can take a minute to let go of the tables, and Catch waits for that when it starts.
 
 A restore needs free space for a while: five to six times the size of the database, plus the
 attachments that the server lacks. It does not start without that. It sees the disk with the

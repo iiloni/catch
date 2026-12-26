@@ -410,6 +410,20 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     expect(await content()).toBe('photo');
   }, 90_000);
 
+  it('has Postgres let go of the tables soon after a restore whose container is gone', async () => {
+    const name = await createBackup(config, databaseOnly);
+    // Only a lost network shows it, so this reads what the session that holds the locks has set.
+    await sql.unsafe(`
+      CREATE FUNCTION say_keepalive() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'idle for %s', current_setting('tcp_keepalives_idle'); END $$;
+      CREATE TRIGGER say BEFORE INSERT ON notes FOR EACH ROW EXECUTE FUNCTION say_keepalive()`);
+    try {
+      await expect(restoreBackup(config, at(name))).rejects.toThrow(/idle for 20s/);
+    } finally {
+      await sql`DROP FUNCTION say_keepalive() CASCADE`;
+    }
+  }, 30_000);
+
   it('clears up after a killed restore at the next start, but not one still under way', async () => {
     const [left, used] = ['a', 'b'].map((id) => `catch_restore_${id}${suffix.slice(1)}`);
     for (const name of [left, used]) {

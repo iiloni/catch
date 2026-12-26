@@ -10,6 +10,17 @@ import type { DatabaseInfo } from './archive';
 import { BackupError, CommandError, RolledBackError } from './errors';
 import { LOCK_TIMEOUT_MS } from './lockTimeout';
 
+/**
+ * How soon Postgres lets go of a connection whose other end is gone. A container that is killed
+ * may not close its own, and Postgres would keep a restore's locks on every table for two hours,
+ * with nobody able to start Catch. Shorter in all than the wait for a lock.
+ */
+const KEEPALIVES = {
+  tcp_keepalives_idle: 20,
+  tcp_keepalives_interval: 10,
+  tcp_keepalives_count: 3,
+};
+
 // Each step opens its own connection instead of the server's pool: the CLI runs these with
 // no server, and a restore points one at a scratch database. It stays open until it is ended:
 // a restore's own says that its scratch database is in use (`dropLeftScratch`).
@@ -21,7 +32,7 @@ function connect(url: string, name = 'catch-backup') {
     max: 1,
     max_lifetime: null,
     onnotice: () => {},
-    connection: { application_name: name, lock_timeout: LOCK_TIMEOUT_MS },
+    connection: { application_name: name, lock_timeout: LOCK_TIMEOUT_MS, ...KEEPALIVES },
   });
 }
 
@@ -338,9 +349,11 @@ export async function restoreDatabase(
     const clearFile = join(workDir, 'clear.sql');
     await writeFile(
       clearFile,
-      tables.length > 0
-        ? `SET LOCAL lock_timeout = ${LOCK_TIMEOUT_MS};\nTRUNCATE TABLE ${tables.join(', ')} CASCADE;\n`
-        : '',
+      [
+        ...Object.entries(KEEPALIVES).map(([name, value]) => `SET ${name} = ${value};\n`),
+        `SET LOCAL lock_timeout = ${LOCK_TIMEOUT_MS};\n`,
+        tables.length > 0 ? `TRUNCATE TABLE ${tables.join(', ')} CASCADE;\n` : '',
+      ].join(''),
     );
     await run(
       'psql',
