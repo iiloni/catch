@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { openApp, openNote, seedNotes, signUp } from './helpers';
+import { APP_LOAD_TIMEOUT, openApp, openNote, seedNotes, signUp } from './helpers';
 
 test('signing in returns to the linked note, including after a failed attempt and reload', async ({
   page,
@@ -33,7 +33,10 @@ test('signing in returns to the linked note, including after a failed attempt an
   await page.getByLabel('Password').fill('password123');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page).toHaveURL(new URL(destination, noteUrl.origin).href);
-  await expect(page.getByRole('dialog').getByRole('textbox')).toContainText('Linked note');
+  // Signing in loads the whole app again.
+  await expect(page.getByRole('dialog').getByRole('textbox')).toContainText('Linked note', {
+    timeout: APP_LOAD_TIMEOUT,
+  });
 });
 
 test('creating an account returns to the original page with its query and fragment', async ({
