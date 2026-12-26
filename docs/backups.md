@@ -105,10 +105,11 @@ kill, or when the connection to a Postgres on another machine is lost, Postgres 
 let go of the tables, and Catch waits for that when it starts. Until then the temporary database counts
 as in use and stays. So the server looks for one five times, a minute apart, after it starts and after
 each restore of its own, and never while a backup or restore runs. A time that it cannot reach Postgres
-does not count. A restore holds several connections to its temporary database, so that losing one does
+does not count, one that Postgres refuses does. A restore holds several connections to its temporary database, so that losing one does
 not give it away to another server on the same Postgres that looks for leftovers.
 
-A restore whose connection to Postgres is closed on the way ends within seconds, and says that it failed.
+A restore whose connection to Postgres is closed on the way ends within a minute, mostly within seconds,
+and says that it failed.
 
 A restore needs free space for a while: seven to eight times the size of the database, plus the
 attachments that the server lacks. It does not start without that, and stops before it has
@@ -129,7 +130,7 @@ long lists of codes: their search index can be larger than that allows for.
 Postgres takes most of that room, on its own disk. The server asks Postgres which machine and disk
 it is on, and counts its share there if the backups or the attachments are on that disk too. If
 neither is, for example with Postgres on another machine, only the files written on this side
-count: about four times the size of the database at most. Whether Postgres has room for the rest,
+count: about four times the size of the database, or more for text that repeats itself. Whether Postgres has room for the rest,
 about 5.5 times, is then for you to check. The server can only find out as a superuser, like the
 database user of the supplied Compose file, and with the data and the backups on ordinary disks
 rather than network shares. Otherwise it takes Postgres to be on the disk with the backups.

@@ -35,7 +35,7 @@ vi.mock('./postgres', async (actual) => {
   const module = await actual<typeof import('./postgres')>();
   return { ...module, restoreDatabase: vi.fn(module.restoreDatabase) };
 });
-vi.mock('./lockTimeout', () => ({ LOCK_TIMEOUT_MS: 2000 }));
+vi.mock('./lockTimeout', () => ({ LOCK_TIMEOUT_MS: 2000, ANSWER_TIMEOUT_MS: 5000 }));
 vi.mock('node:fs/promises', async (actual) => {
   const fs = await actual<typeof import('node:fs/promises')>();
   return {
@@ -484,6 +484,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     const real = new URL(config.databaseUrl);
     const sockets: Socket[] = [];
     const proxy = createServer((client) => {
+      if (away) return void client.on('error', () => {}).end();
       const server = createConnection(Number(real.port || 5432), real.hostname);
       for (const socket of [client, server]) sockets.push(socket.on('error', () => {}));
       client.pipe(server).pipe(client);
@@ -492,8 +493,11 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     const url = new URL(real);
     url.hostname = '127.0.0.1';
     url.port = String((proxy.address() as AddressInfo).port);
-    const cut = () => {
-      proxy.close();
+    let away = false;
+    /** One that `listens` on takes connections all the same, and closes them. */
+    const cut = (listens = false) => {
+      away = true;
+      if (!listens) proxy.close();
       for (const socket of sockets) socket.destroy();
     };
     return { url: url.href, cut };
@@ -505,9 +509,13 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     return { workDir, dumpFile };
   }
 
-  it.each(['restore', 'query'])(
-    'ends when Postgres goes away while a %s waits for it',
-    async (kind) => {
+  it.each([
+    ['restore', 'Postgres', false],
+    ['query', 'Postgres', false],
+    ['restore', 'only what is behind a proxy', true],
+  ])(
+    'ends when a %s waits for an answer and %s goes away',
+    async (kind, _, listens) => {
       const { workDir, dumpFile } = await dumped(await createBackup(config, databaseOnly));
       await rename('later');
       const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -528,8 +536,8 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
         await expect
           .poll(async () => (await waiting()).length, { timeout: 15_000, interval: 50 })
           .toBe(1);
-        cut();
-        const never = new Promise((resolve) => setTimeout(resolve, 12_000, 'still running'));
+        cut(listens);
+        const never = new Promise((resolve) => setTimeout(resolve, 20_000, 'still running'));
         expect(await Promise.race([outcome, never])).toBe('failed');
       } finally {
         cut();
@@ -796,9 +804,9 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     const name = await createBackup(config, databaseOnly);
     const { size } = (await openArchive(at(name))).manifest.database;
     await rename('later');
-    // Seven times the size is refused at the start, with the margin that always stays free: the
+    // Almost seven times the size is refused at the start, with the margin that always stays free: the
     // copies, the log and the spill files take six, and the safety backup up to one.
-    vi.mocked(statfs).mockResolvedValue({ bavail: 7 * size! + 32 * MB, bsize: 1 } as never);
+    disk(6.9 * size! + 32 * MB);
     await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
     expect(await scratch()).toEqual([]);
     // Checked again once the scratch database is there, of more than 8 MB: beside the safety backup
@@ -974,6 +982,28 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       return { bavail: Math.floor(bytes - written), bsize: 1 } as never;
     });
   }
+
+  it('asks for the room of a backup that does not say its size on the disk of Postgres too', async () => {
+    await fill(20_000);
+    const path = await unsized(await createBackup(config, databaseOnly));
+    await sql`DELETE FROM notes WHERE id <> ${NOTE}`;
+    vi.mocked(directoryBesideDatabase).mockResolvedValueOnce(config.attachmentsDir);
+    vi.mocked(stat).mockImplementation(async (path, ...options) => {
+      const info = await realStat(path, ...options);
+      return path === config.attachmentsDir ? Object.assign(info, { dev: -1 }) : info;
+    });
+    vi.mocked(statfs).mockImplementation(async (path) => {
+      const attachments = path === config.attachmentsDir;
+      return { bavail: attachments ? 80 : 1000, bsize: MB, blocks: attachments ? 2 : 1 } as never;
+    });
+    vi.mocked(restoreDatabase).mockClear();
+    try {
+      expect(await namedRoom(restoreBackup(config, path))).toBeGreaterThan(80);
+    } finally {
+      vi.mocked(stat).mockImplementation(realStat);
+    }
+    expect(restoreDatabase).not.toHaveBeenCalled();
+  }, 30_000);
 
   it('names room that is enough also for a backup that does not say its size', async () => {
     await fill(10_000);

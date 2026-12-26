@@ -69,4 +69,6 @@ it.each(['a backup or restore', 'the server'])(
       vi.resetModules();
     }
   },
+  // Giving up on a connection that was cut off takes five seconds.
+  20_000,
 );

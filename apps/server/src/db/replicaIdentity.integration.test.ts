@@ -97,7 +97,7 @@ describe.skipIf(!base || !electric)('the first shape on a table against Electric
   let sql: postgres.Sql;
 
   beforeAll(async () => {
-    sql = postgres(base!, { max: 3, onnotice: () => {} });
+    sql = postgres(base!, { max: 3, fetch_types: false, onnotice: () => {} });
     await sql`CREATE SCHEMA ${sql(schema)}`;
     await sql`CREATE TABLE ${sql(table)} (id int PRIMARY KEY, value int)`;
     await sql`INSERT INTO ${sql(table)} VALUES (1, 0)`;

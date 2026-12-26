@@ -197,7 +197,8 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
       // nothing about it. The rows as text do: Postgres takes no less than half of that for nearly
       // all data, and a small disk can fill sooner than the loading is stopped.
       const guess = stage === 'start' && size === undefined ? Math.max(text / 2, dumpSize) : 0;
-      const atLeast = (together ? times.all : times.files) * Math.max(data, guess);
+      const likely = Math.max(data, guess);
+      const atLeast = (together ? times.all : times.files) * likely;
       const toWrite = stage === 'written' ? 0 : text;
       const beyondText = together ? times.database : ROOM.written.files;
       return [
@@ -206,7 +207,7 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
           dir: backupsDir,
           bytes: dump + Math.max(atLeast, toWrite + beyondText * data) + liveSize,
         },
-        ...(beside && !together ? [{ dir: beside, bytes: times.database * data }] : []),
+        ...(beside && !together ? [{ dir: beside, bytes: times.database * likely }] : []),
         ...(files.length > 0 ? [{ dir: attachmentsDir, bytes: totalSize(files) }] : []),
       ];
     };
