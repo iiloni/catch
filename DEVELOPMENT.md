@@ -114,9 +114,11 @@ device name that `adb devices -l` shows, which is a code such as `SM_…` on Sam
 must match one device. With neither, a terminal gets the only physical device, or is asked which
 one. An agent, or a script without a terminal, gets the list of devices and nothing is installed.
 
-Other options go to `cap run android`, or to Gradle with `--static`. Capacitor's own
-`--target-name` does not work here; use `--target`. Live reload goes through `cap run`, which uninstalls a Catch Dev it cannot replace, such as one signed on another
-computer, along with its unsynced changes.
+Other options go to `cap run android`, or to Gradle with `--static`. Gradle gets them before
+the build task, so `clean` works, but an option of that task itself, such as `--rerun`,
+doesn't. Capacitor's own `--target-name` does not work here; use `--target`. Live reload goes
+through `cap run`, which uninstalls a Catch Dev it cannot replace, such as one signed on
+another computer, along with its unsynced changes.
 
 ### Static installs
 

@@ -17,6 +17,8 @@ paths:
   - "scripts/android-device.test.ts"
   - "scripts/changelog.ts"
   - "scripts/foundation.ts"
+  - "scripts/memory-limit.sh"
+  - "scripts/memory-limit.test.ts"
   - "scripts/turn-queue.sh"
   - "scripts/turn-queue.test.ts"
   - "scripts/worktree-processes.sh"

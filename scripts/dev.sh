@@ -9,6 +9,8 @@ source "$repo_root/scripts/turn-queue.sh"
 source "$repo_root/scripts/worktree-processes.sh"
 # shellcheck source=scripts/android-device.sh
 source "$repo_root/scripts/android-device.sh"
+# shellcheck source=scripts/memory-limit.sh
+source "$repo_root/scripts/memory-limit.sh"
 env_file=${CATCH_WORKTREE_ENV:-"$repo_root/.env.worktree"}
 export CATCH_UID=${CATCH_UID:-$(id -u)}
 export CATCH_GID=${CATCH_GID:-$(id -g)}
@@ -146,26 +148,26 @@ case "$command" in
         ;;
     check)
         wait_for_turn check
-        "${compose[@]}" exec -T app pnpm check
+        run_in_app app pnpm check
         ;;
     test)
         wait_for_turn test
         if [[ ${1:-} == --integration ]]; then
             shift
             # These suites skip on a bare runner. Missing tools in the stack must fail CI.
-            "${compose[@]}" exec -T app sh -ec '
+            run_in_app app sh -ec '
                 test -n "$DATABASE_URL"
                 pg_dump --version
                 ffmpeg -version >/dev/null
                 exec pnpm --filter @catch/server test .integration.test.ts "$@"
             ' sh "$@"
         else
-            "${compose[@]}" exec -T app pnpm test "$@"
+            run_in_app app pnpm test "$@"
         fi
         ;;
     build)
         wait_for_turn build
-        "${compose[@]}" exec -T -e "CATCH_CHANNEL=${1:-dev}" app pnpm build
+        run_in_app -e "CATCH_CHANNEL=${1:-dev}" app pnpm build
         ;;
     e2e)
         # Playwright runs on the host (it needs a browser) against this stack.
@@ -177,7 +179,13 @@ case "$command" in
         "${compose[@]}" exec -T app pnpm --silent --filter @catch/server exec \
             tsx ../../scripts/prepare-shapes.mjs
         E2E_BASE_URL="http://localhost:$(env_value CATCH_PORT)" \
-            pnpm --dir "$repo_root" exec playwright test "$@"
+            run_with_memory_limit "$e2e_memory" \
+            pnpm --dir "$repo_root" exec playwright test "$@" || {
+            status=$?
+            # The container is new, so whatever its limit ended was in this run.
+            explain_app_memory 0
+            exit "$status"
+        }
         ;;
     android)
         # Runs on the host (adb, JDK, SDK). Both modes install the separate Catch Dev app.
@@ -225,7 +233,9 @@ case "$command" in
             pnpm --dir "$repo_root/apps/web" build
             echo "Installing bundled Catch Dev without live reload, using $CATCH_DEV_SERVER_URL for the API."
             pnpm --dir "$repo_root/apps/web" exec cap sync android
-            (cd "$repo_root/apps/web/android" && ./gradlew assembleDevDebug "${extra_args[@]}")
+            # The task comes last: in `clean assembleDevDebug`, clean must not delete the new APK.
+            (cd "$repo_root/apps/web/android" &&
+                run_with_memory_limit "$android_memory" ./gradlew "${extra_args[@]}" assembleDevDebug)
             ! $usb || android_forward_port "$port"
             android_install "$repo_root/apps/web/android/app/build/outputs/apk/dev/debug/app-dev-debug.apk"
             android_launch
@@ -235,7 +245,8 @@ case "$command" in
             [[ -f "$repo_root/apps/web/dist/index.html" ]] || pnpm --dir "$repo_root/apps/web" build
             echo "Live reload from http://$host:$port. Keep this running; Ctrl+C restores the Capacitor config."
             cap_target=$(android_cap_target)
-            pnpm --dir "$repo_root/apps/web" exec cap run android \
+            run_with_memory_limit "$android_memory" \
+                pnpm --dir "$repo_root/apps/web" exec cap run android \
                 --live-reload --host "$host" --port "$port" "${forward[@]}" "${extra_args[@]}" \
                 --target "$cap_target" --flavor dev
         fi
@@ -335,6 +346,10 @@ a host-wide pool of test slots shared with the companion repos ($DEV_TURN_DIR, d
 $XDG_RUNTIME_DIR/dev-turn-slots-<uid>). The pool has one slot, or a quarter of the logical
 CPUs up to four on hosts with at least 12 logical CPUs and 24 GiB RAM. Set DEV_TEST_SLOTS
 (or CATCH_TEST_SLOTS, which wins) to override; use the same value in every repo.
+
+They also wait for free memory first (DEV_RUN_MEMORY_MB overrides how much, 0 for none).
+check, test, build, e2e and the native part of android each have a memory limit: see
+scripts/memory-limit.sh.
 USAGE
         ;;
     *)
