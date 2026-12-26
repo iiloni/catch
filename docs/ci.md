@@ -345,6 +345,15 @@ Skipped in the `firefox` project because it cannot run there:
 With twelve workers these three also failed once and passed on their retry, and they pass
 alone: `editorLayout.spec.ts:81`, `session.spec.ts:4` and `settings.spec.ts:134`.
 
+Do not call `evaluateAll` on a role or label locator whose elements, or the region around them,
+use `aria-labelledby`: select by attribute or CSS there. Firefox before 163 crashes (signal 11)
+when two JavaScript worlds read `ariaLabelledByElements` on one element
+([Mozilla bug 2090055](https://bugzilla.mozilla.org/show_bug.cgi?id=2090055)). Since 1.65,
+Playwright reads it to find accessible names, in its own world for most calls and in the page's
+for `evaluateAll`. Released Firefox 162.0.2 and Zen 1.21.15b crash the same way on a page with one
+heading and one labelled section, but not when only the page's own scripts read it. The two
+crashes in the table are older than Playwright 1.65, so this does not explain them.
+
 The `pixel.png` fixture once had a wrong IDAT checksum, which Chromium draws anyway and
 Firefox refuses; a picture a test attaches must be a valid file. A mouse gesture must end
 inside the viewport, because Playwright's Firefox sends no `pointerup` for one lifted
