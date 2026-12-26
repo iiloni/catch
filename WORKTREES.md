@@ -132,9 +132,9 @@ Each run recreates the app container and waits for it to be healthy, clearing Vi
 module timestamps so test imports share the app's state. The database and Electric stay running.
 
 CI splits each Playwright project over three runners (`--shard=1/3` to `--shard=3/3`), each
-with its own stack and one worker; the `api` project (tests that only call the server) runs
-whole beside Android's last shard. The job names say which shard failed. To reproduce it, run that
-shard the same way: `./scripts/dev.sh e2e --project=android --shard=2/3 --workers=1`.
+with its own stack and two workers; the `api` project (tests that only call the server) runs
+whole, with one worker, beside Android's last shard. The job names say which shard failed. To
+reproduce it, run that shard the same way: `./scripts/dev.sh e2e --project=android --shard=2/3 --workers=2`.
 
 ## Shared settings
 

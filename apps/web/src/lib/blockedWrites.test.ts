@@ -57,12 +57,15 @@ vi.mock('./api', async (original) => {
 
 let collections: typeof import('./collections');
 let status: typeof import('./syncStatus');
+let discardBlocked: typeof import('./discardBlocked').discardBlocked;
 let isLeader = true;
 
 /** Opens the app, as a page that loads does. */
 async function load() {
   vi.resetModules();
   mocks.close();
+  // Before anything is blocked: if this loaded later, the outbox could try again first.
+  ({ discardBlocked } = await import('./discardBlocked'));
   collections = await import('./collections');
   status = await import('./syncStatus');
 }
@@ -185,10 +188,7 @@ const isDone = () =>
     expect(await stored()).toEqual([]);
   });
 const retry = () => window.dispatchEvent(new Event('online'));
-const discard = async () => {
-  const { discardBlocked } = await import('./discardBlocked');
-  await discardBlocked(blocked()?.id ?? '');
-};
+const discard = () => discardBlocked(blocked()?.id ?? '');
 
 /** Has something in front of the server refuse these requests, and the server take the others. */
 async function block(...requests: string[]) {
@@ -569,7 +569,6 @@ describe('discarding a blocked change', () => {
   });
 
   it('leaves the files of a note that gets through after all', async () => {
-    const { discardBlocked } = await import('./discardBlocked');
     const { notesCollection, attachmentsCollection } = collections;
     const refusal = await answer(403, { refused: false });
     mocks.request.mockRejectedValueOnce(refusal);

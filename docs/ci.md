@@ -27,9 +27,10 @@ only simple filenames and escapes them for Playwright. The web, site, exempt and
 full plans also verify the preview and dev icons and wordmark lockups.
 Site source remains outside the E2E exemption even though the site deploys separately.
 
-The desktop and Android projects each use three shards with one worker per stack.
-Android emulates a phone in Chromium. The last Android shard runs the API project
-and, when required, `./scripts/dev.sh test --integration`. This runs only the
+The desktop and Android projects each use three shards, and each shard runs two tests at
+once (`--workers=2`) against its own stack. The API project and a run of only changed specs
+use one worker. Android emulates a phone in Chromium. The last Android shard runs the API
+project and, when required, `./scripts/dev.sh test --integration`. This runs only the
 server's `*.integration.test.ts` suites for backup and restore, shared-note
 transactions and video posters. It checks for the database URL, Postgres client and
 FFmpeg so a missing dependency fails the job. Ordinary unit tests run in `check`.
@@ -110,7 +111,12 @@ an hour at most, so agents run it in the background. Without repeats it starts a
 
 - **Tests run without retries**, so one failure fails the run. The other tests still finish, which
   shows how often it fails.
-- Each machine runs one test at a time, as in CI (`WORKERS` in `e2e.yml`).
+- Each machine runs two tests at once, as CI's desktop and Android shards do (`WORKERS` in
+  `e2e.yml`). API tests do so too here, though CI runs them one at a time.
+- Repeats of one test run beside each other on one stack. A test that uses something the whole
+  server shares can then fail without being flaky: `backups.spec.ts` does, as the server makes one
+  backup at a time. Repeat such a test with `./scripts/dev.sh e2e <file> --workers=1
+  --repeat-each=<n> --retries=0`, or with no more repeats than `machines`.
 - [The script](../scripts/chosen-e2e.ts) divides either the repeats or the files over the
   machines, whichever is done sooner. It never starts a machine without work.
 - Tests tagged `@api` need no layout. They run once per repeat with any `layout`, also `both`.

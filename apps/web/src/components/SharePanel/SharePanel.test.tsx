@@ -5,6 +5,8 @@ import { useNoteShares } from '@/lib/collections';
 import { shareOrCopy, usesSystemShare } from '@/lib/outgoingShares';
 import { shareNote, stopSharingNote } from '@/lib/sharing';
 import { SharePanel } from './SharePanel';
+// The panel loads this on demand. Loaded here, it doesn't use up the second that `waitFor` gives.
+import '@/lib/noteMarkdown';
 
 vi.mock('@/lib/collections', () => ({ useNoteShares: vi.fn() }));
 vi.mock('@/lib/outgoingShares', () => ({ shareOrCopy: vi.fn(), usesSystemShare: vi.fn() }));
