@@ -18,19 +18,11 @@ const recordSchema = z.object({
   version: historyVersionSchema.extend({ data: z.string(), format: z.literal(1) }).nullable(),
   pending: z.boolean(),
   rejected: z.boolean().default(false),
-  /** Queued by another page than the one that made it, so later than it was made. */
+  /** Queued after the page that made it was gone, so later than it was made. */
   recovered: z.boolean().optional(),
   cachedAt: z.number(),
 });
 export type StoredHistory = z.infer<typeof recordSchema>;
-
-/** Whether two versions show a reader the same, whatever their exact data. */
-export const readsSame = (
-  one: Pick<HistoryVersion, 'contentKey' | 'readingKey'>,
-  other: Pick<HistoryVersion, 'contentKey' | 'readingKey'>,
-) =>
-  one.contentKey === other.contentKey ||
-  (one.readingKey !== null && one.readingKey === other.readingKey);
 const databases = new Map<string, Promise<IDBDatabase>>();
 const listeners = new Set<() => void>();
 const notify = () => {
@@ -130,6 +122,28 @@ export async function cacheHistoryVersion(version: HistoryVersion & { data: stri
     pending: false,
     rejected: false,
     cachedAt: Date.now(),
+  });
+}
+/**
+ * Marks a version whose page is gone. Not from a copy read before: another page may have sent it
+ * since, and would have it sent again. Returns whether it is still to be sent.
+ */
+export async function markHistoryRecovered(id: string): Promise<boolean> {
+  const db = await openHistory();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('versions', 'readwrite');
+    const store = tx.objectStore('versions');
+    let waiting = false;
+    const read: IDBRequest<unknown> = store.get(id);
+    read.onsuccess = () => {
+      const record = recordSchema.safeParse(read.result);
+      if (!record.success || !record.data.pending || record.data.rejected) return;
+      waiting = true;
+      store.put({ ...record.data, recovered: true } satisfies StoredHistory);
+    };
+    tx.oncomplete = () => resolve(waiting);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
   });
 }
 export async function markHistoryUploaded(id: string, version?: HistoryVersion | null) {

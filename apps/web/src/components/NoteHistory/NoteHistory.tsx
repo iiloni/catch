@@ -48,7 +48,7 @@ import { formatDateTime, useHour12 } from '@/lib/clock';
 import { waitForWriteStored } from '@/lib/collections';
 import { historyDockSlot } from '@/lib/dockState';
 import { haptics } from '@/lib/haptics';
-import { historyRecordsForNote, readsSame, subscribeHistoryStorage } from '@/lib/historyStorage';
+import { historyRecordsForNote, subscribeHistoryStorage } from '@/lib/historyStorage';
 import { HOLD_MS, LONG_PRESS_TOLERANCE, swallowNextClick } from '@/lib/longPress';
 import { springs } from '@/lib/motion';
 import {
@@ -116,6 +116,9 @@ const failure = (error: unknown) => {
  * only changed what does not show (a block's id, a default the editor wrote out). Each
  * version carries a key naming how it reads, so none has to be opened to tell.
  */
+const readsSame = (one: HistoryVersion, other: HistoryVersion) =>
+  one.contentKey === other.contentKey ||
+  (one.readingKey !== null && one.readingKey === other.readingKey);
 type Snapshot = {
   id: string;
   /** The ones to read, a restorable one first; any of them is the snapshot. */

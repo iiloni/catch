@@ -12,7 +12,9 @@ import {
   deleteHistoryStorage,
   forgetClearedHistory,
   historyDrafts,
+  markHistoryRecovered,
   markHistoryRejected,
+  markHistoryUploaded,
   stageFrozenHistory,
   storeHistoryDraft,
 } from './historyStorage';
@@ -85,4 +87,14 @@ it('leaves the draft an open page has put in the place of a recovered one', asyn
   await stageFrozenHistory(newer, newer, true);
   expect(await historyDrafts()).toEqual([]);
   expect((await allHistoryRecords()).every(({ recovered }) => recovered)).toBe(true);
+});
+
+it('marks a version left by a closed page only while it is still to be sent', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  await stageFrozenHistory(capture, capture);
+  expect(await markHistoryRecovered(capture.id)).toBe(true);
+  expect(await allHistoryRecords()).toMatchObject([{ pending: true, recovered: true }]);
+  await markHistoryUploaded(capture.id);
+  expect(await markHistoryRecovered(capture.id)).toBe(false);
+  expect(await allHistoryRecords()).toMatchObject([{ pending: false }]);
 });

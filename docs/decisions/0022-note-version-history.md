@@ -64,9 +64,12 @@ retries the same capture. If the note disappears or its epoch changes, the local
 kept for recovery as a copy. Jobs are re-enqueued after startup if staging completed but
 outbox insertion did not, and by a tab that takes the outbox over from one that closed. Such a
 job goes out later than it was made, when the note's own changes may have brought the server
-the same text, so the device first looks for a version that reads the same in the server's
-history and sends the job only when there is none. Otherwise an old text would be listed twice,
-the second time as the newest version. Ordinary data is compressed; vault drafts, fallbacks and
+the same content, so the device first looks for that in the server's history and sends the job
+only when it is not there. Otherwise an old text would be listed twice, the second time as the
+newest version. Content is compared by its key, and with a version kept as the sealed note, which
+has no comparable one, by its reading key: that version is the whole note as the device sealed it.
+A return to an earlier text that is left behind this way adds no version of its own, but the note
+has that text, and the server keeps it once something replaces it. Ordinary data is compressed; vault drafts, fallbacks and
 cached payloads are ciphertext. Sign-out deletes this user's history database.
 
 **Replay identities outlive retained content.** Updated clients include a stable UUIDv7

@@ -94,7 +94,6 @@ import {
   getHistoryRecord,
   markHistoryRejected,
   markHistoryUploaded,
-  readsSame,
   storeHistoryRecord,
 } from './historyStorage';
 import {
@@ -1600,8 +1599,11 @@ function historyErrorCode(error: unknown) {
     return null;
   }
 }
-/** The version the server has that reads as this one does. */
-async function versionReadingAs(capture: HistoryCapture) {
+/**
+ * The version the server has with this one's content. One it kept from a sealed note is known by
+ * its ciphertext instead, so there how it reads has to do.
+ */
+async function versionWithContentOf(capture: HistoryCapture) {
   let cursor: number | undefined;
   do {
     const answer = historyListSchema.safeParse(await api.history(capture.noteId, cursor));
@@ -1609,7 +1611,13 @@ async function versionReadingAs(capture: HistoryCapture) {
     if (!answer.success) throw new BlockedError();
     const list = answer.data;
     if (list.summary.epoch !== capture.epoch) return null;
-    const same = list.versions.find((version) => readsSame(version, capture));
+    const same = list.versions.find(
+      (version) =>
+        version.contentKey === capture.contentKey ||
+        (version.representation === 'vault-note' &&
+          version.readingKey !== null &&
+          version.readingKey === capture.readingKey),
+    );
     if (same) return same;
     cursor = list.nextCursor ?? undefined;
   } while (cursor);
@@ -1621,7 +1629,7 @@ async function sendHistoryCapture(id: string): Promise<TxidResponse> {
   try {
     let result: Awaited<ReturnType<typeof api.captureHistory>>;
     // Sent this late, a text the server already has would be listed again, as the newest.
-    const known = record.recovered ? await versionReadingAs(record.capture) : null;
+    const known = record.recovered ? await versionWithContentOf(record.capture) : null;
     try {
       result = known
         ? { txid: null, versionId: known.id, version: known }
