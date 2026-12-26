@@ -605,6 +605,25 @@
   outline: none;
 }
 
+/*
+ * Radix picks a popover's side from the size of this wrapper. The share panel's views differ in
+ * height, so the wrapper takes the taller one's from the start: otherwise the menu opens where
+ * only the short view fits and jumps across its button while it grows. The part the menu does
+ * not fill lets clicks through.
+ */
+[data-radix-popper-content-wrapper]:has([data-share-panel]) {
+  display: flex;
+  flex-direction: column;
+  min-height: 22.625rem;
+  pointer-events: none;
+}
+[data-radix-popper-content-wrapper]:has([data-share-panel]) > * {
+  pointer-events: auto;
+}
+[data-radix-popper-content-wrapper]:has([data-share-panel]):has(> [data-side="top"]) {
+  justify-content: flex-end;
+}
+
 /* Cards keep a compact scale; the transition preview uses the editor's full geometry. */
 .note-preview-card {
   --note-checkbox-size: 16px;

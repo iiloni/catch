@@ -26,6 +26,7 @@ export function SharePanel({ note, getContent, className }: Props) {
   const share = useNoteShares().get(note.id);
   const [type, setType] = useState<ShareType>('link');
   const [direction, setDirection] = useState(1);
+  const [contentShown, setContentShown] = useState(false);
   const tabsId = useId();
   const reducedMotion = useReducedMotion();
   const [markdown, setMarkdown] = useState<{ source: Note['content']; text: string } | null>(null);
@@ -109,6 +110,7 @@ export function SharePanel({ note, getContent, className }: Props) {
           haptics.selection();
           setDirection(value === 'content' ? 1 : -1);
           setType(value);
+          setContentShown(true);
           setCopied(false);
           setError(null);
         }}
@@ -130,7 +132,10 @@ export function SharePanel({ note, getContent, className }: Props) {
         ]}
       />
       <AnimatedHeight anchor="top">
-        <div className="flex flex-col gap-3">
+        {/* Above its button the menu's bottom edge is fixed, so shrinking would pull the tabs from
+            under the pointer and the next click would close it. There it keeps the height of the
+            content view once that has been shown. */}
+        <div className={cn('flex flex-col gap-3', contentShown && 'in-data-[side=top]:min-h-40')}>
           <AnimatePresence initial={false} mode="wait" custom={direction}>
             <ShareView
               key={type}
