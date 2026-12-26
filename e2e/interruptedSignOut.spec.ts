@@ -1,0 +1,197 @@
+import { expect, type Page, test } from './fixtures';
+import {
+  APP_LOAD_TIMEOUT,
+  card,
+  caretToEnd,
+  createNote,
+  openNote,
+  seedNotes,
+  signIn,
+  signUp,
+  waitForSyncedRow,
+} from './helpers';
+
+// One tab signs the account out while another has it open (ADR 0019).
+
+const waiting = (page: Page) =>
+  page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ });
+
+/** Whether the account is marked as signing out, which every tab sees. */
+const marked = (page: Page) =>
+  page.evaluate(() =>
+    Object.keys(localStorage).some((key) => key.startsWith('catch-account-removed:')),
+  );
+
+/**
+ * Opens a second tab and signs out there, as far as asking the server to end the session, which it
+ * never answers. Held in the page, since a browser can still send a request that a test holds once
+ * its tab closes, and before the page loads, since the auth client keeps `fetch`. With `giveUp`
+ * the tab goes on without an answer after five seconds, as it does for people. Otherwise it waits
+ * until it is closed, however slow the machine.
+ */
+async function startSigningOut(page: Page, { giveUp = false } = {}) {
+  const tab = await page.context().newPage();
+  await tab.addInitScript((giveUp) => {
+    const start = window.setTimeout;
+    if (!giveUp) {
+      window.setTimeout = ((run: TimerHandler, ms?: number, ...rest: unknown[]) =>
+        ms === 5000 ? 0 : start(run, ms, ...rest)) as typeof window.setTimeout;
+    }
+    const send = window.fetch;
+    window.fetch = (input, init) =>
+      (input instanceof Request ? input.url : String(input)).endsWith('/api/auth/sign-out')
+        ? new Promise(() => {})
+        : send(input, init);
+  }, giveUp);
+  await tab.goto('/settings/account');
+  await tab.getByRole('button', { name: 'Sign out', exact: true }).click({
+    timeout: APP_LOAD_TIMEOUT,
+  });
+  await expect.poll(() => marked(page)).toBe(true);
+  return tab;
+}
+
+/** How many changes the device keeps for the server. */
+const stored = (page: Page) =>
+  page.evaluate(async () => {
+    const { id } = JSON.parse(localStorage.getItem('catch-user') ?? '');
+    const { queuedWriteIds } = await import(/* @vite-ignore */ '/src/lib/localStore.ts');
+    return (await queuedWriteIds(id)).length;
+  });
+
+/** Cuts the server off, so that a change is only safe once it is stored on the device. */
+async function goOffline(page: Page) {
+  await page.route('**/api/**', (route) => route.abort());
+}
+
+async function goOnline(page: Page) {
+  await page.unroute('**/api/**');
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+}
+
+test('an edit made after another tab closed while signing out is kept', async ({ page }) => {
+  test.slow();
+  await signUp(page);
+  await seedNotes(page, ['Shopping']);
+  await waitForSyncedRow(page, 'Shopping');
+  // Loads the editor before the server is gone.
+  const loaded = await openNote(page, 'Shopping');
+  await loaded.getByRole('button', { name: 'Close' }).click();
+  await expect(loaded).toBeHidden();
+
+  const tab = await startSigningOut(page);
+  await goOffline(page);
+  await tab.close();
+
+  const dialog = await openNote(page, 'Shopping');
+  await caretToEnd(dialog.getByText('Shopping'));
+  await page.keyboard.type(' and bread');
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await createNote(page, 'Written after');
+  await expect(waiting(page)).toBeVisible();
+  await expect(page.getByText('A change could not be saved')).toBeHidden();
+
+  // What is on the screen is on the device too.
+  await expect.poll(() => stored(page)).toBeGreaterThan(1);
+  await page.reload();
+  await expect(card(page, 'Shopping and bread')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(card(page, 'Written after')).toBeVisible();
+
+  await goOnline(page);
+  await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
+  await waitForSyncedRow(page, 'Shopping and bread');
+  await waitForSyncedRow(page, 'Written after');
+});
+
+test('a note made while another tab signs out is kept if that is cut short', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Signing out does not depend on the layout; the test above runs on both.');
+  test.slow();
+  await signUp(page);
+  await createNote(page, 'Written before');
+  await waitForSyncedRow(page, 'Written before');
+
+  const tab = await startSigningOut(page);
+  await goOffline(page);
+  await createNote(page, 'Written meanwhile');
+  expect(await marked(page)).toBe(true);
+  await tab.close();
+  await expect.poll(() => marked(page)).toBe(false);
+  await expect.poll(() => stored(page)).toBeGreaterThan(0);
+  await expect(waiting(page)).toBeVisible();
+  await expect(page.getByText('A change could not be saved')).toBeHidden();
+
+  await page.reload();
+  await expect(card(page, 'Written meanwhile')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await goOnline(page);
+  await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
+  await waitForSyncedRow(page, 'Written meanwhile');
+});
+
+test('a sign-out that finishes stores nothing another open tab writes', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Signing out does not depend on the layout.');
+  test.slow();
+  await signUp(page);
+  await createNote(page, 'Written before');
+  await waitForSyncedRow(page, 'Written before');
+  // An open composer keeps this page from leaving with the account.
+  await page.getByRole('button', { name: 'New note' }).click();
+  await expect(
+    page.getByRole('region', { name: 'New note', exact: true }).getByRole('textbox'),
+  ).toBeFocused();
+
+  const tab = await startSigningOut(page, { giveUp: true });
+  await goOffline(page);
+  await seedNotes(page, ['Too late']).catch(() => {});
+  await expect(tab).toHaveURL(/\/login$/, { timeout: APP_LOAD_TIMEOUT });
+  const outboxes = () =>
+    tab.evaluate(
+      async () =>
+        (await indexedDB.databases()).filter(({ name }) => name?.startsWith('catch-outbox-'))
+          .length,
+    );
+  await expect.poll(outboxes).toBe(0);
+  // Longer than it takes to find a sign-out cut short.
+  await page.waitForTimeout(3000);
+  expect(await marked(page)).toBe(true);
+  await seedNotes(page, ['Later still']).catch(() => {});
+  expect(await outboxes()).toBe(0);
+});
+
+test('signing in again beside a tab with an open composer loads, and keeps what that tab writes', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Signing out does not depend on the layout.');
+  test.slow();
+  const email = await signUp(page);
+  await createNote(page, 'Written before');
+  await waitForSyncedRow(page, 'Written before');
+  // This tab keeps the outbox open, and does not leave with the account while a composer is.
+  await page.getByRole('button', { name: 'New note' }).click();
+  await expect(
+    page.getByRole('region', { name: 'New note', exact: true }).getByRole('textbox'),
+  ).toBeFocused();
+
+  const tab = await page.context().newPage();
+  await tab.goto('/settings/account');
+  await tab.getByRole('button', { name: 'Sign out', exact: true }).click({
+    timeout: APP_LOAD_TIMEOUT,
+  });
+  await expect(tab).toHaveURL(/\/login$/, { timeout: APP_LOAD_TIMEOUT });
+  await signIn(tab, email);
+
+  await goOffline(page);
+  await page.keyboard.type('Finished later');
+  await page.getByRole('button', { name: 'Save note' }).click();
+  await expect.poll(() => stored(tab)).toBeGreaterThan(0);
+  // The other tab takes the outbox over, with what this one left in it.
+  await page.close();
+  await expect(card(tab, 'Finished later')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await waitForSyncedRow(tab, 'Finished later');
+});

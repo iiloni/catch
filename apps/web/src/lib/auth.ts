@@ -30,8 +30,9 @@ export type Account = z.infer<typeof accountSchema>;
 
 /**
  * Marks an account that is being signed out, for a tab that still has its database open and
- * could not have it deleted: that tab deletes it on its way out (`followAccountChanges`). Not
- * set by "sign in again", which keeps the device's notes for the session that follows.
+ * could not have it deleted: that tab deletes it on its way out (`followAccountChanges`). No tab
+ * stores anything for it meanwhile, unless the sign-out was cut short (`signOutSettled`). Not set
+ * by "sign in again", which keeps the device's notes for the session that follows.
  */
 export const removedKey = (userId: string) => `catch-account-removed:${userId}`;
 

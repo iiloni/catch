@@ -124,6 +124,82 @@ it('lets a queued write be tried again if a sign-out is cut short', async () => 
   expect(await outbox.get('tx:1')).toBe('tried twice');
 });
 
+describe('a new write while its account is signing out', () => {
+  let isSigningOut = true;
+  let settle = () => {};
+  const open = () =>
+    createOutboxStorage(
+      'ada',
+      () => isSigningOut,
+      () => new Promise<void>((resolve) => (settle = resolve)),
+    );
+  beforeEach(() => {
+    isSigningOut = true;
+  });
+
+  it('is stored once the sign-out proves to be cut short', async () => {
+    const outbox = open();
+    const storing = outbox.set('tx:1', 'new');
+    expect(await queuedWriteIds('ada')).toEqual([]);
+    isSigningOut = false;
+    settle();
+    await storing;
+    expect(await queuedWriteIds('ada')).toEqual(['1']);
+  });
+
+  it('is refused once the sign-out has finished, and does not make the outbox anew', async () => {
+    const outbox = open();
+    const storing = outbox.set('tx:1', 'new');
+    settle();
+    await expect(storing).rejects.toThrow('signing out');
+    expect(await indexedDB.databases()).toEqual([]);
+  });
+
+  it('is refused when the sign-out does not settle, so that it does not pass for safe', async () => {
+    vi.useFakeTimers();
+    try {
+      const refused = expect(open().set('tx:1', 'new')).rejects.toThrow('signing out');
+      await vi.advanceTimersByTimeAsync(30_000);
+      await refused;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await indexedDB.databases()).toEqual([]);
+  });
+});
+
+describe('an outbox that another tab deletes as it signs the account out', () => {
+  let isSigningOut = false;
+  const open = () => createOutboxStorage('ada', () => isSigningOut);
+  const left = async () => (await indexedDB.databases()).map(({ name }) => name);
+  beforeEach(() => {
+    isSigningOut = false;
+  });
+
+  it('goes at once, and is not made anew by reading it', async () => {
+    const outbox = open();
+    await outbox.set('tx:1', 'before');
+    isSigningOut = true;
+    deleteOutbox('ada');
+    await vi.waitFor(async () => expect(await left()).toEqual([]));
+    await expect(outbox.keys()).rejects.toThrow('signing out');
+    await expect(outbox.get('tx:1')).rejects.toThrow('signing out');
+    expect(await left()).toEqual([]);
+  });
+
+  it('keeps what is written after the sign-out was cut short', async () => {
+    const outbox = open();
+    await outbox.set('tx:1', 'before');
+    isSigningOut = true;
+    deleteOutbox('ada');
+    await vi.waitFor(async () => expect(await left()).toEqual([]));
+    isSigningOut = false;
+    await outbox.set('tx:2', 'after');
+    expect(await queuedWriteIds('ada')).toEqual(['2']);
+    expect(await createOutboxStorage('ada').get('tx:2')).toBe('after');
+  });
+});
+
 describe('a write the server has taken', () => {
   const open = (user: string) => {
     const outbox = createOutboxStorage(user);

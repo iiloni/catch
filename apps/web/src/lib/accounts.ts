@@ -34,7 +34,7 @@ import {
 } from './push';
 import { getServerUrl } from './serverUrl';
 import { clearIncomingShares } from './shareInbox';
-import { isSigningOut, whileSigningOut } from './signOutLock';
+import { isLeaving, signOutSettled, whileSigningOut } from './signOutLock';
 import { getPendingWriteIds, isSettledWrite } from './syncStatus';
 import { forgetUnfinished, rememberUnfinished, unfinishedSignOuts } from './unfinishedSignOuts';
 import { isUpdateReloadBlocked } from './useUpdateReloadBlocked';
@@ -46,12 +46,6 @@ import { forgetVault } from './vaultKeyStore';
  * accounts side by side. An account open in no tab keeps its session and its copy of its
  * notes until it is switched to. Every account's reminders ring.
  */
-
-// A sign-out this page's load has outlived: the account is signed in.
-{
-  const user = getSignedInUser();
-  if (user) localStorage.removeItem(removedKey(user.id));
-}
 
 /**
  * Changes the account this tab shows, opening one of its notes if asked. A full load, so
@@ -146,34 +140,23 @@ async function leaveServer(
 
 const isListed = (userId: string) => getAccounts().some(({ user }) => user.id === userId);
 
-/**
- * How long after a sign-out ended to look at what it left: another tab's last changes to local
- * storage can arrive after its lock has gone.
- */
-const SIGN_OUT_SETTLE_MS = 1000;
-
-const resuming = new Set<string>();
+const resolving = new Set<string>();
 
 /**
- * Turns an account's notifications back on after a sign-out that did not finish, as when its
- * tab was closed midway: the account is still signed in, and nobody turned them off.
+ * Drops a sign-out that did not finish, as when its tab was closed midway: the account is still
+ * signed in. It can store changes again (`signOutSettled`), and its notifications go back on,
+ * since nobody turned them off.
  */
-async function resumeNotifications(userId: string) {
-  if (resuming.has(userId)) return;
-  resuming.add(userId);
+async function resolveSignOut(userId: string) {
+  if (resolving.has(userId) || !(isLeaving(userId) || leftPush(userId))) return;
+  resolving.add(userId);
   try {
-    while (leftPush(userId)) {
-      const running = await isSigningOut(userId);
-      await after(SIGN_OUT_SETTLE_MS);
-      if (running || (await isSigningOut(userId))) continue;
-      if (isListed(userId)) await resumePush(userId);
-      return;
-    }
+    if (await signOutSettled(userId)) await resumePush(userId);
   } catch (error) {
-    // The mark stays, and the next page tries again.
-    console.warn('Notifications could not be turned back on.', error);
+    // What marks it stays, and the next page tries again.
+    console.warn('A sign-out that was cut short could not be dropped.', error);
   } finally {
-    resuming.delete(userId);
+    resolving.delete(userId);
   }
 }
 
@@ -188,7 +171,7 @@ async function signingOut(userId: string, leave: () => Promise<void>) {
     });
   } finally {
     // It failed, and the account stays.
-    if (isListed(userId)) void resumeNotifications(userId);
+    if (isListed(userId)) void resolveSignOut(userId);
   }
 }
 
@@ -211,7 +194,7 @@ export function followAccountChanges() {
     const user = pageUser;
     // The tab that signed it out could not delete a database this one had open.
     const cleared =
-      user && localStorage.getItem(removedKey(user.id)) === 'true'
+      user && isLeaving(user.id)
         ? clearLocalData().catch(() => rememberUnfinished(user.id))
         : Promise.resolve();
     // Not a reload: the address names this account, and maybe a note the next does not have.
@@ -221,10 +204,10 @@ export function followAccountChanges() {
     if (event.storageArea !== localStorage) return;
     followAccountNumber();
     follow();
-    if (pageUser) void resumeNotifications(pageUser.id);
+    if (pageUser) void resolveSignOut(pageUser.id);
   };
   window.addEventListener('storage', onStorage);
-  if (pageUser) void resumeNotifications(pageUser.id);
+  if (pageUser) void resolveSignOut(pageUser.id);
   return () => {
     window.removeEventListener('storage', onStorage);
     for (const stop of waiting) stop();

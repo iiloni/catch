@@ -76,7 +76,7 @@ import {
   refreshAttachmentUrls,
   watchAttachmentFiles,
 } from './attachmentFiles';
-import { getAuthToken, removedKey, resolveSignedInUser } from './auth';
+import { getAuthToken, resolveSignedInUser } from './auth';
 import { CompatibilityError } from './compatibility';
 import { historyOriginId, historyUploaded, takeHistoryContentKey } from './historyEvents';
 import {
@@ -107,6 +107,7 @@ import { shapeFetch } from './shapeFetch';
 import { type LogPosition, ShapeLogs } from './shapeLog';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
+import { isLeaving, signOutSettled } from './signOutLock';
 import { watchPreferences } from './storage';
 import {
   addPendingWrite,
@@ -438,9 +439,11 @@ const writableCollections = {
 type WritableCollection = (typeof writableCollections)[keyof typeof writableCollections];
 
 /** Nothing of an account may be written down once it is being signed out. */
-const isSigningOut = () => user !== null && localStorage.getItem(removedKey(user.id)) === 'true';
+const isSigningOut = () => user !== null && isLeaving(user.id);
 
-const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut);
+const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut, async () => {
+  if (user) await signOutSettled(user.id);
+});
 
 /** Writes the server has taken, which stay on the device until their rows are. */
 const takenWrites = new TakenWrites(
