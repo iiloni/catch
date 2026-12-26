@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { card, createNote, seedNotes, settledBox, signUp } from './helpers';
+import { APP_LOAD_TIMEOUT, card, createNote, seedNotes, settledBox, signUp } from './helpers';
 
 const avatar = (page: Page, email: string) =>
   page.getByRole('button', { name: `Account: ${email}`, exact: true });
@@ -172,6 +172,41 @@ test('signing out asks first about changes another tab has queued', async ({ pag
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await tab.goto('/');
   await expect(card(tab, 'Queued in the first tab')).toBeVisible({ timeout: 30_000 });
+});
+
+test('a page kept open after its account signed out does not act as another', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Whose request it is does not depend on the layout.');
+  test.slow();
+  const first = await signUp(page);
+  const tab = await page.context().newPage();
+  await tab.goto('/');
+  // An open composer keeps the first account's page from leaving.
+  await tab.getByRole('button', { name: 'New note' }).click({ timeout: APP_LOAD_TIMEOUT });
+  await expect(
+    tab.getByRole('region', { name: 'New note', exact: true }).getByRole('textbox'),
+  ).toBeFocused();
+  // The browser's cookie is now the second account's.
+  const second = await addAccount(page, first);
+  await avatar(page, second).click();
+  await page.getByRole('button', { name: `Sign out ${first}`, exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: `Sign out ${first}?` });
+  await confirm.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect(confirm).toBeHidden();
+  const asked = () =>
+    tab.evaluate(async () => {
+      const { api } = await import(/* @vite-ignore */ '/src/lib/api.ts');
+      const { authClient, getAuthToken } = await import(/* @vite-ignore */ '/src/lib/auth.ts');
+      const status = await api.reminderSettings().then(
+        () => 200,
+        (error: { status?: number }) => error.status,
+      );
+      return { token: getAuthToken(), status, session: (await authClient.getSession()).data };
+    });
+  await expect.poll(asked).toEqual({ token: null, status: 401, session: null });
+  await tab.close();
 });
 
 test('changing a name belongs to the tab’s account while another is active on the device', async ({

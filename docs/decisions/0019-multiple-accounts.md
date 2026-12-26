@@ -146,9 +146,12 @@ together. Migration `0010` only changes the table's key.
 ## Consequences
 
 - Preferences that were per device stay per device: theme, gallery layout, recent searches.
-- The session cookie Better Auth leaves in a browser is the last account to sign in. The
-  bearer token takes precedence over it on every request, which `e2e/accounts.spec.ts` checks
-  by writing as the first account after the second signed in.
+- The session cookie Better Auth leaves in a browser is the last account to sign in, so nothing
+  goes by it. The server reads a session only from the bearer token (`hooks.before` in its
+  `auth.ts`), and a request without a token takes no cookies along (`credentialsFor` in
+  `lib/compatibility.ts`, `onRequest` in `lib/auth.ts`), since an older server answers for the
+  cookie's account. Beside a token cookies are still sent, for a proxy with a sign-in page of its
+  own. Reading a shared note sends them without a token too: its link is all it takes.
 - A web notification does not say which account it is for; the Android one does.
 - A bookmark saved while one account was signed in has no number, and opens whichever
   account was last used once there are several. A numbered address means a different

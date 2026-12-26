@@ -395,6 +395,12 @@ export const authClient = createAuthClient({
   basePath: '/api/auth',
   fetchOptions: {
     auth: { type: 'Bearer', token: () => getAuthToken() ?? '' },
+    // The cookie is whichever account signed in last. A page whose own session is gone must not
+    // act as that one; signing in names its account itself.
+    onRequest: (context) =>
+      context.headers.has('authorization') || /\/(sign-in|sign-up)\//.test(String(context.url))
+        ? context
+        : { ...context, credentials: 'omit' as const },
     onSuccess: (context) => {
       const token = context.response.headers.get('set-auth-token');
       const url = String(context.request.url);

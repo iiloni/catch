@@ -1,7 +1,7 @@
 import { BOARD_COLUMNS, INVITE_HEADER } from '@catch/shared';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
-import { APIError } from 'better-auth/api';
+import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { bearer } from 'better-auth/plugins/bearer';
 import { count, eq, sql } from 'drizzle-orm';
 import { db } from './db/client';
@@ -83,6 +83,14 @@ export const auth = betterAuth({
         },
       },
     },
+  },
+  // A browser's cookie is whichever account signed in last, not the one a page belongs to
+  // (ADR 0019), and the bearer plugin leaves it in place when a token is missing or not ours.
+  // Emptied rather than removed: Better Auth merges these headers over the request's.
+  hooks: {
+    before: createAuthMiddleware(async () => ({
+      context: { headers: new Headers({ cookie: '' }) },
+    })),
   },
   // The Android app runs on a different origin than the server, so it
   // authenticates with a bearer token instead of cookies. Only the signed token a sign-in

@@ -34,3 +34,6 @@ paths:
 - The Android app runs on `https://localhost`, a different origin than the server, so all
   clients authenticate with Better Auth bearer tokens (`set-auth-token` header), not cookies.
   Only the signed token from `set-auth-token` works as a bearer token.
+- The server ignores the session cookie, which can be another account's. A request that is answered
+  for an account sends no cookies when it has no token: `compatibleFetch` sees to that, and one made
+  any other way does it itself (ADR 0019).
