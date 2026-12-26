@@ -6,6 +6,9 @@ paths:
 # The server
 
 - Every Postgres query that touches user data filters by `userId`.
+- A query cannot send or read a Postgres array: the pool does not know their types (`db/client.ts`).
+  Pass a list as text, `${JSON.stringify(list)}::text::jsonb`, and give a test's own client
+  `fetch_types: false` too.
 - `./scripts/dev.sh generate` makes the migration for an edit to `src/db/schema.ts`. Commit the
   generated SQL and journal. Only one agent changes the schema at a time (Drizzle migrations are
   numbered; see `WORKTREES.md`). A migration must not need a superuser (`backups.md` here).

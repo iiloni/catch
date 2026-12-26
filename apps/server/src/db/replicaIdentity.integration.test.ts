@@ -31,7 +31,8 @@ describe.skipIf(!base)('replica identities against Postgres', () => {
     url.pathname = name;
     url.username = name;
     url.password = name;
-    sql = postgres(url.href, { max: 3, onnotice: () => {} });
+    // Without the types of arrays, like the server's own (db/client.ts).
+    sql = postgres(url.href, { max: 3, fetch_types: false, onnotice: () => {} });
     await migrate(drizzle(sql), { migrationsFolder });
   }, 60_000);
 
