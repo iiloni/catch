@@ -18,9 +18,19 @@ const recordSchema = z.object({
   version: historyVersionSchema.extend({ data: z.string(), format: z.literal(1) }).nullable(),
   pending: z.boolean(),
   rejected: z.boolean().default(false),
+  /** Queued by another page than the one that made it, so later than it was made. */
+  recovered: z.boolean().optional(),
   cachedAt: z.number(),
 });
 export type StoredHistory = z.infer<typeof recordSchema>;
+
+/** Whether two versions show a reader the same, whatever their exact data. */
+export const readsSame = (
+  one: Pick<HistoryVersion, 'contentKey' | 'readingKey'>,
+  other: Pick<HistoryVersion, 'contentKey' | 'readingKey'>,
+) =>
+  one.contentKey === other.contentKey ||
+  (one.readingKey !== null && one.readingKey === other.readingKey);
 const databases = new Map<string, Promise<IDBDatabase>>();
 const listeners = new Set<() => void>();
 const notify = () => {
@@ -164,7 +174,11 @@ export async function historyDrafts(): Promise<HistoryCapture[]> {
     return parsed.success ? [parsed.data] : [];
   });
 }
-export async function stageFrozenHistory(capture: HistoryCapture, fallback: HistoryCapture) {
+export async function stageFrozenHistory(
+  capture: HistoryCapture,
+  fallback: HistoryCapture,
+  recovered = false,
+) {
   const db = await openHistory();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['versions', 'drafts'], 'readwrite');
@@ -177,9 +191,18 @@ export async function stageFrozenHistory(capture: HistoryCapture, fallback: Hist
       version: null,
       pending: true,
       rejected: false,
+      recovered,
       cachedAt: Date.now(),
     } satisfies StoredHistory);
-    tx.objectStore('drafts').delete(capture.noteId);
+    const drafts = tx.objectStore('drafts');
+    if (!recovered) drafts.delete(capture.noteId);
+    else {
+      // A note has one draft, and an open page may have put its own there since this one was read.
+      const latest: IDBRequest<{ id?: string } | undefined> = drafts.get(capture.noteId);
+      latest.onsuccess = () => {
+        if (latest.result?.id === capture.id) drafts.delete(capture.noteId);
+      };
+    }
     tx.oncomplete = () => {
       notify();
       resolve();

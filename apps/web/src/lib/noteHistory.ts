@@ -32,6 +32,7 @@ import {
   historyOriginId,
   historyUploaded,
   historyVaultLocked,
+  outboxTakenOver,
 } from './historyEvents';
 import {
   allHistoryRecords,
@@ -47,6 +48,7 @@ import {
   type StoredHistory,
   stageFrozenHistory,
   storeHistoryDraft,
+  storeHistoryRecord,
   storePendingRestore,
   trimHistoryCache,
 } from './historyStorage';
@@ -292,6 +294,36 @@ export async function freezeHistory(noteId: string) {
   const state = session.current;
   await serialize(session, () => freezeState(session, state, 'edit'));
 }
+// Each tab holds a lock named for its origin for as long as it lives, so a second tab leaves the
+// first one's drafts and versions be.
+const alive = (originId: string) => `catch-history-${originId}`;
+let recovering: Promise<void> = Promise.resolve();
+/**
+ * Queues what a page that is gone stored but did not queue: its draft, and a version it closed
+ * right after. The note's own changes may have brought the server their text by now, so they are
+ * marked as `recovered`, which has them checked against its history before they are sent.
+ */
+function recoverHistory() {
+  recovering = recovering
+    .catch(() => {})
+    .then(async () => {
+      const held = new Set((await navigator.locks?.query())?.held?.map((lock) => lock.name));
+      for (const draft of await historyDrafts()) {
+        if (held.has(alive(draft.originId))) continue;
+        const capture = { ...draft, reason: 'recovered' as const };
+        await stageFrozenHistory(capture, capture, true);
+      }
+      const queued = await queuedHistoryCaptureIds();
+      for (const record of (await allHistoryRecords()).sort((a, b) => (a.id < b.id ? -1 : 1))) {
+        const { capture } = record;
+        if (!record.pending || !capture || queued.has(record.id)) continue;
+        if (held.has(alive(capture.originId))) continue;
+        await storeHistoryRecord({ ...record, recovered: true });
+        await enqueue(capture);
+      }
+    });
+  return recovering;
+}
 export async function startHistory() {
   if (started) return;
   started = true;
@@ -319,21 +351,10 @@ export async function startHistory() {
     if (document.visibilityState === 'hidden')
       for (const id of sessions.keys()) void freezeHistory(id).catch(() => {});
   });
-  // A draft is recovered once the tab that wrote it is gone. Each tab holds a lock named
-  // for its origin for as long as it lives, so a second tab leaves the first one's draft be.
-  const alive = (originId: string) => `catch-history-${originId}`;
   if (navigator.locks)
     void navigator.locks.request(alive(historyOriginId), () => new Promise(() => {}));
-  const held = new Set((await navigator.locks?.query())?.held?.map((lock) => lock.name));
-  for (const draft of await historyDrafts()) {
-    if (held.has(alive(draft.originId))) continue;
-    const capture = { ...draft, reason: 'recovered' as const };
-    await stageFrozenHistory(capture, capture);
-  }
-  const queued = await queuedHistoryCaptureIds();
-  for (const record of (await allHistoryRecords()).sort((a, b) => (a.id < b.id ? -1 : 1))) {
-    if (record.pending && record.capture && !queued.has(record.id)) await enqueue(record.capture);
-  }
+  outboxTakenOver.add(() => void recoverHistory().catch(() => {}));
+  await recoverHistory();
 }
 export async function historyList(noteId: string): Promise<HistoryList | null> {
   try {

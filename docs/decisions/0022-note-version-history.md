@@ -62,8 +62,12 @@ A frozen job stores an independent snapshot fallback alongside its candidate del
 upload succeeds. If its parent expires, the device durably switches to that fallback and
 retries the same capture. If the note disappears or its epoch changes, the local job is
 kept for recovery as a copy. Jobs are re-enqueued after startup if staging completed but
-outbox insertion did not. Ordinary data is compressed; vault drafts, fallbacks and cached
-payloads are ciphertext. Sign-out deletes this user's history database.
+outbox insertion did not, and by a tab that takes the outbox over from one that closed. Such a
+job goes out later than it was made, when the note's own changes may have brought the server
+the same text, so the device first looks for a version that reads the same in the server's
+history and sends the job only when there is none. Otherwise an old text would be listed twice,
+the second time as the newest version. Ordinary data is compressed; vault drafts, fallbacks and
+cached payloads are ciphertext. Sign-out deletes this user's history database.
 
 **Replay identities outlive retained content.** Updated clients include a stable UUIDv7
 operation ID and origin ID on live-note writes. Origin high-water marks and request digests

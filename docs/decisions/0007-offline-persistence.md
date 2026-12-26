@@ -276,6 +276,7 @@ stop waiting once the device's copy has something to show, or when offline
 Note history (ADR 0022) keeps account-scoped compressed/encrypted payloads and crash-recovery
 drafts in IndexedDB, outside synced note rows. Immutable captures use separate outbox
 transactions on the small `note-history` control collection, so coalescing a live content
-save never removes a historical checkpoint. Startup reconciles staged jobs with the outbox.
-Original restores are freshness-checked online requests, not optimistic outbox mutations;
-cached versions can be copied offline. Sign-out deletes the history store for that account.
+save never removes a historical checkpoint. Startup, and a tab that takes the outbox over,
+reconcile staged jobs with the outbox. Original restores are freshness-checked online requests,
+not optimistic outbox mutations; cached versions can be copied offline. Sign-out deletes the
+history store for that account.
