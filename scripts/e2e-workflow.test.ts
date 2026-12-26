@@ -17,6 +17,13 @@ test('inputs only reach the shell through the environment', () => {
   for (const line of lines) assert.match(line, /^(run-name| {2}[A-Z]+): /, line);
 });
 
+test('a machine runs as many tests at once as a CI shard', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const shard = ci.match(/dev\.sh e2e --project=\$PROJECT --shard=.* --workers=(\d+)$/m)?.[1];
+  assert.ok(shard);
+  assert.equal(workflow.match(/^ {2}WORKERS: (\d+)$/m)?.[1], shard);
+});
+
 test('no job takes a name that CI, a release or branch protection looks for', () => {
   const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const jobs = (text: string) => {
