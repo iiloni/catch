@@ -34,7 +34,7 @@ const jsonBodyLimit = bodyLimit({
 });
 
 /** Uploads stream to disk under limits of their own. */
-function isStreamedUpload(method: string, path: string) {
+export function isStreamedUpload(method: string, path: string) {
   return (
     (method === 'PUT' && /^\/api\/attachments\/[^/]+\/content$/.test(path)) ||
     (method === 'POST' && path === '/api/admin/backups/upload')
