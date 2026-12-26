@@ -266,6 +266,7 @@ test('pickers make a new tag and assign it without leaving the note', async ({
   await noteToolbar(page).getByRole('button', { name: 'Tags', exact: true }).click();
   await expect(dialog.getByRole('region', { name: 'Tags' }).getByRole('button')).toHaveCount(2);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(dialog).toBeHidden();
   await reloadApp(page);
   await expect(card(page, 'Tagged here')).toHaveAttribute('data-note-color', 'blue');
   await expect(
@@ -545,6 +546,7 @@ test('nested primary tags, secondary selection, recoloring and deletion work on 
   await noteToolbar(page).getByRole('button', { name: 'Tags', exact: true }).click();
   await expect(dialog.getByRole('region', { name: 'Tags' }).getByRole('button')).toHaveCount(2);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(dialog).toBeHidden();
   // Optimistic changes can appear before their outbox entry is durable. Forced page
   // loads must wait for storage so both the assignments and deletion survive them.
   const waitForStoredWrites = () =>

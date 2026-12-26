@@ -1041,6 +1041,8 @@ for (const kind of ['ordinary', 'vault'] as const)
     await expectEachOnce();
     await history.getByRole('button', { name: 'Back to note' }).click();
     await edited.getByRole('button', { name: 'Close', exact: true }).click();
+    // Closing goes back in the browser's history, which would abort a reload.
+    await expect(edited).toBeHidden();
     if (kind === 'vault') await tab.getByRole('button', { name: 'Leave the vault' }).click();
     // What is still on the device is looked at again as the app starts.
     await reloadApp(tab);

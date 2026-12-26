@@ -200,6 +200,7 @@ test('Keep attachments fill the catalog without inline blocks and reimports pres
   }));
   const noteId = new URL(page.url()).searchParams.get('note');
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
   // Simulate a later edit: re-importing must not replace this content.
   await page.request.patch(`/api/notes/${noteId}`, {
     headers,
@@ -251,6 +252,7 @@ test('Keep attachments fill the catalog without inline blocks and reimports pres
   await page.getByRole('menuitem', { name: 'Remove attachment' }).click();
   await expect(media.getByRole('listitem')).toHaveCount(1);
   await page.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
   // A note consisting only of media was retained.
   await expect(
     page.locator('article').filter({ has: page.getByRole('img', { name: 'only.png' }) }),

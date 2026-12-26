@@ -1090,6 +1090,7 @@ test('pinned deck notes lead their column and unpinning restores their position'
 
   const dialog = await noteAction(page, 'One', 'Pin');
   await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeHidden();
   await expect.poll(order).toEqual(['One', 'Three', 'Two']);
   await reloadApp(page);
   await expect.poll(order).toEqual(['One', 'Three', 'Two']);
