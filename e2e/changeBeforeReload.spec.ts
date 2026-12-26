@@ -67,7 +67,8 @@ test('text typed in a note right before a reload is kept', async ({ page }) => {
   await page.keyboard.type(' for two');
   await expect(dialog.getByText('Shopping for two')).toBeVisible();
   await page.evaluate(keepBusy);
-  await reloadApp(page);
+  // Not `reloadApp`: the phone layout opens straight into the note, which is outside the app's root.
+  await page.reload();
   await expect(page.getByText('Shopping for two').first()).toBeVisible({
     timeout: APP_LOAD_TIMEOUT,
   });

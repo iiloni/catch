@@ -167,9 +167,15 @@ once the page has heard that this worked, after every earlier transaction on the
 if the page goes away first. A page that is busy drawing hears late, so a reload, a closed tab or the
 end of the app just after a change could lose it. Every transaction on the outbox is therefore
 committed as it is made (`commitNow` in `lib/localStore.ts`). So are the reads, since changes wait
-behind them. That also keeps what was typed in the last half second: the editor saves it as the page is
-hidden, which a reload does first, and the page never hears of that save. There are exceptions:
+behind them.
 
+The editor saves half a second after the last key, so what was typed since is stored only as the page
+goes. A write asked for as a reload hides the page can still be dropped, however it is committed: the
+next page can start some 10 ms later. So `useNoteAutosave` saves on `beforeunload`, for which the browser
+waits before it leaves. Hiding the page saves too, since a phone that puts the app away gives no
+other sign. There are exceptions:
+
+- What was typed in the last half second goes if the browser or the app is killed without either event.
 - A tab without the outbox stores nothing, and one that is just reading or taking it over stores a
   change only once it has read what was left there.
 - A change made while the account signs out in another tab waits until that is settled.

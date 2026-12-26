@@ -107,6 +107,13 @@ export function useNoteAutosave(noteId: string) {
     document.addEventListener('visibilitychange', background);
     return () => document.removeEventListener('visibilitychange', background);
   }, [flush, noteId]);
+  // A reload hides the page only in its last moment, and the browser can drop a write asked for then,
+  // even one that is committed at once. It waits for this before it starts to leave.
+  useEffect(() => {
+    const leaving = () => void attempt().catch(() => {});
+    window.addEventListener('beforeunload', leaving);
+    return () => window.removeEventListener('beforeunload', leaving);
+  }, [attempt]);
 
   const cancel = useCallback(() => {
     window.clearTimeout(timer.current);
