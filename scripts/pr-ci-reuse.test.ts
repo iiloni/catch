@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { e2eJobs, requiredJobs, reusableMainRun, reusablePrRun } from './pr-ci-reuse.ts';
 
@@ -347,6 +348,14 @@ test('main reuses a spec-only run only when its one spec job passed', async () =
   assert.equal(await reuse(result(second)), null);
   assert.equal(await reuse(result(name), result(second)), null);
   assert.equal(await reuse(result(name), result(name)), null);
+});
+
+test("the spec job's name and matrix in ci.yml give the name main looks for", () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const job = workflow.match(/^ {2}e2e-selected:\n(?:(?: {4}.*)?\n)+/m)?.[0] ?? '';
+  // A different name or matrix must change `selectedJob` too, or main reruns every spec-only merge.
+  assert.match(job, /^ {4}name: changed E2E specs$/m);
+  assert.match(job, /^ {4}strategy:\n {6}matrix:\n {8}shard: \[1\]\n {4}\S/m);
 });
 
 test('even a successful full gate must prove a complete test run on the merge commit', async () => {
