@@ -433,6 +433,21 @@ describe('several accounts on one device', () => {
       expect(auth.basePath()).toBe('/u/1');
     });
 
+    // Browsers read a backslash as a slash, and skip tabs and line breaks.
+    const starts = ['//', '///', '\\\\', '/\\', '/\t/', '\n//', '\r\n/\t/'];
+    it.each(starts)('stays on this site when a page’s path starts with %j', async (start) => {
+      const host = (path: string) =>
+        new URL(auth.accountPath(user.id, path), 'https://catch.example').host;
+      const paths = [`${start}elsewhere`, `/u/1${start}elsewhere`];
+      signIn('first-token');
+      await load();
+      expect(paths.map(host)).toEqual(['catch.example', 'catch.example']);
+      signIn('second-token', other);
+      expect(paths.map(host)).toEqual(['catch.example', 'catch.example']);
+      mocks.native.mockReturnValue(true);
+      expect(paths.map(host)).toEqual(['catch.example', 'catch.example']);
+    });
+
     it('asks to sign in for an address that names nobody signed in', async () => {
       await signInBoth();
       window.history.replaceState(null, '', '/u/7/archive?note=abc');

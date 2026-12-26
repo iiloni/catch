@@ -89,11 +89,13 @@ const prefixFor = (userId: string) => `/u/${accountNumbers()[userId]}`;
  * and addresses stay as they always were.
  */
 export function accountPath(userId: string, path = '/') {
-  if (!numbersAddresses()) return path;
+  const numbered = numbersAddresses();
   // A destination kept from another account's address goes to this one's.
-  const plain = path.replace(NUMBERED, '') || '/';
-  const rest = plain.startsWith('/') ? plain : `/${plain}`;
-  return getAccounts().length > 1 ? prefixFor(userId) + rest : rest;
+  const plain = numbered ? path.replace(NUMBERED, '') : path;
+  // Exactly one leading slash, so that the address stays on this site. Browsers read a backslash
+  // as a slash and skip tabs and line breaks.
+  const rest = `/${plain.replace(/^[/\\\t\r\n]+/, '')}`;
+  return numbered && getAccounts().length > 1 ? prefixFor(userId) + rest : rest;
 }
 
 /**
