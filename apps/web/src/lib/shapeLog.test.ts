@@ -207,6 +207,90 @@ it('saves all that streamed while the device was read again, in a page that stay
   await vi.waitFor(() => expect(saved()).toEqual({ text: 'new', offset: '20_0' }));
 });
 
+/** The taken writes of this device, which outlive its pages. */
+function keptWrites() {
+  const kept = new Map<string, string>();
+  const store: TakenStore = {
+    take: async (id, value) => void kept.set(id, value),
+    all: async () => [...kept].map(([id, value]) => ({ id, value })),
+    get: async (id) => kept.get(id) ?? null,
+    forget: async (id, value) => {
+      if (value === undefined || kept.get(id) === value) kept.delete(id);
+    },
+  };
+  const on = ({ logs, collection, local }: Awaited<ReturnType<typeof openPage>>) => {
+    const writes = new TakenWrites(
+      logs,
+      { notes: collection as never },
+      { store, rows: local.rows },
+    );
+    /** The server takes a change to the note as this transaction. */
+    const take = async (text: string, txid: number, type = 'update') => {
+      const mutation = {
+        type,
+        key: 'a',
+        globalKey: 'KEY::notes/a',
+        modified: { id: 'a', text },
+        original: { id: 'a', text: 'old' },
+        changes: { text },
+        collection,
+        optimistic: true,
+        mutationId: '',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      } as unknown as PendingMutation;
+      const sentAt = await writes.placeOf('notes');
+      await writes.take('w', [{ mutation, txid, sentAt }]);
+      writes.show('w');
+    };
+    return { writes, take };
+  };
+  return { kept, on };
+}
+/** An answer that arrives when it is let. */
+function later(response: Response) {
+  let arrive = () => {};
+  const waiting = new Promise<Response>((resolve) => {
+    arrive = () => resolve(response);
+  });
+  return { waiting: waiting as unknown as Response, arrive };
+}
+
+describe('a note the server took before the first snapshot came', () => {
+  /** Electric's first answer. It has the transactions before this one. */
+  const snapshot = (next: string, rows: Row[]) => {
+    const end = { control: 'snapshot-end', xmin: next, xmax: next, xip_list: [] };
+    const messages = [
+      ...rows.map((value) => ({ key: value.id, value, headers: { operation: 'insert' } })),
+      { headers: end },
+      { headers: { control: 'up-to-date' } },
+    ];
+    const { headers } = answer('0_0', [], 'insert');
+    // The client takes an answer with the cursor of an earlier one for the browser's cached copy.
+    headers.set('electric-cursor', next);
+    return new Response(JSON.stringify(messages), { headers });
+  };
+
+  it.each([
+    ['stays until it streams when that is from before it', '7', [], 1],
+    ['is left to the rows when that has it', '8', [{ id: 'a', text: 'newer' }], 0],
+  ])('%s', async (_, next, rows, left) => {
+    const { kept, on } = keptWrites();
+    const first = later(snapshot(next, rows));
+    const page = await openPage([first.waiting]);
+    await on(page).take('mine', 7, 'insert');
+    expect(JSON.parse(kept.get('w') ?? '').sent[0].sentAt).toBeNull();
+    expect(page.collection.get('a')?.text).toBe('mine');
+    first.arrive();
+    await vi.waitFor(() => expect(page.collection.status).toBe('ready'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(page.collection.get('a')?.text).toBe(rows[0]?.text ?? 'mine');
+    expect(kept.size).toBe(left);
+    if (left)
+      expect(JSON.parse(kept.get('w') ?? '').sent[0].sentAt).toMatchObject({ handle: 'log' });
+  });
+});
+
 describe('rows an older build saved', () => {
   /** A device with a note, whose offset says nothing of what may be missing before it. */
   async function visited() {
@@ -220,61 +304,12 @@ describe('rows an older build saved', () => {
       ?.mark;
   const text = (page: Awaited<ReturnType<typeof openPage>>) => page.collection.get('a')?.text;
 
-  /** The taken writes of this device, which outlive its pages. */
-  function keptWrites() {
-    const kept = new Map<string, string>();
-    const store: TakenStore = {
-      take: async (id, value) => void kept.set(id, value),
-      all: async () => [...kept].map(([id, value]) => ({ id, value })),
-      get: async (id) => kept.get(id) ?? null,
-      forget: async (id, value) => {
-        if (value === undefined || kept.get(id) === value) kept.delete(id);
-      },
-    };
-    const on = ({ logs, collection, local }: Awaited<ReturnType<typeof openPage>>) => {
-      const writes = new TakenWrites(
-        logs,
-        { notes: collection as never },
-        { store, rows: local.rows },
-      );
-      /** The server takes an edit of the note as this transaction. */
-      const take = async (text: string, txid: number) => {
-        const mutation = {
-          type: 'update',
-          key: 'a',
-          globalKey: 'KEY::notes/a',
-          modified: { id: 'a', text },
-          original: { id: 'a', text: 'old' },
-          changes: { text },
-          collection,
-          optimistic: true,
-          mutationId: '',
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        } as unknown as PendingMutation;
-        const sentAt = await writes.placeOf('notes');
-        await writes.take('w', [{ mutation, txid, sentAt }]);
-        writes.show('w');
-      };
-      return { writes, take };
-    };
-    return { kept, on };
-  }
   /** Every text of the note that the page shows from here on. */
   function watchText(page: Awaited<ReturnType<typeof openPage>>) {
     const shown = new Set([text(page)]);
     page.collection.subscribeChanges(() => shown.add(text(page)));
     return shown;
   }
-  /** An answer that arrives when it is let. */
-  function later(response: Response) {
-    let arrive = () => {};
-    const waiting = new Promise<Response>((resolve) => {
-      arrive = () => resolve(response);
-    });
-    return { waiting: waiting as unknown as Response, arrive };
-  }
-
   it('stay on screen until a snapshot replaces them, from which the next page goes on', async () => {
     await visited();
     const snapshot = later(answer('10_0', [{ id: 'a', text: 'newer' }], 'insert'));

@@ -86,7 +86,8 @@ takes a full snapshot, and the saved rows show until that has arrived whole and 
 one SQLite transaction with its marked offset. Offline, or if the page closes or a save fails before
 then, the rows and the unmarked offset stay as they were and the next start tries again. An open tab
 goes on saving to such rows, without a mark. The outbox is another database and is not touched. Taken
-writes still find where the saved rows are in the log, as the reset names it (`savedAt`).
+writes still find where the saved rows are in the log, as the reset names it (`savedAt`). The
+reset that Electric's collection saves when a log is given up on names it too.
 
 The mark is one more field of Electric's resume state, which older builds and Electric ignore, so no
 `schemaVersion` changes and going back to an older build works. Coming back from one downloads again
@@ -151,20 +152,31 @@ It must not cover anything newer than itself. Electric's log is in the order of 
 the device had read of it before it sent the write is older. The record holds that place
 (`sentAt`), the further of what this tab had streamed and what any tab had saved, which moves along with the stream until the write's own transaction arrives. A page
 shows a write that an earlier one left only when its saved rows are in the same log and no further
-along than that. If that cannot be told, the server's row stands and the record is dropped. Only a
-device database that fails or is slow to answer leaves it for later. Electric does not stream a
+along than that. A device database that fails or is slow to answer leaves it for later. Electric does not stream a
 transaction that changed nothing, so such a write never arrives: it ends when a later write to the same
 row does, and otherwise 30 seconds after the stream has caught up. Shown are the fields the request
 set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the
 record holds only what is sealed. A change the server makes along with another, such as a deleted
 tag leaving its notes, may not happen there, so it shows only until the stream goes on.
 
+The place is not known (`sentAt` is null) for a write sent before the device has read anything, as
+right after signing in. It is not held up for that. The first snapshot settles it: Electric says
+which transactions a snapshot has, so the page forgets the write if it is in there, and otherwise
+gives it the snapshot's place once that is saved, since it is newer. A log that starts again is read
+the same way. A page that finds a record whose place among the saved rows is not known goes by the
+row. One that is not there shows, so that a new note does not vanish before the first sync. One that is
+there stands, since it may be newer than the write, and the record is dropped. That takes rows saved
+in the meantime, by another tab or by a page that closed before it could note the place, and an edit
+can then be off the screen until the device syncs. Had the row been deleted for good in those
+moments, it would show until the stream has caught up without it. Earlier builds kept the same null and dropped the record as they opened. Those left on a device are
+read by these rules, and an older build still reads what this one saves.
+
 A queued write holds the whole row as its page had it, so it also gets the fields a taken one set,
 on the device too. When the server refuses it, those are what its row goes back to. Taken
 writes do not count as unsynced changes when signing out, which deletes them with the account's
 outbox. Neither they nor queued writes are
-stored once an account is signing out, since that could make its deleted outbox anew. If a sign-out is cut short after it deleted the rows, a record that is left has no rows it
-fits, and is dropped.
+stored once an account is signing out, since that could make its deleted outbox anew. If a sign-out is cut short after it deleted the rows, a record that is left is seen only by
+the same user, whose first sync settles it.
 
 **Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401
 waits for the user to sign in again (the indicator offers it; the device keeps its data and
