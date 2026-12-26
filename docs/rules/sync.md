@@ -62,6 +62,9 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
   `src/lib/outboxLeader.ts` (which wraps two private methods of the outbox library),
   `src/lib/takenWrites.ts` and `src/lib/shapeLog.ts` (which draw over its synced rows and wrap its
   sync) and route files so upgrades stay contained.
+- Tabs take turns with the database's files, a burst of statements at a time (ADR 0007). An upgrade of
+  `@tanstack/browser-db-sqlite-persistence` must keep what `patches/` changes in its worker:
+  `e2e/shared-database.spec.ts` checks it. Run that in Firefox too.
 - A new collection takes its shape's options from `streamOf`, which has a stream that failed try again
   (`shapeRetry.ts`, ADR 0007). Only a connection, the compatibility check or a stream that was away
   itself may call `tryAgainSoon`: a table that syncs must not hurry one that keeps failing.
