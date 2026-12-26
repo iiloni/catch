@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  absentAttachments,
   DATABASE,
   extractAttachments,
   extractFile,
@@ -147,10 +148,12 @@ describe('backup archives', () => {
     await rm(join(attachments, PHOTO));
     await writeFile(join(attachments, 'newer-file'), 'uploaded since');
 
-    expect(await extractAttachments(archive, attachments)).toBe(1);
+    const absent = await absentAttachments(archive, attachments);
+    expect(absent).toEqual([{ id: PHOTO, size: 11 }]);
+    await extractAttachments(archive, absent, attachments);
     expect(await readFile(join(attachments, PHOTO), 'utf8')).toBe('photo bytes');
     expect(await readFile(join(attachments, 'newer-file'), 'utf8')).toBe('uploaded since');
-    expect(await extractAttachments(archive, attachments)).toBe(0);
+    expect(await absentAttachments(archive, attachments)).toEqual([]);
 
     const dump = join(dir, 'restored.dump');
     await extractFile(archive, DATABASE, dump);

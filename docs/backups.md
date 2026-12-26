@@ -72,9 +72,13 @@ anyone else.
 - **Back up** makes a full backup while the server keeps running.
 - Each backup's menu has **Download**, **Restore** and **Delete**.
 - **Add a backup file** uploads a backup kept elsewhere. The server checks every file in it
-  against the manifest before listing it.
+  against the manifest before listing it. An upload may take an hour; one that needs longer goes
+  in from the host with `backup.sh import`.
 - **Automatic backups** runs one every day at a time you pick, and keeps the newest few.
-  A server that was off at that time backs up when it next starts.
+  A server that was off at that time backs up when it next starts, also when that is after
+  midnight. One that fails is reported, and tried again the next day.
+
+Backups and uploads leave 32 MB of the disk free, because it is often the database's too.
 
 ### What a restore does
 
@@ -85,12 +89,43 @@ copy of one signs nobody in, and a restore leaves people to sign in again.
 1. The backup is checked against its checksums. Nothing changes if it is damaged, was made
    by a newer Catch than the one running, or if the server's database has itself been
    migrated by a newer Catch.
-2. The database as it is now is saved as a `pre-restore` backup. Restore that one to undo.
+2. The backup is loaded into a temporary database and migrated there. One that does not load, or
+   whose tables do not match, stops here.
 3. Attachment files in the backup that the server lacks are added. Files are never removed.
-4. The database is replaced in one transaction. Until it commits, the server answers every
-   request with `503` and clients wait and retry.
-5. Every device syncs again on its own. The admin who started the restore stays signed in
+4. The database as it is now is saved as a `pre-restore` backup. Restore that one to undo. Older
+   ones are removed only once the restore has worked.
+5. The database is replaced in one transaction. From the first step until it commits, the server
+   answers every request with `503` and clients wait and retry.
+6. Every device syncs again on its own. The admin who started the restore stays signed in
    (if their account is in the backup); everyone else signs in again.
+
+If the server is stopped halfway, the data is as it was before, or all of the backup's. The next
+start removes the temporary database, and the files in `.tmp/` go within hours. After a kill
+Postgres can take a minute to let go of the tables, and Catch waits for that when it starts.
+
+A restore needs free space for a while: seven to eight times the size of the database, plus the
+attachments that the server lacks. It does not start without that, and stops before it has
+changed anything if the backup turns out to need more than there is.
+
+Postgres takes most of that room, on its own disk. The server asks Postgres which machine and disk
+it is on, and counts its share there if the backups or the attachments are on that disk too. If
+neither is, for example with Postgres on another machine, only the files written on this side
+count: about four times the size of the database at most. Whether Postgres has room for the rest,
+about 5.5 times, is then for you to check. The server can only find out as a superuser, like the
+database user of the supplied Compose file, and with the data and the backups on ordinary disks
+rather than network shares. Otherwise it takes Postgres to be on the disk with the backups.
+
+About half of that is not copies of the data but Postgres's log (`pg_wal`), which it keeps until
+Electric has read it, and what it sets aside for Electric (`pg_replslot`). Measured with Postgres 17
+and Electric 1.8.1, on databases of 50 to 150 MB of short notes, long notes and sealed data, a
+restore took at most 5.0 to 5.4 times the size of the database, besides the backup's own dump and
+the safety backup. It asks for 6 times, plus those two.
+
+**Restore only files you trust.** A backup holds SQL, which the restore runs. With the database
+user of the supplied Compose file, a superuser, it runs as a temporary user without rights over
+the live database. With a database user of your own that is not a superuser, it runs with that
+user's rights, and a file written to do harm could change or destroy the live database before
+anything is checked.
 
 A backup from an older Catch is migrated to the current schema as it is restored. One made
 before sessions were left out restores without them.
@@ -101,8 +136,12 @@ server; the result says how many.
 
 When a new version starts, it backs up the database **before** running its migrations, into
 an `update` backup. This happens inside the server, so it covers `docker compose pull`, an
-automatic updater and `update.sh` alike. If the backup cannot be made, the server does not
+automatic updater and `update.sh` alike. An update that cannot start gets one backup a day,
+however often the server restarts. If the backup cannot be made, the server does not
 migrate and does not start; the log says why. `UPDATE_BACKUPS=false` turns this off.
+
+A table that something else keeps locked for a minute fails any backup or restore, rather than
+holding it up for good.
 
 A migration cannot be reverted by going back to the older image alone. The `update` backup
 is the way back (see [Going back after a bad update](#going-back-after-a-bad-update)).

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
+import { open, readdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -36,6 +36,8 @@ export const databaseInfoSchema = z.object({
   users: z.number().int().nonnegative(),
   notes: z.number().int().nonnegative(),
   attachments: z.number().int().nonnegative(),
+  /** Its size on disk in bytes, indexes included. Missing from earlier releases' backups. */
+  size: z.number().int().nonnegative().optional(),
 });
 export type DatabaseInfo = z.infer<typeof databaseInfoSchema>;
 
@@ -245,21 +247,30 @@ export async function extractFile(
 }
 
 /**
- * Puts a backup's attachment files back, skipping ones already here: an attachment's bytes
- * never change once uploaded. Files the backup does not hold are left alone, so the
- * database from before the restore still has its files.
+ * A backup's attachment files that are not here yet: an attachment's bytes never change once
+ * uploaded, so one that is needs nothing.
  */
-export async function extractAttachments(archive: Archive, dir: string) {
-  await mkdir(dir, { recursive: true });
-  let restored = 0;
-  for (const [name, file] of Object.entries(archive.manifest.files)) {
+export async function absentAttachments(archive: Archive, dir: string): Promise<AttachmentFile[]> {
+  const absent: AttachmentFile[] = [];
+  for (const [name, { size }] of Object.entries(archive.manifest.files)) {
     const id = ATTACHMENT_MEMBER.exec(name)?.[1];
     if (!id) continue;
-    const destination = join(dir, id);
-    const existing = await stat(destination).catch(() => null);
-    if (existing?.isFile() && existing.size === file.size) continue;
-    await extractFile(archive, name, destination, 0o644);
-    restored += 1;
+    const existing = await stat(join(dir, id)).catch(() => null);
+    if (!existing?.isFile() || existing.size !== size) absent.push({ id, size });
   }
-  return restored;
+  return absent;
+}
+
+/**
+ * Puts attachment files of a backup back. Files the backup does not hold are left alone, so
+ * the database from before the restore still has its files.
+ */
+export async function extractAttachments(
+  archive: Archive,
+  files: readonly AttachmentFile[],
+  dir: string,
+) {
+  for (const { id } of files) {
+    await extractFile(archive, `attachments/${id}`, join(dir, id), 0o644);
+  }
 }

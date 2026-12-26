@@ -1,22 +1,21 @@
 import { createFileRoute, Navigate, Outlet, redirect } from '@tanstack/react-router';
-import { hasAdminRole } from '@/lib/admin';
+import { hasAdminRole, useAdminPage } from '@/lib/admin';
 import { authClient } from '@/lib/auth';
 
 export const Route = createFileRoute('/_app/settings/admin')({
   beforeLoad: async () => {
     const session = await authClient.getSession().catch(() => null);
-    if (!hasAdminRole(session?.data?.user)) {
-      throw redirect({ to: '/settings/general', replace: true });
-    }
+    if (hasAdminRole(session?.data?.user)) return { unconfirmed: false };
+    // The answer to everyone during a restore, whose end an admin may have opened this to see.
+    if (session?.error?.status === 503) return { unconfirmed: true };
+    throw redirect({ to: '/settings/general', replace: true });
   },
   component: AdminSettings,
 });
 
 function AdminSettings() {
-  const { data, error, isPending } = authClient.useSession();
-  if (isPending) return null;
-  if (error || !hasAdminRole(data?.user)) {
-    return <Navigate to="/settings/general" replace />;
-  }
+  const page = useAdminPage(Route.useRouteContext().unconfirmed);
+  if (page === 'pending') return null;
+  if (page === 'closed') return <Navigate to="/settings/general" replace />;
   return <Outlet />;
 }
