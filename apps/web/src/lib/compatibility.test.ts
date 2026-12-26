@@ -122,6 +122,166 @@ describe('client compatibility transport', () => {
     await assertion;
   });
 
+  describe('says that the server is back', () => {
+    const NOTES = 'https://catch.example/api/shapes/notes';
+    const TAGS = 'https://catch.example/api/shapes/tags';
+    type Answer = () => Promise<Response>;
+    const noAnswer: Answer = () => Promise.reject(new TypeError('Failed to fetch'));
+    const serverError: Answer = async () => json({ error: 'No database' }, 500);
+    const works: Answer = async () => rows();
+    const checked: Answer = async () => json(compatible);
+
+    /** What answers the check and each table's requests from now on, and who hears of a return. */
+    async function listen() {
+      const { compatibleShapeFetch, onServerBack } = await import('./compatibility');
+      const answers: Record<'check' | 'notes' | 'tags', Answer> = {
+        check: checked,
+        notes: works,
+        tags: works,
+      };
+      fetcher.mockImplementation((url: string) => {
+        if (url.endsWith('/compatibility')) return answers.check();
+        return url.startsWith(NOTES) ? answers.notes() : answers.tags();
+      });
+      const back = vi.fn();
+      const stop = onServerBack(back);
+      const ask = (url: string) => compatibleShapeFetch(url).catch(() => {});
+      return { answers, back, stop, ask };
+    }
+
+    it('once it answers the check, though it holds the tables’ requests', async () => {
+      const { answers, back, stop, ask } = await listen();
+      await ask(NOTES);
+      expect(back).not.toHaveBeenCalled();
+      Object.assign(answers, { check: noAnswer, notes: noAnswer, tags: noAnswer });
+      for (let tries = 0; tries < 3; tries += 1) await Promise.all([ask(NOTES), ask(TAGS)]);
+      expect(back).not.toHaveBeenCalled();
+
+      answers.check = checked;
+      let answer = (_: Response) => {};
+      answers.notes = () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        });
+      const held = ask(NOTES);
+      await vi.waitFor(() => expect(back).toHaveBeenCalledOnce());
+      // Not again for each table that gets through after that.
+      answer(rows());
+      await held;
+      answers.tags = works;
+      await ask(TAGS);
+      expect(back).toHaveBeenCalledOnce();
+
+      stop();
+      Object.assign(answers, { check: noAnswer, notes: noAnswer });
+      await ask(NOTES);
+      Object.assign(answers, { check: checked, notes: works });
+      await ask(NOTES);
+      expect(back).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['no answer', noAnswer],
+      ['an error of the server', serverError],
+      ['an answer of a proxy', async () => new Response('Bad gateway', { status: 502 })],
+      ['a sign-in page', async () => new Response('<h1>Sign in</h1>')],
+    ])('once a table gets through after %s, though the check worked', async (_, failure) => {
+      const { answers, back, ask } = await listen();
+      Object.assign(answers, { notes: failure, tags: failure });
+      // Each request of a table has another place in its log.
+      for (let tries = 0; tries < 3; tries += 1)
+        await Promise.all([ask(`${NOTES}?offset=${tries}_0`), ask(TAGS)]);
+      expect(back).not.toHaveBeenCalled();
+      Object.assign(answers, { notes: works, tags: works });
+      await Promise.all([ask(`${NOTES}?offset=3_0`), ask(TAGS)]);
+      await ask(NOTES);
+      expect(back).toHaveBeenCalledOnce();
+    });
+
+    it('again when a table that failed as the check returned gets through', async () => {
+      const { answers, back, ask } = await listen();
+      answers.check = noAnswer;
+      await ask(NOTES);
+      // The server answers before its database does.
+      Object.assign(answers, { check: checked, notes: serverError });
+      await ask(NOTES);
+      expect(back).toHaveBeenCalledOnce();
+      answers.notes = works;
+      await ask(NOTES);
+      expect(back).toHaveBeenCalledTimes(2);
+    });
+
+    it('again when a table that failed while the check was asked gets through', async () => {
+      const { answers, back, ask } = await listen();
+      const { checkCompatibility } = await import('./compatibility');
+      let lose = () => {};
+      answers.notes = () =>
+        new Promise((_, reject) => {
+          lose = () => reject(new TypeError('Failed to fetch'));
+        });
+      const held = ask(NOTES);
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+      answers.check = noAnswer;
+      await checkCompatibility(true).catch(() => {});
+      let answer = () => {};
+      answers.check = () =>
+        new Promise((resolve) => {
+          answer = () => resolve(json(compatible));
+        });
+      const check = checkCompatibility(true);
+      lose();
+      await held;
+      answer();
+      await check;
+      expect(back).toHaveBeenCalledOnce();
+      answers.notes = works;
+      await ask(NOTES);
+      expect(back).toHaveBeenCalledTimes(2);
+    });
+
+    it('at most every 30 seconds over tables that fail now and then, but in the end', async () => {
+      vi.useFakeTimers();
+      const { answers, back, ask } = await listen();
+      for (let second = 0; second < 60; second += 1) {
+        answers.notes = second % 2 === 0 ? serverError : works;
+        answers.tags = second % 2 === 0 ? works : serverError;
+        await Promise.all([ask(NOTES), ask(TAGS)]);
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      expect(back).toHaveBeenCalledTimes(2);
+      Object.assign(answers, { notes: works, tags: works });
+      await Promise.all([ask(NOTES), ask(TAGS)]);
+      expect(back).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(30_000);
+      for (let tries = 0; tries < 3; tries += 1) await Promise.all([ask(NOTES), ask(TAGS)]);
+      expect(back).toHaveBeenCalledTimes(3);
+    });
+
+    it('never over a table that syncs while another keeps failing', async () => {
+      const { answers, back, ask } = await listen();
+      answers.tags = noAnswer;
+      for (let tries = 0; tries < 5; tries += 1) {
+        await ask(TAGS);
+        await ask(NOTES);
+      }
+      expect(back).not.toHaveBeenCalled();
+    });
+
+    it('never over a request that Electric called off', async () => {
+      const { answers, back, ask } = await listen();
+      const { compatibleShapeFetch } = await import('./compatibility');
+      const controller = new AbortController();
+      answers.notes = async () => {
+        controller.abort();
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      };
+      await compatibleShapeFetch(NOTES, { signal: controller.signal }).catch(() => {});
+      answers.notes = works;
+      await ask(NOTES);
+      expect(back).not.toHaveBeenCalled();
+    });
+  });
+
   it('coalesces bootstrap checks and declares its protocol without losing auth headers', async () => {
     fetcher.mockImplementation(async (url: string) =>
       json(url.endsWith('/compatibility') ? compatible : {}),

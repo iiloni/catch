@@ -8,6 +8,7 @@ A map of how changes are kept and sent, and how files and whole sets of notes co
 Decision: ADR 0007; rules: [sync.md](../rules/sync.md). Start in `lib/collections.ts`, which defines
 the collections and sends each queued write (`pushWrites`). Around it, `lib/shapeLog.ts` follows how
 far each collection's stream has read, `lib/shapeRetry.ts` says when one that failed tries again,
+`lib/compatibility.ts` tells when the server is back, which has the outbox send what waits,
 `lib/localStore.ts` keeps the rows and the outbox on the device, `lib/outboxLeader.ts` picks the tab
 that has the outbox and corrects its queued writes,
 `lib/blockedWrites.ts` and `lib/discardBlocked.ts` hold and discard what a proxy refuses, and
