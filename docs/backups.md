@@ -109,8 +109,9 @@ attachments that the server lacks. It does not start without that, and stops bef
 changed anything if the backup turns out to need more than there is.
 
 Backups made by v0.8.8 and older do not say how large their database is. A restore of one starts with
-less room, about six times the size of the backup's `database.dump`, and measures the data as it
-loads. It stops as soon as the rest would not fit.
+less room: seven times the size of the backup's `database.dump`, plus the size of the server's
+database now and the attachments that it lacks. It measures the data as it loads, and stops as soon
+as the rest would not fit.
 
 Postgres takes most of that room, on its own disk. The server asks Postgres which machine and disk
 it is on, and counts its share there if the backups or the attachments are on that disk too. If

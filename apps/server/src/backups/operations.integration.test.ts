@@ -762,7 +762,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       least = Math.min(least, left);
       return { bavail: left, bsize: 1 } as never;
     });
-    await expect(restoreBackup(config, path)).rejects.toThrow(/MB of free space/);
+    await expect(restoreBackup(config, path)).rejects.toThrow(/more than \d+ MB of free space/);
     expect(least).toBeGreaterThan(live);
     expect(await scratch()).toEqual([]);
     expect(await safetyBackups()).toEqual([]);
@@ -888,11 +888,34 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       const now = new Date('2026-10-05T08:00:00Z');
       await finishUpdate(unnamed, now);
       expect(JSON.parse(await readFile(at('update.json'), 'utf8'))).toEqual({
-        version: null,
+        version: 'unreleased',
         made: null,
         finishedAt: now.toISOString(),
       });
     });
+
+    it('makes one a day also for an image without a release, after one that had it', async () => {
+      await writeFile(at('.last-version'), '0.8.8\n');
+      const unreleased = { ...config, appVersion: null };
+      await finishUpdate(unreleased);
+      const [latest] = await sql`
+        DELETE FROM drizzle.__drizzle_migrations
+        WHERE created_at = (SELECT max(created_at) FROM drizzle.__drizzle_migrations)
+        RETURNING hash, created_at`;
+      try {
+        expect(await backUpBeforeUpdate(unreleased, 9, Date.now() + 1000)).toMatch(/-update/);
+        expect(await backUpBeforeUpdate(unreleased, 9, hours(5))).toBeNull();
+        // That release ran again in between.
+        await writeFile(at('.last-version'), '0.8.8\n');
+        expect(await backUpBeforeUpdate(unreleased, 9, hours(5))).toMatch(/-update/);
+      } finally {
+        await sql`INSERT INTO drizzle.__drizzle_migrations (hash, created_at)
+          VALUES (${latest!.hash}, ${latest!.created_at})`;
+      }
+      // A release that comes after it is another version.
+      await finishUpdate(unreleased, new Date(Date.now() + 1000));
+      expect(await backUpBeforeUpdate(config, 9)).toMatch(/-update/);
+    }, 60_000);
 
     it('takes the one that the update script has just made, once', async () => {
       const [latest] = await sql`

@@ -19,6 +19,8 @@ import {
  * so that going back to one of those and forward again counts as the updates they are.
  */
 const LAST_VERSION = '.last-version';
+/** What an image without a release notes there, so that a release after it is seen to have run. */
+const UNRELEASED = 'unreleased';
 const STATE = 'update.json';
 // `scripts/update.sh` backs up just before it replaces the server, which should not add a second
 // backup of the same data.
@@ -27,7 +29,7 @@ const FRESH_MS = 15 * 60 * 1000;
 const RETRY_MS = 24 * 60 * 60 * 1000;
 
 const stateSchema = z.object({
-  /** The release that did the last update, or null for an image without one. */
+  /** What that file said when the last update was done, or null when that is not known. */
   version: z.string().nullable().default(null),
   /** The backup made before the update under way, and what that update is. */
   made: z.object({ name: z.string(), update: z.string() }).nullable(),
@@ -132,14 +134,11 @@ export async function backUpBeforeUpdate(config: BackupConfig, keep: number, now
  * without a release's version nothing else tells one that migrated from one that did not.
  */
 export async function finishUpdate(config: BackupConfig, now = new Date()) {
-  if (config.appVersion !== null && config.appVersion !== (await lastVersion(config))) {
-    await writeNote(config.backupsDir, LAST_VERSION, `${config.appVersion}\n`).catch(
-      (error: unknown) => console.warn('Could not note the version beside the backups', error),
+  const version = config.appVersion ?? UNRELEASED;
+  if (version !== (await lastVersion(config))) {
+    await writeNote(config.backupsDir, LAST_VERSION, `${version}\n`).catch((error: unknown) =>
+      console.warn('Could not note the version beside the backups', error),
     );
   }
-  await writeUpdateState(config, {
-    version: config.appVersion,
-    made: null,
-    finishedAt: now.toISOString(),
-  });
+  await writeUpdateState(config, { version, made: null, finishedAt: now.toISOString() });
 }

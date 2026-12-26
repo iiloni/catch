@@ -42,11 +42,12 @@ const totalSize = (files: readonly AttachmentFile[]) =>
   files.reduce((sum, file) => sum + file.size, 0);
 
 /** Refuses a restore that would fill a disk. A Postgres without room stops for everyone. */
-const requireRestoreRoom = (needs: Parameters<typeof requireRoom>[0]) =>
+const requireRestoreRoom = (needs: Parameters<typeof requireRoom>[0], stage: RestoreStage) =>
   requireRoom(
     needs,
     (needed) =>
-      `Restoring needs about ${Math.ceil(needed / 1024 / 1024)} MB of free space for a while, and the server has less.`,
+      // Halfway through loading, nobody knows how much is still to come.
+      `Restoring needs ${stage === 'loading' ? 'more than' : 'about'} ${Math.ceil(needed / 1024 / 1024)} MB of free space for a while, and the server has less.`,
   );
 
 type CreateOptions = {
@@ -176,11 +177,14 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
       const together = beside === backupsDir;
       // The safety backup is no larger than the data it is of.
       const written = dump + (together ? times.all : times.files) * data + liveSize;
-      return requireRestoreRoom([
-        { dir: backupsDir, bytes: written },
-        ...(beside && !together ? [{ dir: beside, bytes: times.database * data }] : []),
-        ...(files.length > 0 ? [{ dir: attachmentsDir, bytes: totalSize(files) }] : []),
-      ]);
+      return requireRestoreRoom(
+        [
+          { dir: backupsDir, bytes: written },
+          ...(beside && !together ? [{ dir: beside, bytes: times.database * data }] : []),
+          ...(files.length > 0 ? [{ dir: attachmentsDir, bytes: totalSize(files) }] : []),
+        ],
+        stage,
+      );
     };
     await hasRoom('start', size, dumpSize);
     const dumpFile = join(work, DATABASE);

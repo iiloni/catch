@@ -104,19 +104,13 @@ function run(command: string, args: string[], url: string, allowed?: () => Promi
       stderr = (stderr + chunk.toString()).slice(-2000);
     });
     let stopped: { reason: unknown } | null = null;
-    let asking = false;
     const watch =
       allowed &&
-      setInterval(async () => {
-        if (asking) return;
-        asking = true;
-        try {
-          await allowed();
-        } catch (reason) {
+      setInterval(() => {
+        allowed().catch((reason: unknown) => {
           stopped ??= { reason };
           child.kill();
-        }
-        asking = false;
+        });
       }, WATCH_MS);
     child.on('error', (error: NodeJS.ErrnoException) =>
       reject(
@@ -264,11 +258,12 @@ async function publicTables(sql: postgres.Sql) {
  * (docs/backups.md). The parts are for when Postgres is on a disk of its own: `files` is the rows
  * as text, up to 1.25 times, and `database` the rest, up to 4.8 and then 3.1.
  *
- * `loaded` is asked for all through the loading as well, of as much as is there by then. That stops
- * a backup that turns out larger than `start` was told while there is still room to spare.
+ * `loading` asks for as much as `loaded` all along, for what is there by then. That stops a backup
+ * that turns out larger than `start` was told while there is still room to spare.
  */
 export const ROOM = {
   start: { all: 6, files: 2, database: 5.5 },
+  loading: { all: 4, files: 2, database: 3.5 },
   loaded: { all: 4, files: 2, database: 3.5 },
   written: { all: 3.5, files: 1, database: 3.5 },
 };
@@ -382,10 +377,21 @@ export async function restoreDatabase(
       );
     }
     let loaded = 0;
-    const roomToLoad = async () => {
-      // One time that Postgres cannot say is no reason to stop, and the size only grows.
-      loaded = await databaseSize(live, scratchName).catch(() => loaded);
-      await hasRoom('loaded', loaded);
+    let measuring = false;
+    const roomToLoad = () => {
+      // Not waited for: the disk is looked at also when Postgres is slow to say, or cannot.
+      if (!measuring) {
+        measuring = true;
+        databaseSize(live, scratchName)
+          .then((bytes) => {
+            loaded = bytes;
+          })
+          .catch(() => {})
+          .finally(() => {
+            measuring = false;
+          });
+      }
+      return hasRoom('loading', loaded);
     };
     // Without a superuser to make a sandbox role, the dump is loaded as the live database's
     // owner, and SQL written to do harm can reach that database. docs/backups.md says so.
