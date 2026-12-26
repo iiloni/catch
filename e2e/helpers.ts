@@ -6,6 +6,30 @@ import { type APIResponse, expect, type Locator, type Page, test } from './fixtu
 // app unbundled, so on a busy machine that load far outlasts the default five seconds.
 export const APP_LOAD_TIMEOUT = 30_000;
 
+/** Waits until the app has drawn a page: its heading, or the note it opens straight into. */
+async function appDrawn(page: Page) {
+  await expect(
+    page.locator('#root').locator('main, h1, [role="dialog"]').filter({ visible: true }).first(),
+  ).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+}
+
+/**
+ * Opens a page of the app with a full load. `goto` returns at the browser's load event, when the
+ * app has yet to open its database and fetch the page's own code, one import after another: the
+ * page is blank until then. Waiting that out here leaves a test's own waits their five seconds
+ * for what the app does.
+ */
+export async function openApp(page: Page, url: string) {
+  await page.goto(url);
+  await appDrawn(page);
+}
+
+/** Reloads the app, and waits for its page as `openApp` does. */
+export async function reloadApp(page: Page) {
+  await page.reload();
+  await appDrawn(page);
+}
+
 const signUpResponse = z.object({
   user: z.object({ id: z.string(), name: z.string(), email: z.string() }),
 });
@@ -88,10 +112,11 @@ export async function signIn(page: Page, email: string) {
 /** Creates a note through the quick-note window above the dock. */
 export async function createNote(page: Page, title: string, body?: string) {
   await page.getByRole('button', { name: 'New note' }).click();
-  // The previous editor can still be animating closed while this one loads.
+  // The previous editor can still be animating closed while this one loads. The first one a page
+  // opens may still have to fetch the editor's code.
   await expect(
     page.getByRole('region', { name: 'New note', exact: true }).getByRole('textbox'),
-  ).toBeFocused();
+  ).toBeFocused({ timeout: APP_LOAD_TIMEOUT });
   await page.keyboard.type(title);
   if (body) {
     await page.keyboard.press('Enter');
@@ -179,7 +204,7 @@ export async function openNote(page: Page, title: string) {
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   // The editor grows out of the card and swaps in BlockNote once the transition settles.
-  await expect(dialog.getByRole('textbox')).toBeVisible();
+  await expect(dialog.getByRole('textbox')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   return dialog;
 }
 

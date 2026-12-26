@@ -4,6 +4,7 @@ import {
   caretToEnd,
   createNote,
   openNote,
+  reloadApp,
   seedNotes,
   signIn,
   signUp,
@@ -65,7 +66,7 @@ test('notes and queued changes survive a reload without the server, then sync', 
 
   await page.route('**/api/**', (route) => route.abort());
   await createNote(page, 'Queued');
-  await page.reload();
+  await reloadApp(page);
   // Synced notes are kept on the device, and so is the write still waiting to go.
   await expect(card(page, 'First')).toContainText('Readable without the server');
   await expect(card(page, 'Queued')).toBeVisible();
@@ -96,7 +97,7 @@ test('shows queued changes on a page that opens after a sign-out was cut short',
     const { id } = JSON.parse(localStorage.getItem('catch-user') ?? '');
     localStorage.setItem(`catch-account-removed:${id}`, 'true');
   });
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Still queued')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Offline, 1 change waiting' })).toBeVisible();
 

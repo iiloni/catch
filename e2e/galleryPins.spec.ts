@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { bearerToken, card, seedNotes, settledBox, signUp } from './helpers';
+import { bearerToken, card, reloadApp, seedNotes, settledBox, signUp } from './helpers';
 
 test.use({ video: 'on' });
 
@@ -103,7 +103,7 @@ test('gallery pin actions keep card elements and unpin ahead of newer notes', as
   const next = await settledBox(cell(page, 'Newest'));
   expect(first.y).toBeLessThanOrEqual(next.y);
   expect(first.x).toBeLessThan(next.x);
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Old')).toBeVisible();
   expect((await states(page))[0]?.title).toContain('Old');
 });
@@ -138,7 +138,7 @@ test('gallery drags change pin groups, cancel safely, and persist the destinatio
         .map((note) => (note.title.includes('Old') ? 'Old' : 'Peer')),
     )
     .toEqual(['Old', 'Peer']);
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Old')).toBeVisible();
   expect((await states(page)).filter((note) => !note.pin)[0]?.title).toContain('Old');
 });
@@ -300,7 +300,7 @@ test('gallery unpinning and dragging work on sealed vault notes', async ({ page,
   await expect
     .poll(async () => (await states(page)).find((note) => note.title.includes('Secret'))?.pin)
     .toBe(true);
-  await page.reload();
+  await reloadApp(page);
   await expect
     .poll(() =>
       page.evaluate(async () => {
@@ -361,7 +361,7 @@ test('gallery unpinning and dragging persist for a reader of a shared note', asy
     await expect
       .poll(async () => (await states(page)).find((note) => note.title.includes('Shared'))?.pin)
       .toBe(true);
-    await page.reload();
+    await reloadApp(page);
     await expect(card(page, 'Shared')).toBeVisible();
     expect((await states(page)).find((note) => note.title.includes('Shared'))?.pin).toBe(true);
   } finally {

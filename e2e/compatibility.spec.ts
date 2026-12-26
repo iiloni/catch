@@ -4,7 +4,7 @@ import {
   SUPPORTED_API_PROTOCOLS,
 } from '../packages/shared/src/protocol';
 import { expect, type Page, test } from './fixtures';
-import { card, createNote, signIn, signUp, waitForSyncedRow } from './helpers';
+import { card, createNote, openApp, reloadApp, signIn, signUp, waitForSyncedRow } from './helpers';
 
 test('the server refuses unsupported writes and shapes while recovery stays reachable', {
   tag: '@api',
@@ -94,14 +94,14 @@ test('an incompatible server pauses sync, retains queued edits through reload, a
   await expect(page.getByRole('button', { name: 'Check for updates' })).toBeEnabled();
 
   await waitForPendingWritesStored(page);
-  await page.goto('/');
+  await openApp(page, '/');
   await expect(updatePrompt).toBeVisible();
   await updatePrompt.getByRole('button', { name: 'Keep working offline' }).click();
   await expect(card(page, 'Before upgrade')).toBeVisible();
   await expect(card(page, 'Queued during upgrade')).toBeVisible();
   await createNote(page, 'Another queued note');
   await waitForPendingWritesStored(page);
-  await page.reload();
+  await reloadApp(page);
   await expect(updatePrompt).toBeVisible();
   await updatePrompt.getByRole('button', { name: 'Keep working offline' }).click();
   await expect(card(page, 'Queued during upgrade')).toBeVisible();
@@ -137,7 +137,7 @@ test('an old server asks for a server update without blocking settings', async (
   await page.route('**/api/compatibility', (route) => route.fulfill({ json: { min: 1, max: 1 } }));
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await expect(page.getByRole('button', { name: /^Server update required/ })).toBeVisible();
-  await page.goto('/settings/update');
+  await openApp(page, '/settings/update');
   await expect(
     page.getByRole('alert').filter({ hasText: 'Your server needs an update' }),
   ).toBeVisible();

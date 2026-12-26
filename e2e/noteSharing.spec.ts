@@ -3,7 +3,16 @@ import { noteContentSchema } from '../packages/shared/src/notes';
 import { API_PROTOCOL_HEADER } from '../packages/shared/src/protocol';
 import { sharedNoteViewSchema } from '../packages/shared/src/sharing';
 import { type APIRequestContext, expect, test } from './fixtures';
-import { bearerToken, card, noteAction, seedNotes, settledBox, signUp } from './helpers';
+import {
+  bearerToken,
+  card,
+  noteAction,
+  openApp,
+  reloadApp,
+  seedNotes,
+  settledBox,
+  signUp,
+} from './helpers';
 
 const shapeRows = z.array(
   z.object({
@@ -458,7 +467,7 @@ test('a shared note is read from its link and added to another gallery', async (
 
   // Someone with no account reads it.
   const guest = await (await browser.newContext()).newPage();
-  await guest.goto(link);
+  await openApp(guest, link);
   const shared = guest.getByRole('article', { name: 'Shared note' });
   await expect(shared.getByRole('heading', { name: 'Trip plan' })).toBeVisible();
   await expect(shared.getByText('Pack the tent')).toBeVisible();
@@ -523,14 +532,14 @@ test('a shared note is read from its link and added to another gallery', async (
   await expect(card(reader, 'Trip plan, revised')).toHaveCount(0);
   await reader.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(card(reader, 'Trip plan, revised')).toBeVisible();
-  await reader.reload();
+  await reloadApp(reader);
   await expect(card(reader, 'Trip plan, revised')).toBeVisible();
 
   // And leaves when its owner stops sharing it.
   await noteAction(page, 'Trip plan, revised', 'Share');
   await page.getByRole('button', { name: 'Stop sharing' }).click();
   await expect(card(reader, 'Trip plan, revised')).toHaveCount(0);
-  await reader.goto(link);
+  await openApp(reader, link);
   await expect(reader.getByRole('heading', { name: 'This note is not shared' })).toBeVisible();
   await reader.context().close();
 });

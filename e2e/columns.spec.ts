@@ -5,6 +5,7 @@ import {
   noteToolbar,
   openDeck,
   openNote,
+  reloadApp,
   seedNotes,
   settledBox,
   signUp,
@@ -84,7 +85,7 @@ test('columns can be added, reordered and deleted without losing notes', async (
   await page.getByRole('button', { name: 'Delete column' }).click();
   await expect(page.locator('section[aria-label="Review column"]')).toHaveCount(0);
   await expect(page.locator('section[aria-label="New column"]').getByText('Ship it')).toBeVisible();
-  await page.reload();
+  await reloadApp(page);
   await expect(page.getByRole('region', { name: 'New column' }).getByText('Ship it')).toBeVisible();
   await expect(card(page, 'Ship it')).toBeVisible();
 });

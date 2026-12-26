@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { signUp } from './helpers';
+import { openApp, reloadApp, signUp } from './helpers';
 
 test('dev builds offer all icon choices on preview servers and leave Update branding alone', async ({
   page,
@@ -9,7 +9,7 @@ test('dev builds offer all icon choices on preview servers and leave Update bran
     route.fulfill({ json: { version: null, channel } }),
   );
   await signUp(page);
-  await page.goto('/settings/general');
+  await openApp(page, '/settings/general');
   const picker = page.getByRole('region', { name: 'App icon', exact: true });
   const stable = picker.getByRole('button', { name: 'Stable', exact: true });
   const preview = picker.getByRole('button', { name: 'Preview', exact: true });
@@ -31,7 +31,7 @@ test('dev builds offer all icon choices on preview servers and leave Update bran
     'href',
     '/preview/apple-touch-icon.png',
   );
-  await page.reload();
+  await reloadApp(page);
   await expect(preview).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('link[rel="icon"][type="image/svg+xml"]')).toHaveAttribute(
     'href',
@@ -43,7 +43,7 @@ test('dev builds offer all icon choices on preview servers and leave Update bran
     'href',
     '/favicon-mark.svg',
   );
-  await page.goto('/settings/update');
+  await openApp(page, '/settings/update');
   await expect(page.locator('img[alt="Catch"][src*="catch-lockup-stacked-"]')).toHaveAttribute(
     'src',
     /stacked-preview-/,
@@ -52,7 +52,7 @@ test('dev builds offer all icon choices on preview servers and leave Update bran
   await preview.click();
   await expect(preview).toHaveAttribute('aria-pressed', 'true');
   channel = 'stable';
-  await page.reload();
+  await reloadApp(page);
   await expect(picker).toBeVisible();
   await expect(page.locator('link[rel="icon"][type="image/svg+xml"]')).toHaveAttribute(
     'href',
@@ -64,7 +64,7 @@ test('dev builds default to dev and preview the selected icon above three text-o
   page,
 }) => {
   await signUp(page);
-  await page.goto('/settings/general');
+  await openApp(page, '/settings/general');
   const picker = page.getByRole('region', { name: 'App icon', exact: true });
   await expect(picker.getByRole('button', { name: 'Dev', exact: true })).toHaveAttribute(
     'aria-pressed',
@@ -101,7 +101,7 @@ test('dev builds default to dev and preview the selected icon above three text-o
       )
       .toBe(name.toLowerCase());
   }
-  await page.reload();
+  await reloadApp(page);
   await expect(picker.getByRole('button', { name: 'Dev', exact: true })).toHaveAttribute(
     'aria-pressed',
     'true',

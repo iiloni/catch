@@ -5,8 +5,10 @@ import {
   beginSwipe,
   card,
   noteAction,
+  openApp,
   openDeck,
   openNote,
+  reloadApp,
   seedNotes,
   settledBox,
   signUp,
@@ -147,11 +149,11 @@ test('the vault button can be hidden before setup and its preference survives re
 }) => {
   await signUp(page);
   await expect(page.getByRole('button', { name: 'Open the vault' })).toBeVisible();
-  await page.goto('/settings/vault');
+  await openApp(page, '/settings/vault');
   const showButton = page.getByRole('switch', { name: 'Show vault button' });
   await expect(showButton).toBeChecked();
   await showButton.click();
-  await page.reload();
+  await reloadApp(page);
   await expect(showButton).not.toBeChecked();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
 
@@ -278,7 +280,7 @@ test('once turned on, pulling down on the Gallery or Deck enters and leaves the 
   await unset.end();
   await expect(heading('Gallery')).toBeVisible();
 
-  await page.goto('/settings/vault');
+  await openApp(page, '/settings/vault');
   const pullSwitch = page.getByRole('switch', { name: 'Pull down to enter or leave' });
   await expect(pullSwitch).not.toBeChecked();
   await pullSwitch.click();
@@ -329,7 +331,7 @@ test('the vault is set up, locks on leaving, and opens with its password or reco
   await expect(card(page, 'Safe combination')).toBeVisible();
 
   // A reload forgets the key; the recovery code opens the vault and sets a new password.
-  await page.reload();
+  await reloadApp(page);
   await expect(page.getByRole('heading', { name: 'Gallery' })).toBeVisible();
   await enter(page);
   await gate(page).getByRole('button', { name: 'Forgot password?' }).click();
@@ -354,7 +356,7 @@ test('a PIN set on this device opens the vault in place of its password', async 
   await expect(card(page, 'Safe combination')).toBeVisible();
 
   // Loading Settings locks the vault, and only an unlocked vault can be given a PIN.
-  await page.goto('/settings/vault');
+  await openApp(page, '/settings/vault');
   const pinSwitch = page.getByRole('switch', { name: 'Unlock with a PIN' });
   await expect(pinSwitch).toBeDisabled();
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
@@ -384,7 +386,7 @@ test('a PIN set on this device opens the vault in place of its password', async 
   await expect(pinSwitch).toBeChecked();
 
   // A reload locks the vault and keeps the PIN, which opens it once all its digits are in.
-  await page.reload();
+  await reloadApp(page);
   await expect(pinSwitch).toBeChecked();
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await enter(page);
@@ -413,7 +415,7 @@ test('a PIN set on this device opens the vault in place of its password', async 
   await gate(page).getByLabel('Vault password').fill(PASSWORD);
   await gate(page).getByRole('button', { name: 'Unlock', exact: true }).click();
   await expect(card(page, 'Safe combination')).toBeVisible();
-  await page.goto('/settings/vault');
+  await openApp(page, '/settings/vault');
   await expect(pinSwitch).not.toBeChecked();
 });
 
@@ -442,7 +444,7 @@ test('the Deck and search show the vault’s notes while inside it', async ({ pa
   await expect(results.getByText('Sealed task')).toHaveCount(0);
 
   // The device kept the key, so a reload needs no password.
-  await page.reload();
+  await reloadApp(page);
   await enter(page);
   await expect(page.getByRole('heading', { name: 'Search the vault' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Search notes' }).fill('task');

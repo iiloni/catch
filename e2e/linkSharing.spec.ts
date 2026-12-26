@@ -1,6 +1,14 @@
 import type { IncomingLinkCapture } from '../apps/web/src/lib/linkCapture';
 import { expect, type Page, test } from './fixtures';
-import { openDeck, openNote, seedNotes, signUp } from './helpers';
+import {
+  APP_LOAD_TIMEOUT,
+  openApp,
+  openDeck,
+  openNote,
+  reloadApp,
+  seedNotes,
+  signUp,
+} from './helpers';
 
 const metadata = {
   title: 'Fetched page title',
@@ -102,7 +110,7 @@ test('an Android-style link share fetches details, waits for Save and reopens th
   await signUp(page);
   await page.route('**/api/link-previews/intake', (route) => route.fulfill({ json: metadata }));
   const id = await stageLink(page);
-  await page.goto(`/share?id=${id}`);
+  await openApp(page, `/share?id=${id}`);
   await expect(page.getByLabel('URL', { exact: true })).toHaveValue(
     'https://example.com/article#reading',
   );
@@ -128,8 +136,10 @@ test('an Android-style link share fetches details, waits for Save and reopens th
   await page.keyboard.type('Edited after capture');
   await patched;
   await page.goto(`/share?id=${id}`);
-  await expect(editor).toBeVisible();
-  await expect(editor.getByRole('textbox')).toContainText('Edited after capture');
+  await expect(editor).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(editor.getByRole('textbox')).toContainText('Edited after capture', {
+    timeout: APP_LOAD_TIMEOUT,
+  });
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByRole('article')).toHaveCount(1);
 });
@@ -144,7 +154,7 @@ test('pending native link shares recover in order and cancelled shares stay canc
   const first = await stageLink(page, 'https://example.com/first');
   const second = await stageLink(page, 'https://example.com/second');
   // This is also how a native receipt resumes after acknowledgement and WebView recreation.
-  await page.reload();
+  await reloadApp(page);
   const capture = page.getByRole('dialog', { name: 'Add Rich Link', exact: true });
   await expect(capture.getByLabel('URL', { exact: true })).toHaveValue('https://example.com/first');
   await capture.getByLabel('Your notes').fill('Unsaved capture thoughts');
@@ -180,12 +190,13 @@ test('pending native link shares recover in order and cancelled shares stay canc
   await expect(editor.getByRole('textbox')).toContainText('Existing note');
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.locator(`[data-note-card="${second}"]`)).toBeVisible();
-  await page.goto(`/share?id=${first}`);
+  await openApp(page, `/share?id=${first}`);
   await expect(capture).toBeHidden();
   await expect(page.getByRole('article')).toHaveCount(2);
   await page.goto(`/share?id=${second}`);
   await expect(page.getByRole('dialog', { name: 'Edit note' }).getByRole('textbox')).toContainText(
     'Second shared link',
+    { timeout: APP_LOAD_TIMEOUT },
   );
 });
 
@@ -201,7 +212,7 @@ test('a PWA link share survives login and can be cancelled without saving', asyn
     localStorage.removeItem('catch-user');
   });
   await context.clearCookies();
-  await page.goto(`/share?id=${id}`);
+  await openApp(page, `/share?id=${id}`);
   await expect(page).toHaveURL(/\/login\?redirect=.*share/);
   // Firefox reports a reload that interrupts the sign-in page's own loading as failed.
   await expect(page.getByLabel('Email')).toBeVisible();
@@ -214,7 +225,7 @@ test('a PWA link share survives login and can be cancelled without saving', asyn
   await page.getByLabel('URL', { exact: true }).fill('');
   await page.getByRole('button', { name: 'Close link capture', exact: true }).click();
   await expect(page.getByText('Catch your first note', { exact: true })).toBeVisible();
-  await page.reload();
+  await reloadApp(page);
   await expect(page.getByText('Catch your first note', { exact: true })).toBeVisible();
 });
 
@@ -229,13 +240,15 @@ test('a link share saves offline even when details cannot be fetched', async ({
   await signUp(page);
   const id = await stageLink(page);
   await page.route('**/api/**', (route) => route.abort());
-  await page.goto(`/share?id=${id}`);
+  await openApp(page, `/share?id=${id}`);
   await expect(page.getByText(/Could not fetch details/)).toBeVisible();
   await page.getByLabel('Your notes').fill('Offline context');
   await page.getByRole('button', { name: 'Save link', exact: true }).click();
   const editor = page.getByRole('dialog', { name: 'Edit note' });
   await expect(editor.getByRole('textbox')).toContainText('Offline context');
   await page.reload();
-  await expect(editor.getByRole('textbox')).toContainText('Offline context');
+  await expect(editor.getByRole('textbox')).toContainText('Offline context', {
+    timeout: APP_LOAD_TIMEOUT,
+  });
   await expect(page).toHaveURL(new RegExp(`note=${id}`));
 });
