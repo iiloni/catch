@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   save: vi.fn(async (_body: unknown, _token: string): Promise<unknown> => ({ ok: true })),
   remove: vi.fn(async (): Promise<unknown> => ({ ok: true })),
   clearLocal: vi.fn(async (): Promise<void> => {}),
+  resumeOutbox: vi.fn(async (): Promise<void> => {}),
   /** The Android app's side: whether it is one, and whether the phone rings. */
   phone: { available: false, on: false, allowed: true },
 }));
@@ -47,7 +48,10 @@ vi.mock('./nativeReminders', () => ({
     },
   },
 }));
-vi.mock('./collections', () => ({ clearLocalData: mocks.clearLocal }));
+vi.mock('./collections', () => ({
+  clearLocalData: mocks.clearLocal,
+  resumeOutbox: mocks.resumeOutbox,
+}));
 vi.mock('./localStore', () => ({
   deleteLocalDatabase: async () => {},
   deleteOutbox: () => {},
@@ -73,7 +77,7 @@ type Tab = {
 };
 let tab: Tab;
 let stops: (() => void)[] = [];
-let held: { name: string }[] = [];
+let held: { name: string; mode: LockMode }[] = [];
 let subscribed: string | null;
 const subscribe = vi.fn();
 
@@ -176,12 +180,16 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'locks', {
     configurable: true,
     value: {
-      // Nothing here competes for a lock; what counts is which are held.
+      // Nothing here waits for a lock; what counts is which are held.
       request: async (name: string, ...rest: unknown[]) => {
-        const lock = { name };
+        const run = rest.at(-1) as (lock: unknown) => unknown;
+        const { mode = 'exclusive', ifAvailable = false } =
+          rest.length > 1 ? (rest[0] as LockOptions) : {};
+        if (ifAvailable && held.some((other) => other.name === name)) return run(null);
+        const lock = { name, mode };
         held.push(lock);
         try {
-          return await (rest.at(-1) as () => unknown)();
+          return await run(lock);
         } finally {
           held = held.filter((other) => other !== lock);
         }
@@ -359,6 +367,69 @@ it('leaves notifications off when they are turned off while the app starts', asy
   await vi.advanceTimersByTimeAsync(1000);
   expect(localStorage.getItem('catch-push:ada')).toBeNull();
   expect(localStorage.getItem('catch-push:bob')).toBeNull();
+});
+
+describe('storing changes after a sign-out that was cut short', () => {
+  const marked = (id: string) => localStorage.getItem(`catch-account-removed:${id}`) === 'true';
+
+  it('is possible again in a tab that stayed open, with notifications off', async () => {
+    await signIn(ada);
+    await start();
+    await load();
+    mocks.serverSignOut.mockImplementation(never);
+    mocks.clearLocal.mockImplementation(never);
+    void tab.accounts.signOutCurrentAccount();
+    await vi.advanceTimersByTimeAsync(1000);
+    window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(marked('ada')).toBe(true);
+    expect(mocks.resumeOutbox).not.toHaveBeenCalled();
+    held = [];
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(marked('ada')).toBe(false);
+    // The sign-out can have deleted what this tab has queued.
+    expect(mocks.resumeOutbox).toHaveBeenCalledOnce();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it('is possible again at the next start', async () => {
+    await signIn(ada);
+    await cutSignOutShort();
+    expect(marked('ada')).toBe(true);
+    await start();
+    expect(marked('ada')).toBe(false);
+  });
+
+  it('is not while another tab signs out, also for a page that opens meanwhile', async () => {
+    await signIn(ada);
+    mocks.serverSignOut.mockImplementation(never);
+    mocks.clearLocal.mockImplementation(never);
+    void tab.accounts.signOutCurrentAccount();
+    await vi.advanceTimersByTimeAsync(1000);
+    await start();
+    expect(marked('ada')).toBe(true);
+  });
+
+  it('is not once the sign-out has finished', async () => {
+    await signIn(ada);
+    void tab.accounts.signOutCurrentAccount();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(listed()).toEqual([]);
+    window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(marked('ada')).toBe(true);
+    expect(mocks.resumeOutbox).not.toHaveBeenCalled();
+  });
+
+  it('is possible again after a sign-out that failed', async () => {
+    await signIn(ada);
+    vi.spyOn(tab.auth.authClient, 'signOut').mockImplementation(() => {
+      throw new Error('No session client');
+    });
+    await expect(tab.accounts.signOutCurrentAccount()).rejects.toThrow('No session client');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(marked('ada')).toBe(false);
+  });
 });
 
 describe('notifications while another tab signs an account out', () => {
