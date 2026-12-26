@@ -5,6 +5,7 @@ import { createCollection, type PendingMutation } from '@tanstack/react-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openLocalDatabase } from './localStore';
 import { ShapeLogs } from './shapeLog';
+import { retryingShape, tryAgainSoon } from './shapeRetry';
 import { type TakenStore, TakenWrites } from './takenWrites';
 
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
@@ -453,4 +454,46 @@ describe('when the device’s rows cannot be read', () => {
       expect(page.collection.get('a')?.text).toBe('old');
     });
   });
+});
+
+it('holds a stream that has caught up until its rows are loaded, also while it is retried', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, 'random').mockReturnValue(1);
+  try {
+    const logs = new ShapeLogs();
+    let loaded = () => {};
+    logs.of('notes').hydrated = new Promise((resolve) => {
+      loaded = resolve;
+    });
+    let reachable = false;
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      if (!reachable) throw new TypeError('Failed to fetch');
+      return new Response('[]', { headers: { 'electric-up-to-date': '' } });
+    });
+    const fetchShape = logs.fetchFor('notes', retryingShape(fetcher));
+    const url = 'https://catch.example/api/shapes/notes';
+    // Its first request is retried although the rows are not loaded yet.
+    const first = fetchShape(url);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    reachable = true;
+    tryAgainSoon();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await first).status).toBe(200);
+    // It has caught up, so nothing makes the next one go before they are.
+    fetcher.mockClear();
+    const next = fetchShape(url);
+    tryAgainSoon();
+    await vi.advanceTimersByTimeAsync(60_000);
+    tryAgainSoon();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).not.toHaveBeenCalled();
+    loaded();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await next).status).toBe(200);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
 });

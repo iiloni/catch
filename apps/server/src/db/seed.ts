@@ -116,26 +116,25 @@ async function ensureDemoNotes(userId: string) {
   const [existing] = await db.select({ id: notes.id }).from(notes).where(eq(notes.userId, userId));
   if (existing) return;
   let position: string | null = null;
-  await db.insert(notes).values(
-    DEMO_NOTES.map(({ lines, color, status, isPinned }) => {
-      position = positionBetween(position, null);
-      const content = lines.map((text, index) => ({
-        type: index === 0 ? 'heading' : 'paragraph',
-        ...(index === 0 ? { props: { level: 3 } } : {}),
-        content: [{ type: 'text', text, styles: {} }],
-      }));
-      return {
-        id: uuidv7(),
-        userId,
-        content,
-        searchText: blocksToPlainText(content),
-        color,
-        status: status ?? null,
-        isPinned: isPinned ?? false,
-        position,
-      };
-    }),
-  );
+  const rows = DEMO_NOTES.map(({ lines, color, status, isPinned }) => {
+    position = positionBetween(position, null);
+    const content = lines.map((text, index) => ({
+      type: index === 0 ? 'heading' : 'paragraph',
+      ...(index === 0 ? { props: { level: 3 } } : {}),
+      content: [{ type: 'text', text, styles: {} }],
+    }));
+    return {
+      id: uuidv7(),
+      userId,
+      content,
+      searchText: blocksToPlainText(content),
+      color,
+      status: status ?? null,
+      isPinned: isPinned ?? false,
+      position,
+    };
+  });
+  await db.transaction((tx) => tx.insert(notes).values(rows));
   console.log(`Seeded ${DEMO_NOTES.length} demo notes`);
 }
 

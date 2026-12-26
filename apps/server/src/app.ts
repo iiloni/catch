@@ -90,6 +90,8 @@ export function createApp() {
         'electric-up-to-date',
         'content-range',
         'accept-ranges',
+        // A stream that failed waits as long as this says, in the Android app too.
+        'retry-after',
         API_PROTOCOL_HEADER,
       ],
     }),
