@@ -133,6 +133,7 @@ test('an offline preview choice survives reload, and hiding it falls back to tex
     .click();
   await page.getByRole('menuitem', { name: 'Show as Gallery Preview' }).click();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(editor).toBeHidden();
   await page.evaluate(async () => {
     const { waitForPendingWritesStored } = await import('/src/lib/collections.ts');
     await waitForPendingWritesStored();

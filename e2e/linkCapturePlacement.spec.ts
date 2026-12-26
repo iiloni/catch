@@ -210,6 +210,7 @@ test('a link share uses its dialog choices offline and completed receipts preser
   await expect(editor.getByRole('textbox')).toContainText('Shared link');
   await expect(editor.getByRole('button', { name: 'Reading / Web', exact: true })).toBeVisible();
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(editor).toBeHidden();
   // Change the completed share using the same actions as its dock, then deliver it again.
   await page.evaluate(
     async ({ link, web, later, column }) => {

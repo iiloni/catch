@@ -189,6 +189,7 @@ test('pending native link shares recover in order and cancelled shares stay canc
   const editor = page.getByRole('dialog', { name: 'Edit note' });
   await expect(editor.getByRole('textbox')).toContainText('Existing note');
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(editor).toBeHidden();
   await expect(page.locator(`[data-note-card="${second}"]`)).toBeVisible();
   await openApp(page, `/share?id=${first}`);
   await expect(capture).toBeHidden();
