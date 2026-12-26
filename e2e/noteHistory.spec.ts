@@ -19,7 +19,10 @@ import {
   bearerToken,
   card,
   editorSelection,
+  noteAction,
+  openApp,
   openNote,
+  reloadApp,
   seedNotes,
   settledBox,
   signUp,
@@ -913,3 +916,135 @@ test('the unsent vault text of a closed tab can be restored after another tab’
   await expect(history).toBeHidden();
   await expect(reopened.getByRole('textbox')).toHaveText('Secret, longer');
 });
+
+// Closed at the wrong moment, a tab leaves versions on the device that are not in the queue. The
+// server has their text from the note's own changes by the time another tab finds them.
+for (const kind of ['ordinary', 'vault'] as const)
+  test(`the versions a closed tab left unqueued are not listed twice (${kind} note)`, async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
+    test.setTimeout(120_000);
+    const password = 'history vault password';
+    const unlock = async (each: Page) => {
+      if (kind === 'ordinary') return;
+      await each.getByRole('button', { name: 'Open the vault' }).click();
+      const gate = each.getByRole('dialog', { name: 'Vault' });
+      await gate.getByLabel('Vault password').fill(password);
+      await gate.getByRole('button', { name: 'Unlock', exact: true }).click();
+    };
+    await hideChanges(page);
+    await signUp(page);
+    await seedNotes(
+      page,
+      kind === 'ordinary' ? ['Something else', 'First words'] : ['Something else'],
+    );
+    if (kind === 'vault') {
+      await page.getByRole('button', { name: 'Open the vault' }).click();
+      const gate = page.getByRole('dialog', { name: 'Vault' });
+      await gate.getByLabel('Vault password').fill(password);
+      await gate.getByLabel('Repeat it').fill(password);
+      await gate.getByRole('button', { name: 'Create vault' }).click();
+      await gate.getByRole('button', { name: 'I have saved it' }).click();
+      await page.evaluate(async () => {
+        const { createNote } = await import('/src/lib/notes.ts');
+        const { getSignedInUser } = await import('/src/lib/auth.ts');
+        await createNote({
+          userId: getSignedInUser().id,
+          vault: true,
+          content: [{ type: 'heading', props: { level: 3 }, content: 'First words' }],
+        }).transaction.isPersisted.promise;
+      });
+    }
+    const tab = await page.context().newPage();
+    await hideChanges(tab);
+    await openApp(tab, '/');
+    await expect(card(tab, 'Something else')).toBeVisible({ timeout: 15_000 });
+    const write = async (each: Page, from: string, text: string) => {
+      const dialog = await openNote(each, from);
+      await dialog.getByRole('textbox').click();
+      await each.keyboard.press('ControlOrMeta+A');
+      await each.keyboard.type(text);
+      return dialog;
+    };
+    const versionsOnDevice = (each: Page) =>
+      each.evaluate(async () => {
+        const { allHistoryRecords } = await import('/src/lib/historyStorage.ts');
+        return (await allHistoryRecords()).map((row) => `${row.capture?.reason} ${row.pending}`);
+      });
+
+    await page.route('**/api/**', (route) => route.abort());
+    const left = await write(page, 'First words', 'Closed tab words');
+    await expect(left.getByText('Saved on this device')).toBeVisible();
+    // The first version is queued, and the last one stored just too late for that.
+    await expect
+      .poll(() =>
+        page.evaluate(async () => {
+          const { queuedHistoryCaptureIds } = await import('/src/lib/collections.ts');
+          return (await queuedHistoryCaptureIds()).size;
+        }),
+      )
+      .toBe(1);
+    await page.evaluate(() => {
+      const { put } = IDBObjectStore.prototype;
+      IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args) {
+        const queued =
+          this.name === 'transactions' && JSON.stringify(args).includes('note-history');
+        return queued ? (this.count() as IDBRequest) : put.apply(this, args);
+      };
+    });
+    // As the browser does to a page it is about to close.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect.poll(() => versionsOnDevice(page)).toEqual(['baseline true', 'edit true']);
+    await page.close();
+
+    await tab.evaluate(async () => {
+      const { getSignedInUser } = await import('/src/lib/auth.ts');
+      // The browser takes a moment to notice that a tab closed. This tab is first in line.
+      await navigator.locks.request(`catch-outbox-${getSignedInUser().id}`, () => {});
+    });
+    // Any change has it take over the queue, and send what the closed tab left there.
+    await noteAction(tab, 'Something else', 'Pin');
+    await tab.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(tab.getByRole('dialog')).toBeHidden();
+    await unlock(tab);
+    await expect(card(tab, 'Closed tab words')).toBeVisible({ timeout: 15_000 });
+    const edited = await write(tab, 'Closed tab words', 'Other tab words');
+
+    const history = tab.getByRole('region', { name: 'Version history' });
+    const rows = history
+      .getByRole('navigation', { name: 'Saved versions' })
+      .locator('button[aria-pressed]');
+    const expectEachOnce = async () => {
+      await tab
+        .getByRole('dialog', { name: 'Edit note' })
+        .getByRole('button', { name: 'Version history', exact: true })
+        .click();
+      await expect.poll(() => rows.count()).toBeGreaterThan(1);
+      // Everything this device has to send is with the server, and in the list.
+      await expect
+        .poll(async () => (await versionsOnDevice(tab)).filter((row) => row.endsWith('true')))
+        .toEqual([]);
+      await history.getByRole('button', { name: 'Refresh history' }).click();
+      await expect(history.getByRole('status')).toHaveCount(0);
+      await expect(rows).toHaveCount(3);
+      const preview = history.getByRole('region', { name: 'Version preview' });
+      for (const [index, text] of ['Closed tab words', 'First words'].entries()) {
+        await rows.nth(index + 1).click();
+        await expect(preview).toHaveText(text);
+      }
+    };
+    await expectEachOnce();
+    await history.getByRole('button', { name: 'Back to note' }).click();
+    await edited.getByRole('button', { name: 'Close', exact: true }).click();
+    if (kind === 'vault') await tab.getByRole('button', { name: 'Leave the vault' }).click();
+    // What is still on the device is looked at again as the app starts.
+    await reloadApp(tab);
+    await unlock(tab);
+    await openNote(tab, 'Other tab words');
+    await expectEachOnce();
+  });

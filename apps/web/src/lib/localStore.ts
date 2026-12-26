@@ -65,14 +65,16 @@ export async function openLocalDatabase(
 
 /**
  * Where the outbox of writes that have not reached the server is kept: IndexedDB, per user.
- * Signed out there is nothing to write, so it stays in memory.
+ * Signed out there is nothing to write, so it stays in memory. `signOutSettled` waits for a
+ * sign-out to finish, or to be found cut short, by when `isSigningOut` says which.
  */
 export function createOutboxStorage(
   userId: string | null,
   isSigningOut = () => false,
+  signOutSettled = async () => {},
 ): OutboxStorage {
   if (!userId) return new MemoryStorage();
-  return new IndexedDBOutbox(outboxName(userId), 'transactions', isSigningOut);
+  return new IndexedDBOutbox(outboxName(userId), 'transactions', isSigningOut, signOutSettled);
 }
 
 type OutboxStorage = StorageAdapter & {
@@ -87,6 +89,12 @@ const QUEUED = 'tx:';
 const TAKEN = 'taken:';
 
 /**
+ * How long a new write waits for a sign-out to settle. One takes some ten seconds at most, but the
+ * browser may have put its tab to sleep, and what is not stored must not pass for safe for long.
+ */
+export const SIGN_OUT_WAIT_MS = 30_000;
+
+/**
  * The library's store keeps a connection the browser has closed, as it can under storage
  * pressure, and answers a read that fails with nothing. Changes that wait in the outbox must not
  * pass for sent, so this one opens it again, and rejects when it still cannot be read.
@@ -96,11 +104,16 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   private readonly gone = new Set<string>();
   /** Those this page has stored or read. */
   private readonly known = new Set<string>();
+  /** Whether a sign-out deleted the store. */
+  private deleted = false;
+  /** New writes wait here for a sign-out to settle. */
+  private waiting: Promise<void> | null = null;
 
   constructor(
     dbName: string,
     storeName: string,
     private readonly isSigningOut: () => boolean,
+    private readonly signOutSettled: () => Promise<void>,
   ) {
     super(dbName, storeName);
     // Calls that overlap share one connection: one nobody kept could never be closed, and would
@@ -110,7 +123,7 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     let opening: Promise<IDBDatabase> | null = null;
     // biome-ignore lint/complexity/useLiteralKeys: private.
     this['openDB'] = () => {
-      opening ??= openDB().finally(() => {
+      opening ??= this.openAfterSignOut(openDB).finally(() => {
         opening = null;
       });
       return opening;
@@ -130,6 +143,22 @@ class IndexedDBOutbox extends IndexedDBAdapter {
         return getStore(mode);
       }
     };
+  }
+
+  private async openAfterSignOut(openDB: () => Promise<IDBDatabase>) {
+    // Reading would make it anew too.
+    if (this.deleted) this.refuseWhileSigningOut();
+    const connection = await openDB();
+    this.deleted = false;
+    // Another tab that signs the account out deletes the outbox. Kept open, this connection would
+    // hold that up, and with it signing in again, and what is queued here since would go with it.
+    connection.onversionchange = () => {
+      connection.close();
+      this.deleted = true;
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      if (this['db'] === connection) this['db'] = null;
+    };
+    return connection;
   }
 
   async open() {
@@ -152,6 +181,9 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     // One it has already stays as it is. If this failed, the library would set no time for the next
     // try, and the write would still wait if the sign-out was cut short.
     if (this.isSigningOut() && this.known.has(key)) return;
+    // The account stays if its sign-out is cut short, and then this must not be lost. Another tab
+    // can find that first: what is written then still goes after what waits here.
+    if (this.isSigningOut() || this.waiting) await this.waitForSignOut();
     this.refuseWhileSigningOut();
     if (this.gone.has(key)) return;
     await super.set(key, value);
@@ -197,6 +229,13 @@ class IndexedDBOutbox extends IndexedDBAdapter {
       });
     },
   };
+
+  private waitForSignOut() {
+    this.waiting ??= Promise.race([this.signOutSettled(), wait(SIGN_OUT_WAIT_MS)]).finally(() => {
+      this.waiting = null;
+    });
+    return this.waiting;
+  }
 
   /** The outbox may be deleted by then, and opening it again would make it anew. */
   private refuseWhileSigningOut() {

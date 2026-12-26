@@ -10,8 +10,10 @@ import {
   createNoteShareSchema,
   createTagSchema,
   createVaultNoteSchema,
+  type HistoryCapture,
   historyArchiveSchema,
   historyCaptureResultSchema,
+  historyListSchema,
   historySummarySchema,
   type LinkPreview,
   linkPreviewSchema,
@@ -77,10 +79,15 @@ import {
   refreshAttachmentUrls,
   watchAttachmentFiles,
 } from './attachmentFiles';
-import { getAuthToken, removedKey, resolveSignedInUser } from './auth';
+import { getAuthToken, resolveSignedInUser } from './auth';
 import { BlockedError, describeWrite, madeAnew, ownAnswer, withoutGone } from './blockedWrites';
 import { CompatibilityError } from './compatibility';
-import { historyOriginId, historyUploaded, takeHistoryContentKey } from './historyEvents';
+import {
+  historyOriginId,
+  historyUploaded,
+  outboxTakenOver,
+  takeHistoryContentKey,
+} from './historyEvents';
 import {
   cacheHistoryVersion,
   deleteHistoryStorage,
@@ -94,6 +101,7 @@ import {
   createOutboxStorage,
   deleteOutbox,
   openLocalDatabase,
+  SIGN_OUT_WAIT_MS,
 } from './localStore';
 import { mergeQueuedWrites } from './mergeQueuedWrites';
 import {
@@ -105,6 +113,7 @@ import {
   queuedWrites,
   readOutboxFirst,
   serverHas,
+  storeQueue,
   takeOut,
 } from './outboxLeader';
 import { getServerUrl } from './serverUrl';
@@ -113,6 +122,7 @@ import { type LogPosition, logPositionSchema, ShapeLogs } from './shapeLog';
 import { MAX_WAIT_MS, retryingShape, tryAgainSoon } from './shapeRetry';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
+import { isLeaving, isSigningOut as isSigningOutNow, signOutSettled } from './signOutLock';
 import { watchPreferences } from './storage';
 import {
   addPendingWrite,
@@ -412,9 +422,11 @@ const writableCollections = {
 type WritableCollection = (typeof writableCollections)[keyof typeof writableCollections];
 
 /** Nothing of an account may be written down once it is being signed out. */
-const isSigningOut = () => user !== null && localStorage.getItem(removedKey(user.id)) === 'true';
+const isSigningOut = () => user !== null && isLeaving(user.id);
 
-const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut);
+const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut, async () => {
+  if (user) await signOutSettled(user.id);
+});
 
 /** Writes the server has taken, which stay on the device until their rows are. */
 const takenWrites = new TakenWrites(
@@ -447,6 +459,9 @@ const untried = new Set<string>();
 
 /** The transaction that made a change which the server had already, if it says. */
 const appliedSchema = z.object({ appliedTxid: z.int() });
+
+/** How long the app's start waits for a sign-out that an earlier page left to be dropped. */
+const LEFT_SIGN_OUT_MS = 3000;
 
 /** How long to wait for Electric to stream a write back before letting it settle anyway. */
 const SYNC_WAIT_MS = 30_000;
@@ -1019,6 +1034,15 @@ function reportUnsaved(reason: string) {
   toast.error('A change could not be saved', { description: reason });
 }
 
+// Left by a tab that closed as it signed the account out. While it stands, nothing is noted of what
+// the server takes or refuses, so it goes before the outbox is read and sent.
+if (user && isSigningOut() && !(await isSigningOutNow(user.id)))
+  await Promise.race([
+    signOutSettled(user.id),
+    // A sign-out can begin just then, which would keep the app from starting.
+    new Promise((resolve) => setTimeout(resolve, LEFT_SIGN_OUT_MS)),
+  ]);
+
 const onlineDetector = createOnlineDetector();
 
 /**
@@ -1048,6 +1072,7 @@ const executor = startOfflineExecutor({
     updateSyncStatus({ sharedTab: !isLeader });
     // The tab that has the outbox now finds out for itself.
     if (!isLeader) noteHeldUp(null);
+    else for (const listener of outboxTakenOver) listener();
   },
 });
 /** A write that was slow to be decided on may show under ones that were queued since. */
@@ -1149,9 +1174,12 @@ export async function waitForWriteStored(transaction: Transaction): Promise<void
 const storedWriteIds = async () =>
   new Set((await executor.peekOutbox().catch(() => [])).map((queued) => queued.id));
 
+/** How long a new write may take to be stored: the outbox holds it while the account signs out. */
+const storeDeadline = () => Date.now() + 10_000 + (isSigningOut() ? SIGN_OUT_WAIT_MS : 0);
+
 /** A reload must wait for in-flight writes to reach durable storage or the server. */
 export async function waitForPendingWritesStored(): Promise<void> {
-  const deadline = Date.now() + 10_000;
+  const deadline = storeDeadline();
   while (getPendingWriteIds().length) {
     const queued = await storedWriteIds();
     if (getPendingWriteIds().every((id) => queued.has(id))) return;
@@ -1168,7 +1196,7 @@ export async function waitForQueuedWrite(id: string, completion: Promise<unknown
     finished = true;
   });
   const queued = (async () => {
-    const deadline = Date.now() + 10_000;
+    const deadline = storeDeadline();
     while (!finished && Date.now() < deadline) {
       if (takenWrites.hasTaken(id) || (await storedWriteIds()).has(id)) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
@@ -1204,6 +1232,13 @@ async function hydrateLocalCollections(
       await hydrate();
     }),
   );
+}
+
+/** Keeps what this page has queued after a sign-out that was cut short, and sends it on. */
+export async function resumeOutbox() {
+  await storeQueue(executor);
+  // A try that found the outbox gone has set no time for the next.
+  onlineDetector.notifyOnline();
 }
 
 /**
@@ -1612,13 +1647,41 @@ function historyErrorCode(error: unknown) {
     return null;
   }
 }
+/**
+ * The version the server has with this one's content. One it kept from a sealed note is known by
+ * its ciphertext instead, so there how it reads has to do.
+ */
+async function versionWithContentOf(capture: HistoryCapture) {
+  let cursor: number | undefined;
+  do {
+    const answer = historyListSchema.safeParse(await api.history(capture.noteId, cursor));
+    // A sign-in page or a gateway answered in the server's place.
+    if (!answer.success) throw new BlockedError();
+    const list = answer.data;
+    if (list.summary.epoch !== capture.epoch) return null;
+    const same = list.versions.find(
+      (version) =>
+        version.contentKey === capture.contentKey ||
+        (version.representation === 'vault-note' &&
+          version.readingKey !== null &&
+          version.readingKey === capture.readingKey),
+    );
+    if (same) return same;
+    cursor = list.nextCursor ?? undefined;
+  } while (cursor);
+  return null;
+}
 async function sendHistoryCapture(id: string): Promise<TxidResponse> {
   let record = await getHistoryRecord(id);
   if (!record?.capture || record.rejected) return { txid: null };
   try {
     let result: Awaited<ReturnType<typeof api.captureHistory>>;
+    // Sent this late, a text the server already has would be listed again, as the newest.
+    const known = record.recovered ? await versionWithContentOf(record.capture) : null;
     try {
-      result = await api.captureHistory(record.noteId, record.capture);
+      result = known
+        ? { txid: null, versionId: known.id, version: known }
+        : await api.captureHistory(record.noteId, record.capture);
     } catch (error) {
       if (historyErrorCode(error) !== 'HISTORY_PARENT_MISSING' || !record.fallback) throw error;
       record = { ...record, capture: record.fallback };

@@ -143,6 +143,38 @@ test('an edit made offline is there although its answer was lost after a restart
   await expect(card(reopened, 'Trip')).toContainText('AAA BBB');
 });
 
+test('an edit whose answer was lost is kept by the tab that sends it once its own is closed', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, NOT_LAYOUT);
+  await openTrip(page);
+  const other = await page.context().newPage();
+  await openApp(other, '/');
+  await expect(card(other, 'Trip')).toBeVisible();
+  await blockShapes(page);
+  await blockShapes(other);
+  const answers = await loseAnswer(other, 'PATCH', /\/api\/notes\/[^/]+$/);
+  // The server gets it from the first tab, which never hears so.
+  let reached = 0;
+  await page.route(/\/api\/notes\/[^/]+$/, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    if ((await route.fetch()).ok()) reached += 1;
+    await route.abort();
+  });
+  const note = await openNote(page, 'Trip');
+  await caretToEnd(note.getByText('AAA'));
+  await page.keyboard.type(' BBB');
+  await expect.poll(() => reached, { timeout: 30_000 }).toBeGreaterThan(0);
+  await page.close();
+
+  await expect.poll(() => answers.length, { timeout: 30_000 }).toBeGreaterThan(1);
+  await waitForSent(other, 'BBB');
+  expect(answers.map(({ txid }) => txid)).toEqual(answers.map(() => null));
+  const reopened = await reopenOffline(other);
+  await expect(card(reopened, 'Trip')).toContainText('AAA BBB');
+});
+
 test('an edit whose answer was lost makes way for a newer one of another device', async ({
   page,
   request,

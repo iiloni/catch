@@ -131,12 +131,28 @@ all the same, `catch-unfinished-sign-outs` remembers it, and the pages that load
 rest (`finishSignOuts`), unless it has signed in again. The same goes for data that could not be
 deleted for another reason, such as another tab having it open.
 
-A sign-out whose tab closes midway is dropped, not finished: the account is still signed in. By then
-the browser, or a phone with no other account, may have stopped ringing for it. So `leavePush` marks
-the account as leaving (`catch-push:<user id>`) instead of forgetting that notifications were on, and
-a page of that account turns them on again (`resumePush`) once no tab is signing it out. The tab doing
-so holds a Web Lock (`lib/signOutLock.ts`), and until it ends no tab saves the subscription for that
-account. A sign-out that finishes, or turning notifications off, removes the mark.
+A sign-out whose tab closes midway is dropped, not finished: the account is still signed in, and
+nobody is there to be asked about changes the server does not have. The tab signing out holds a Web
+Lock (`lib/signOutLock.ts`), which the browser frees with the tab. `signOutSettled` waits for that
+and is the one place that decides how it ended, by whether the account is still listed. Until then,
+and after a sign-out that finished, `catch-account-removed:<user id>` marks the account, so that no
+tab stores anything for it: a deleted outbox would be made anew.
+
+- *Changes.* A new change made in another tab meanwhile waits for that decision, up to 30 seconds. It
+  is stored if the sign-out was cut short and refused if it finished. The sign-out may have deleted
+  the outbox before it was cut short, so the tab that keeps the outbox then stores what it has queued
+  again (`resumeOutbox`). A page that opens with a mark left on its account drops it before it reads
+  and sends the outbox.
+- *Notifications.* By then the browser, or a phone with no other account, may have stopped ringing
+  for the account. So `leavePush` marks it as leaving (`catch-push:<user id>`) instead of forgetting
+  that notifications were on, and a page of that account turns them on again (`resumePush`). While a
+  tab is signing the account out, no tab saves the subscription for it. A sign-out that finishes, or
+  turning notifications off, removes the mark.
+- *Without Web Locks*, as over plain HTTP, the time the sign-out began stands in for the lock, for 20
+  seconds.
+
+A tab lets go of the outbox when another one deletes it. Otherwise a tab kept open by a note or
+composer would hold the deletion up, and signing in again would wait for it and never load.
 
 **The avatar in the Gallery header is the switcher.** A tap opens the list of accounts, with
 sign-out for each and "Add account", which goes to the sign-in page. A swipe across the

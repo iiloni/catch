@@ -11,8 +11,12 @@ import {
   cacheHistoryVersion,
   deleteHistoryStorage,
   forgetClearedHistory,
+  historyDrafts,
+  markHistoryRecovered,
   markHistoryRejected,
+  markHistoryUploaded,
   stageFrozenHistory,
+  storeHistoryDraft,
 } from './historyStorage';
 
 vi.mock('./auth', () => ({ getSignedInUser: () => ({ id: 'history-storage-test' }) }));
@@ -71,4 +75,26 @@ it('removes a signed-out account’s history database', async () => {
   await cacheHistoryVersion(parent);
   await deleteHistoryStorage('history-storage-test');
   expect(await factory.databases()).toEqual([]);
+});
+
+it('leaves the draft an open page has put in the place of a recovered one', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  const left = { ...capture, representation: 'snapshot' as const, depth: 0, parentId: null };
+  const newer = { ...left, id: '0199a0a0-0000-7000-8000-000000000004' };
+  await storeHistoryDraft(newer);
+  await stageFrozenHistory(left, left, true);
+  expect((await historyDrafts()).map(({ id }) => id)).toEqual([newer.id]);
+  await stageFrozenHistory(newer, newer, true);
+  expect(await historyDrafts()).toEqual([]);
+  expect((await allHistoryRecords()).every(({ recovered }) => recovered)).toBe(true);
+});
+
+it('marks a version left by a closed page only while it is still to be sent', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  await stageFrozenHistory(capture, capture);
+  expect(await markHistoryRecovered(capture.id)).toBe(true);
+  expect(await allHistoryRecords()).toMatchObject([{ pending: true, recovered: true }]);
+  await markHistoryUploaded(capture.id);
+  expect(await markHistoryRecovered(capture.id)).toBe(false);
+  expect(await allHistoryRecords()).toMatchObject([{ pending: false }]);
 });

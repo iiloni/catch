@@ -18,6 +18,8 @@ const recordSchema = z.object({
   version: historyVersionSchema.extend({ data: z.string(), format: z.literal(1) }).nullable(),
   pending: z.boolean(),
   rejected: z.boolean().default(false),
+  /** Queued after the page that made it was gone, so later than it was made. */
+  recovered: z.boolean().optional(),
   cachedAt: z.number(),
 });
 export type StoredHistory = z.infer<typeof recordSchema>;
@@ -122,6 +124,28 @@ export async function cacheHistoryVersion(version: HistoryVersion & { data: stri
     cachedAt: Date.now(),
   });
 }
+/**
+ * Marks a version whose page is gone. Not from a copy read before: another page may have sent it
+ * since, and would have it sent again. Returns whether it is still to be sent.
+ */
+export async function markHistoryRecovered(id: string): Promise<boolean> {
+  const db = await openHistory();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('versions', 'readwrite');
+    const store = tx.objectStore('versions');
+    let waiting = false;
+    const read: IDBRequest<unknown> = store.get(id);
+    read.onsuccess = () => {
+      const record = recordSchema.safeParse(read.result);
+      if (!record.success || !record.data.pending || record.data.rejected) return;
+      waiting = true;
+      store.put({ ...record.data, recovered: true } satisfies StoredHistory);
+    };
+    tx.oncomplete = () => resolve(waiting);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
 export async function markHistoryUploaded(id: string, version?: HistoryVersion | null) {
   const record = await getHistoryRecord(id);
   if (!record) return;
@@ -164,7 +188,11 @@ export async function historyDrafts(): Promise<HistoryCapture[]> {
     return parsed.success ? [parsed.data] : [];
   });
 }
-export async function stageFrozenHistory(capture: HistoryCapture, fallback: HistoryCapture) {
+export async function stageFrozenHistory(
+  capture: HistoryCapture,
+  fallback: HistoryCapture,
+  recovered = false,
+) {
   const db = await openHistory();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(['versions', 'drafts'], 'readwrite');
@@ -177,9 +205,18 @@ export async function stageFrozenHistory(capture: HistoryCapture, fallback: Hist
       version: null,
       pending: true,
       rejected: false,
+      recovered,
       cachedAt: Date.now(),
     } satisfies StoredHistory);
-    tx.objectStore('drafts').delete(capture.noteId);
+    const drafts = tx.objectStore('drafts');
+    if (!recovered) drafts.delete(capture.noteId);
+    else {
+      // A note has one draft, and an open page may have put its own there since this one was read.
+      const latest: IDBRequest<{ id?: string } | undefined> = drafts.get(capture.noteId);
+      latest.onsuccess = () => {
+        if (latest.result?.id === capture.id) drafts.delete(capture.noteId);
+      };
+    }
     tx.oncomplete = () => {
       notify();
       resolve();
