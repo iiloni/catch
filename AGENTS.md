@@ -51,6 +51,9 @@ checkout's stack. Never hard-code container or project names.
 - `./scripts/dev.sh up`: start this worktree's stack and print its URL. Hot reload is on.
 - `./scripts/dev.sh check`: lint, typecheck, unit tests, build. **Must pass before you finish.**
 - `./scripts/dev.sh e2e <file> [--grep <pattern>]`: targeted Playwright tests.
+- `node scripts/start-e2e.ts --ref <pushed branch> -f specs=<file> [-f repeat=20]`: long or repeated
+  Playwright runs, on GitHub instead of this machine (`docs/ci.md`, "Chosen E2E tests"). Repeats
+  can wait an hour for room: run them in the background.
 - `./scripts/dev.sh generate`: create a migration after editing `apps/server/src/db/schema.ts`.
 - `./scripts/dev.sh android`: install Catch Dev on a connected phone (`DEVELOPMENT.md`).
   Agents always pass `--target` with the serial of an emulator they started themselves.
