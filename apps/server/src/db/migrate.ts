@@ -23,6 +23,7 @@ if (env.UPDATE_BACKUPS) {
 }
 
 await migrate(db, { migrationsFolder });
-if (env.UPDATE_BACKUPS) await finishUpdate(backupConfig);
+// Also with the backups turned off: a later update must not take an older backup for its own.
+await finishUpdate(backupConfig);
 await sql.end();
 console.log('Migrations applied');

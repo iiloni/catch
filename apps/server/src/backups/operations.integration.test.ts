@@ -620,6 +620,8 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     const next = () => ({ ...config, appVersion: '0.6.0' });
     const updates = async () =>
       (await listBackups(config)).filter(({ kind }) => kind === 'update').map(({ name }) => name);
+    const lastVersionIn = ({ backupsDir }: BackupConfig) =>
+      readFile(join(backupsDir, '.last-version'), 'utf8').catch(() => null);
     const hours = (count: number) => Date.now() + count * 60 * 60 * 1000;
 
     it('backs up again for a second update soon after the first', async () => {
@@ -649,6 +651,38 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       expect(await backUpBeforeUpdate(next(), 9)).not.toBeNull();
     }, 60_000);
 
+    it('counts an update that ran with these backups turned off', async () => {
+      await writeFile(at('.last-version'), '0.5.0\n');
+      const first = await backUpBeforeUpdate(next(), 9);
+      expect(first).toMatch(/-update/);
+      const start = spawnSync('node_modules/.bin/tsx', ['src/db/migrate.ts'], {
+        env: {
+          ...process.env,
+          DATABASE_URL: config.databaseUrl,
+          BACKUPS_DIR: config.backupsDir,
+          CATCH_VERSION: '0.6.0',
+          UPDATE_BACKUPS: 'false',
+        },
+      });
+      expect(start.status).toBe(0);
+      expect(await lastVersionIn(config)).toBe('0.6.0\n');
+      // Gone back to the older release, then the same update again: that backup is of older data.
+      await writeFile(at('.last-version'), '0.5.0\n');
+      expect(await backUpBeforeUpdate(next(), 9)).toMatch(/-update/);
+      expect(await updates()).toHaveLength(2);
+    }, 60_000);
+
+    it('notes a start that nothing says was an update', async () => {
+      // An image without a release, whose migrations ran with these backups turned off.
+      const unnamed = { ...config, appVersion: null };
+      const now = new Date('2026-10-05T08:00:00Z');
+      await finishUpdate(unnamed, now);
+      expect(JSON.parse(await readFile(at('update.json'), 'utf8'))).toEqual({
+        made: null,
+        finishedAt: now.toISOString(),
+      });
+    });
+
     it('takes the one that the update script has just made, once', async () => {
       const [latest] = await sql`
         DELETE FROM drizzle.__drizzle_migrations
@@ -666,6 +700,12 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
           VALUES (${latest!.hash}, ${latest!.created_at})`;
       }
     }, 60_000);
+
+    it('notes the version also when nothing has made the directory yet', async () => {
+      const fresh = { ...config, backupsDir: at('not/yet/there') };
+      await finishUpdate(fresh);
+      expect(await lastVersionIn(fresh)).toBe('0.5.0\n');
+    });
 
     it('shares the note of the last version with releases from before', async () => {
       await writeFile(at('.last-version'), '0.5.0\n');

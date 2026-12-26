@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseBackupFileName } from '@catch/shared';
 import { z } from 'zod';
@@ -111,13 +111,13 @@ export async function backUpBeforeUpdate(config: BackupConfig, keep: number, now
   return name;
 }
 
-/** Notes that this version has the database: from here on its data changes. */
+/**
+ * Notes that this version has the database: from here on its data changes. At every start, since
+ * without a release's version nothing else tells one that migrated from one that did not.
+ */
 export async function finishUpdate(config: BackupConfig, now = new Date()) {
-  const state = await readState(config);
-  const isNewVersion =
-    config.appVersion !== null && config.appVersion !== (await lastVersion(config));
-  if (!isNewVersion && state.made === null) return;
-  if (isNewVersion) {
+  if (config.appVersion !== null && config.appVersion !== (await lastVersion(config))) {
+    await mkdir(config.backupsDir, { recursive: true, mode: 0o700 }).catch(() => {});
     await writeFile(join(config.backupsDir, LAST_VERSION), `${config.appVersion}\n`).catch(
       () => {},
     );
