@@ -1,5 +1,5 @@
 import { createFileRoute, Navigate, Outlet, redirect } from '@tanstack/react-router';
-import { hasAdminRole } from '@/lib/admin';
+import { hasAdminRole, useAdminAccess } from '@/lib/admin';
 import { authClient } from '@/lib/auth';
 
 export const Route = createFileRoute('/_app/settings/admin')({
@@ -13,9 +13,10 @@ export const Route = createFileRoute('/_app/settings/admin')({
 });
 
 function AdminSettings() {
-  const { data, error, isPending } = authClient.useSession();
+  const { isPending } = authClient.useSession();
+  const isAdmin = useAdminAccess();
   if (isPending) return null;
-  if (error || !hasAdminRole(data?.user)) {
+  if (!isAdmin) {
     return <Navigate to="/settings/general" replace />;
   }
   return <Outlet />;
