@@ -1,5 +1,5 @@
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
-import { backUpBeforeUpdate } from '../backups/beforeUpdate';
+import { backUpBeforeUpdate, finishUpdate } from '../backups/beforeUpdate';
 import { backupConfig } from '../backups/config';
 import { BackupError } from '../backups/errors';
 import { env } from '../env';
@@ -23,5 +23,6 @@ if (env.UPDATE_BACKUPS) {
 }
 
 await migrate(db, { migrationsFolder });
+if (env.UPDATE_BACKUPS) await finishUpdate(backupConfig);
 await sql.end();
 console.log('Migrations applied');
