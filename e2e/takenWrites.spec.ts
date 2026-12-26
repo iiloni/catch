@@ -3,6 +3,7 @@ import {
   APP_LOAD_TIMEOUT,
   card,
   caretToEnd,
+  createNote,
   openNote,
   seedNotes,
   signUp,
@@ -79,6 +80,13 @@ const waitForTaken = (page: Page, text: string) =>
     )
     .toBe(true);
 
+const takenCount = (page: Page) =>
+  page.evaluate(async () => {
+    const { createOutboxStorage } = await import('/src/lib/localStore.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    return (await createOutboxStorage(getSignedInUser().id).taken.all()).length;
+  });
+
 /** The app closes, and opens again without a connection. */
 async function reopenOffline(page: Page) {
   const reopened = await page.context().newPage();
@@ -96,6 +104,25 @@ function watchWrites(page: Page) {
       sent.push(request.postData() ?? '');
   });
   return sent;
+}
+
+const VAULT_PASSWORD = 'correct horse battery';
+
+async function createVault(page: Page) {
+  await page.getByRole('button', { name: 'Open the vault' }).click();
+  const gate = page.getByRole('dialog', { name: 'Vault' });
+  await gate.getByLabel('Vault password').fill(VAULT_PASSWORD);
+  await gate.getByLabel('Repeat it').fill(VAULT_PASSWORD);
+  await gate.getByRole('button', { name: 'Create vault' }).click();
+  await gate.getByRole('button', { name: 'I have saved it' }).click();
+  await expect(page.getByRole('heading', { name: 'Vault', exact: true })).toBeVisible();
+}
+
+async function unlockVault(page: Page) {
+  await page.getByRole('button', { name: 'Open the vault' }).click({ timeout: APP_LOAD_TIMEOUT });
+  const locked = page.getByRole('dialog', { name: 'Vault' });
+  await locked.getByLabel('Vault password').fill(VAULT_PASSWORD);
+  await locked.getByRole('button', { name: 'Unlock', exact: true }).click();
 }
 
 const NOT_LAYOUT =
@@ -248,6 +275,65 @@ test('an edit the server has is kept when the note is next edited offline', asyn
   await reopened.evaluate(() => window.dispatchEvent(new Event('online')));
   // The whole note is sent, so what it lacks is gone from the server's copy.
   expect((await sent).request().postData()).toContain('AAA BBB CCC');
+});
+
+test('a note made before the first sync is there after a restart offline', async ({ page }) => {
+  // Nothing has streamed when the server takes the note, nor does it afterwards.
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  await signUp(page);
+  await createNote(page, 'Made at once');
+  await waitForTaken(page, 'Made at once');
+
+  const reopened = await reopenOffline(page);
+  await expect(card(reopened, 'Made at once')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  // It is still there on the page after that, and gives way to the server's row in the end.
+  await reopened.reload();
+  await expect(card(reopened, 'Made at once')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await reopened.unroute('**/api/**');
+  await reopened.evaluate(() => window.dispatchEvent(new Event('online')));
+  await waitForSyncedRow(reopened, 'Made at once');
+  await expect(card(reopened, 'Made at once')).toHaveCount(1);
+  await expect.poll(() => takenCount(reopened)).toBe(0);
+});
+
+test('a tag, a column and an edit made before the first sync show after a restart offline', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, NOT_LAYOUT);
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  await signUp(page);
+  await page.evaluate(async () => {
+    const collections = await import('/src/lib/collections.ts');
+    const { createNote, updateNote } = await import('/src/lib/notes.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    const userId = getSignedInUser().id;
+    const heading = (text: string) => [
+      { type: 'heading', props: { level: 3 }, content: [{ type: 'text', text, styles: {} }] },
+    ];
+    const { id } = createNote({ userId, content: heading('First text') });
+    updateNote(id, { content: heading('Second text') });
+    const tagId = crypto.randomUUID();
+    collections.write(() => {
+      const tag = { id: tagId, userId, name: 'Health', color: null, icon: null, parentId: null };
+      collections.tagsCollection.insert(tag);
+      const assignment = { id, userId, primaryTagId: tagId, secondaryTagIds: [] };
+      collections.noteTagsCollection.insert(assignment);
+      const column = { id: crypto.randomUUID(), userId, name: 'Later', color: 'blue' };
+      collections.boardColumnsCollection.insert({ ...column, position: 'a0' });
+    });
+  });
+  // Each write waits half a minute for its stream.
+  await waitForQueue(page, 120_000);
+
+  const reopened = await reopenOffline(page);
+  await expect(card(reopened, 'Second text')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(card(reopened, 'Second text').getByText('Health')).toBeVisible();
+  const columns = await reopened.evaluate(async () => {
+    const { boardColumnsCollection } = await import('/src/lib/collections.ts');
+    return [...boardColumnsCollection.values()].map(({ name }) => name);
+  });
+  expect(columns).toEqual(['Later']);
 });
 
 test('a change the server has is not sent again when its tab closes and another takes over', async ({
@@ -428,15 +514,8 @@ test('a vault note’s edit is kept sealed, and shows once unlocked after a rest
   isMobile,
 }) => {
   test.skip(isMobile, NOT_LAYOUT);
-  const password = 'correct horse battery';
   await signUp(page);
-  await page.getByRole('button', { name: 'Open the vault' }).click();
-  const gate = page.getByRole('dialog', { name: 'Vault' });
-  await gate.getByLabel('Vault password').fill(password);
-  await gate.getByLabel('Repeat it').fill(password);
-  await gate.getByRole('button', { name: 'Create vault' }).click();
-  await gate.getByRole('button', { name: 'I have saved it' }).click();
-  await expect(page.getByRole('heading', { name: 'Vault', exact: true })).toBeVisible();
+  await createVault(page);
   const save = (title: string) =>
     page.evaluate(async (title) => {
       const { createNote, updateNote } = await import('/src/lib/notes.ts');
@@ -466,12 +545,30 @@ test('a vault note’s edit is kept sealed, and shows once unlocked after a rest
   expect(kept).not.toContain('Sealed');
 
   const reopened = await reopenOffline(page);
-  await reopened
-    .getByRole('button', { name: 'Open the vault' })
-    .click({ timeout: APP_LOAD_TIMEOUT });
-  const locked = reopened.getByRole('dialog', { name: 'Vault' });
-  await locked.getByLabel('Vault password').fill(password);
-  await locked.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await unlockVault(reopened);
   await expect(card(reopened, 'Sealed after')).toBeVisible();
   await expect(card(reopened, 'Sealed before')).toBeHidden();
+});
+
+test('a vault note made before the first sync shows once unlocked after a restart offline', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, NOT_LAYOUT);
+  await page.route('**/api/shapes/vault-notes**', (route) => route.abort());
+  await signUp(page);
+  await createVault(page);
+  await page.evaluate(async () => {
+    const { createNote } = await import('/src/lib/notes.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    const content = [{ type: 'heading', props: { level: 3 }, content: 'Sealed at once' }];
+    createNote({ userId: getSignedInUser().id, vault: true, content });
+  });
+  await expect(card(page, 'Sealed at once')).toBeVisible();
+  await waitForQueue(page, 80_000);
+  await expect.poll(() => takenCount(page)).toBeGreaterThan(0);
+
+  const reopened = await reopenOffline(page);
+  await unlockVault(reopened);
+  await expect(card(reopened, 'Sealed at once')).toBeVisible();
 });

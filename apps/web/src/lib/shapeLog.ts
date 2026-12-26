@@ -52,6 +52,8 @@ const START_MS = 5000;
 class Stream {
   /** The furthest it has read, or where the device's rows were when it began. */
   position: LogPosition | null = null;
+  /** The log that this page has read from its start, a snapshot, rather than from the device's rows. */
+  snapshotOf: string | null = null;
   /** Settles when the device's rows are in the collection, since it last started. */
   hydrated: Promise<void>;
   /** Has the collection start again, for when the device's rows cannot be read. */
@@ -118,6 +120,7 @@ class Stream {
               metadata.collection.set(key, value);
               const next = key === RESUME_KEY ? logPosition(value) : null;
               if (!next) return;
+              if (next.handle !== this.position?.handle) this.snapshotOf = next.handle;
               this.position = next;
               advanced = true;
             },

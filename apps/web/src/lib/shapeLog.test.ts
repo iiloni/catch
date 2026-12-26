@@ -1,10 +1,11 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { persistedCollectionOptions } from '@tanstack/db-sqlite-persistence-core';
 import { electricCollectionOptions } from '@tanstack/electric-db-collection';
-import { createCollection } from '@tanstack/react-db';
+import { createCollection, type PendingMutation } from '@tanstack/react-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openLocalDatabase } from './localStore';
 import { ShapeLogs } from './shapeLog';
+import { type TakenStore, TakenWrites } from './takenWrites';
 
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock('./compatibility', () => ({
@@ -95,10 +96,15 @@ const answer = (offset: string, rows: Row[], operation: 'insert' | 'update') =>
   );
 
 /** Opens a page whose stream gets these answers, one after another. */
-async function openPage(answers: Response[], logs = new ShapeLogs()) {
+async function openPage(
+  answers: Response[],
+  logs = new ShapeLogs(),
+  answering: Promise<void> = Promise.resolve(),
+) {
   const asked: string[] = [];
   const fetch: typeof globalThis.fetch = async (input) => {
     asked.push(new URL(String(input)).searchParams.get('offset') ?? '');
+    await answering;
     return answers.shift() ?? new Promise<Response>(() => {});
   };
   const local = await openLocalDatabase('stream-test', (id) => logs.of(id).startOver());
@@ -198,6 +204,65 @@ it('saves all that streamed while the device was read again, in a page that stay
   read();
   await vi.waitFor(() => expect(page.collection.get('a')?.text).toBe('new'));
   await vi.waitFor(() => expect(saved()).toEqual({ text: 'new', offset: '20_0' }));
+});
+
+describe('a note the server took before the first snapshot came', () => {
+  /** Electric's first answer. It has the transactions before this one. */
+  const snapshot = (next: string, rows: Row[]) => {
+    const end = { control: 'snapshot-end', xmin: next, xmax: next, xip_list: [] };
+    const messages = [
+      ...rows.map((value) => ({ key: value.id, value, headers: { operation: 'insert' } })),
+      { headers: end },
+      { headers: { control: 'up-to-date' } },
+    ];
+    const { headers } = answer('0_0', [], 'insert');
+    // The client takes an answer with the cursor of an earlier one for the browser's cached copy.
+    headers.set('electric-cursor', next);
+    return new Response(JSON.stringify(messages), { headers });
+  };
+
+  it.each([
+    ['stays until it streams when that is from before it', '7', [], 1],
+    ['is left to the rows when that has it', '8', [{ id: 'a', text: 'newer' }], 0],
+  ])('%s', async (_, next, rows, left) => {
+    const kept = new Map<string, string>();
+    const store: TakenStore = {
+      take: async (id, value) => void kept.set(id, value),
+      all: async () => [...kept].map(([id, value]) => ({ id, value })),
+      get: async (id) => kept.get(id) ?? null,
+      forget: async (id) => void kept.delete(id),
+    };
+    const answers: Response[] = [];
+    const logs = new ShapeLogs();
+    let respond = () => {};
+    const first = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    const page = await openPage(answers, logs, first);
+    const device = { store, rows: page.local.rows };
+    const writes = new TakenWrites(logs, { notes: page.collection as never }, device);
+    const sentAt = await writes.placeOf('notes');
+    expect(sentAt).toBeNull();
+    const note = { id: 'a', text: 'mine' };
+    const mutation = {
+      ...{ type: 'insert', key: 'a', globalKey: 'KEY::notes/a', collection: page.collection },
+      ...{ modified: note, original: {}, changes: {}, optimistic: true },
+    } as unknown as PendingMutation;
+    await writes.take('w', [{ mutation, txid: 7, sentAt }]);
+    writes.show('w');
+    expect(page.collection.get('a')?.text).toBe('mine');
+
+    answers.push(snapshot(next, rows));
+    respond();
+    await vi.waitFor(() => expect(page.collection.status).toBe('ready'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(page.collection.get('a')?.text).toBe(rows[0]?.text ?? 'mine');
+    expect(kept.size).toBe(left);
+    if (left)
+      expect(JSON.parse(kept.get('w') ?? '').sent[0].sentAt).toMatchObject({ handle: 'log' });
+    await page.collection.cleanup();
+    await page.local.destroy();
+  });
 });
 
 describe('when the device’s rows cannot be read', () => {

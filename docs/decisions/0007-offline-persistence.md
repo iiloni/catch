@@ -131,13 +131,25 @@ It must not cover anything newer than itself. Electric's log is in the order of 
 the device had read of it before it sent the write is older. The record holds that place
 (`sentAt`), the further of what this tab had streamed and what any tab had saved, which moves along with the stream until the write's own transaction arrives. A page
 shows a write that an earlier one left only when its saved rows are in the same log and no further
-along than that. If that cannot be told, the server's row stands and the record is dropped. Only a
-device database that fails or is slow to answer leaves it for later. Electric does not stream a
+along than that. A device database that fails or is slow to answer leaves it for later. Electric does not stream a
 transaction that changed nothing, so such a write never arrives: it ends when a later write to the same
 row does, and otherwise 30 seconds after the stream has caught up. Shown are the fields the request
 set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the
 record holds only what is sealed. A change the server makes along with another, such as a deleted
 tag leaving its notes, may not happen there, so it shows only until the stream goes on.
+
+The place is not known (`sentAt` is null) for a write sent before the device has read anything, as
+right after signing in. It is not held up for that. The first snapshot settles it: Electric says
+which transactions a snapshot has, so the page forgets the write if it is in there, and otherwise
+gives it the snapshot's place, since it is newer. A log that starts again is read the same way. A page
+that finds such a record before any rows were saved shows it: what the device has is older. If rows
+were saved in the meantime, by another tab or by a page that closed before it could note the place,
+nothing says whether they have the write. Then a row that is there stands, since it may be newer
+than the write, and the record is dropped; an edit can be off the screen until the device syncs. A
+row that is not there shows, so that a new note does not vanish. Had it been deleted for good on
+another device in those moments, it would show until 30 seconds after the stream has caught up.
+Earlier builds kept the same null and dropped the record as they opened. Those left on a device are
+read by these rules, and an older build still reads what this one saves.
 
 A queued write holds the whole row as its page had it, so it also gets the fields a taken one set,
 on the device too. When the server refuses it, those are what its row goes back to. Taken
