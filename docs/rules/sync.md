@@ -47,6 +47,11 @@ the release after 17.12 and 18.7. `db/walNudge.ts` checks 250 ms after each tran
 Postgres if it is behind. No other write is covered, such as a
 restore's, which `psql` makes. Make no outside request while a transaction is open.
 
+Electric deadlocks with a write if it has to set `REPLICA IDENTITY FULL` when a table's first shape
+opens, so `db/replicaIdentity.ts` sets it after the migrations, before every server start. It reads the
+tables from `SHAPES` and `SHAPE_FILTER` (`routes/shapes.ts`), so a new shape needs no entry elsewhere. A
+dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
+
 ## Collections
 
 - Electric rows skip the collection's Zod schema, so column types that need parsing (such as
