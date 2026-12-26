@@ -21,19 +21,32 @@ const KEEPALIVES = {
   tcp_keepalives_count: 3,
 };
 
+const settings = (values: Record<string, number>) =>
+  Object.entries(values)
+    .map(([name, value]) => `SET ${name} = ${value};\n`)
+    .join('');
+
 // Each step opens its own connection instead of the server's pool: the CLI runs these with
 // no server, and a restore points one at a scratch database. It stays open until it is ended:
-// a restore's own says that its scratch database is in use (`dropLeftScratch`).
-function connect(url: string, name = 'catch-backup') {
+// a restore's own says that its scratch database is in use (`dropLeftScratch`). The settings
+// follow in a statement: a pooler such as PgBouncer refuses a connection that starts with them.
+async function connect(url: string, name = 'catch-backup') {
   const target = new URL(url);
   // One in the URL would win over the name given here.
   target.searchParams.delete('application_name');
-  return postgres(target.href, {
+  const sql = postgres(target.href, {
     max: 1,
     max_lifetime: null,
     onnotice: () => {},
-    connection: { application_name: name, lock_timeout: LOCK_TIMEOUT_MS, ...KEEPALIVES },
+    connection: { application_name: name },
   });
+  try {
+    await sql.unsafe(settings({ lock_timeout: LOCK_TIMEOUT_MS, ...KEEPALIVES }));
+  } catch (error) {
+    await sql.end();
+    throw error;
+  }
+  return sql;
 }
 
 /** The connection as libpq's environment, which keeps the password out of process arguments. */
@@ -102,7 +115,7 @@ function run(command: string, args: string[], url: string) {
 
 /** Whether the database has been migrated at all. A new server's has not. */
 export async function hasCatchData(url: string) {
-  const sql = connect(url);
+  const sql = await connect(url);
   try {
     const [row] = await sql<{ found: boolean }[]>`
       SELECT to_regclass('drizzle.__drizzle_migrations') IS NOT NULL AS found`;
@@ -115,7 +128,7 @@ export async function hasCatchData(url: string) {
 /** What a backup's manifest says about the database, read when the backup starts. */
 export async function databaseInfo(url: string): Promise<DatabaseInfo & { size: number }> {
   if (!(await hasCatchData(url))) throw new BackupError('This server has no data to back up yet.');
-  const sql = connect(url);
+  const sql = await connect(url);
   try {
     const [version] = await sql<{ version: string }[]>`
       SELECT current_setting('server_version') AS version`;
@@ -201,7 +214,7 @@ const SCRATCH = /^catch_restore_[0-9a-f]{12}$/;
  * its own, which other servers on the same Postgres are seen by too.
  */
 export async function dropLeftScratch(url: string) {
-  const sql = connect(url);
+  const sql = await connect(url);
   try {
     const left = await sql<{ name: string; database: boolean }[]>`
       SELECT name, database FROM (
@@ -267,7 +280,7 @@ export async function restoreDatabase(
   },
 ) {
   const scratchName = `catch_restore_${randomBytes(6).toString('hex')}`;
-  const live = connect(url, scratchName);
+  const live = await connect(url, scratchName);
   let scratchUrl = withDatabase(url, scratchName);
   let sandboxed = false;
   try {
@@ -308,7 +321,7 @@ export async function restoreDatabase(
       scratchUrl,
     );
 
-    const scratch = connect(scratchUrl);
+    const scratch = await connect(scratchUrl);
     let restored: string[];
     try {
       await migrate(drizzle(scratch), { migrationsFolder });
@@ -350,7 +363,7 @@ export async function restoreDatabase(
     await writeFile(
       clearFile,
       [
-        ...Object.entries(KEEPALIVES).map(([name, value]) => `SET ${name} = ${value};\n`),
+        settings(KEEPALIVES),
         `SET LOCAL lock_timeout = ${LOCK_TIMEOUT_MS};\n`,
         tables.length > 0 ? `TRUNCATE TABLE ${tables.join(', ')} CASCADE;\n` : '',
       ].join(''),
@@ -394,7 +407,7 @@ export async function restoreDatabase(
  * database even a column's type is up to the backup's author, and these ids become paths.
  */
 export async function listedAttachments(url: string) {
-  const sql = connect(url);
+  const sql = await connect(url);
   try {
     const rows = await sql<{ id: string }[]>`
       SELECT id FROM attachments WHERE status = 'ready' AND deleted_at IS NULL`;
