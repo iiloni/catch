@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { expect, type Locator, test } from './fixtures';
 import {
   APP_LOAD_TIMEOUT,
   card,
@@ -14,6 +14,18 @@ import {
 
 // A landscape tablet, wide enough to show an open note beside the page.
 test.use({ viewport: { width: 1180, height: 820 }, video: 'on' });
+
+/**
+ * Expects an element to come to rest at a place after "Expand note" or "Show gallery". The
+ * pane starts moving only after the next paint, so on a busy machine `settledBox` alone can
+ * take the place it is about to leave for its resting place.
+ */
+async function expectToRestAt(locator: Locator, side: 'x' | 'width', place: number) {
+  await expect
+    .poll(async () => (await locator.boundingBox())?.[side] ?? Number.NaN)
+    .toBeCloseTo(place, 0);
+  expect((await settledBox(locator))[side]).toBeCloseTo(place, 0);
+}
 
 test.describe('expanded Gallery panes', () => {
   test('expanding beside Back animates the same card and dock, preserves editing, and restores the split', async ({
@@ -151,7 +163,7 @@ test.describe('expanded Gallery panes', () => {
     const restore = dialog.getByRole('button', { name: 'Show gallery', exact: true });
     await expect(restore).toHaveAttribute('aria-pressed', 'true');
     await restore.click();
-    expect((await settledBox(dialog)).width).toBeCloseTo(before.width, 0);
+    await expectToRestAt(dialog, 'width', before.width);
     await expect(handle).toHaveAttribute('aria-valuenow', savedShare ?? '');
     await expect(page.getByRole('link', { name: 'Gallery', exact: true })).toBeVisible();
     await expect(account).toBeVisible();
@@ -168,7 +180,7 @@ test.describe('expanded Gallery panes', () => {
     // A second tap can reverse the width spring before it settles.
     await expand.click();
     await restore.click();
-    expect((await settledBox(dialog)).width).toBeCloseTo(before.width, 0);
+    await expectToRestAt(dialog, 'width', before.width);
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(card(page, 'More room')).toBeVisible();
@@ -198,7 +210,7 @@ test.describe('expanded Gallery panes', () => {
     const scrollTop = await scroller.evaluate((element) => element.scrollTop);
     expect(scrollTop).toBeGreaterThan(100);
     await dialog.getByRole('button', { name: 'Expand note', exact: true }).click();
-    expect((await settledBox(dialog)).x).toBeCloseTo(12, 0);
+    await expectToRestAt(dialog, 'x', 12);
     expect(await scroller.evaluate((element) => element.scrollTop)).toBeCloseTo(scrollTop, 0);
     await page.goBack();
     await expect(dialog).toBeHidden();
@@ -373,7 +385,7 @@ test('link and media previews crossfade into their column throughout note expans
   await expect(side).toBeHidden();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await dialog.getByRole('button', { name: 'Expand note', exact: true }).click();
-  expect((await settledBox(surface)).width).toBeCloseTo(after.width, 0);
+  await expectToRestAt(surface, 'width', after.width);
   await expect(inline).toBeHidden();
   await expect(side.getByRole('region', { name: 'Links', exact: true })).toBeVisible();
 });
@@ -386,6 +398,7 @@ test('the extras column springs open and shut as a note gains and loses its only
   await seedNotes(page, [{ title: 'Growing extras', body: 'Plain text' }]);
   const dialog = await openNote(page, 'Growing extras');
   await dialog.getByRole('button', { name: 'Expand note', exact: true }).click();
+  await expectToRestAt(dialog, 'x', 12);
   const surface = dialog.locator('[data-note-scroll]');
   const wide = await settledBox(surface);
   // Card widths, frame by frame, from the first change until it has rested for half a second.
@@ -493,9 +506,11 @@ test('the scrolled page edge blur paints continuously behind both split panes', 
   }
 
   await checkSeam('split-edge-blur');
+  const split = await settledBox(dialog);
   await dialog.getByRole('button', { name: 'Expand note', exact: true }).click();
-  expect((await settledBox(dialog)).x).toBeCloseTo(12, 0);
+  await expectToRestAt(dialog, 'x', 12);
   await dialog.getByRole('button', { name: 'Show gallery', exact: true }).click();
+  await expectToRestAt(dialog, 'x', split.x);
   await checkSeam('restored-edge-blur');
 });
 
