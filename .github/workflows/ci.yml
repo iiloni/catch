@@ -186,8 +186,9 @@ jobs:
         run: ./scripts/dev.sh test --integration
       - if: env.PROJECT == 'android' && matrix.shard == strategy.job-total && (needs.reuse.outputs.scope != 'web' || needs.reuse.outputs.specs != '')
         run: ./scripts/dev.sh e2e --project=api --workers=1
+      # Two tests at once on each machine. Three made tests fail for lack of CPU time.
       - if: env.PROJECT != 'selected'
-        run: ./scripts/dev.sh e2e --project=$PROJECT --shard=${{ matrix.shard }}/${{ strategy.job-total }} --workers=1
+        run: ./scripts/dev.sh e2e --project=$PROJECT --shard=${{ matrix.shard }}/${{ strategy.job-total }} --workers=2
       # One stack, all applicable projects (including API), no empty shards.
       - if: env.PROJECT == 'selected'
         env:
