@@ -12,6 +12,8 @@ export default defineConfig({
       BACKUP_TEST_DATABASE_URL: process.env.DATABASE_URL ?? '',
       // The same server, under the name that the shared `walNudge.integration.test.ts` reads.
       CATCH_TEST_POSTGRES: process.env.DATABASE_URL ?? '',
+      // The stack's Electric, which follows that database.
+      CATCH_TEST_ELECTRIC: process.env.ELECTRIC_URL ?? '',
     },
   },
 });
