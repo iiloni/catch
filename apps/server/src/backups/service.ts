@@ -43,14 +43,19 @@ function begin(kind: 'backup' | 'restore') {
 const reason = (error: unknown) =>
   error instanceof BackupError ? error.message : 'It failed unexpectedly. See the server log.';
 
-/** Claims the server before its first await, so a caller can tell at once that it started. */
+/**
+ * Claims the server before its first await, so a caller can tell at once that it started.
+ * `first` runs once the server is claimed.
+ */
 export async function runBackup(
   kind: 'manual' | 'scheduled',
   includeAttachments: boolean,
   keep?: number,
+  first?: () => Promise<void>,
 ) {
   begin('backup');
   try {
+    await first?.();
     const name = await createBackup(backupConfig, { kind, includeAttachments });
     if (keep) await pruneBackups(backupConfig.backupsDir, kind, keep);
     lastBackup = { finishedAt: new Date().toISOString(), name, error: null };
@@ -148,13 +153,24 @@ export async function saveSchedule(schedule: BackupSchedule, now = new Date()) {
   await writeSchedule(backupConfig.backupsDir, { ...state, schedule });
 }
 
-async function runDueBackup() {
+/** The run last tried, for when a directory that cannot be written to cannot keep it either. */
+let attempted = '';
+
+export async function runDueBackup(now = new Date()) {
   const state = await readSchedule(backupConfig.backupsDir);
-  const due = backupDueDate(state.schedule, state.lastRunDate, new Date());
-  if (!due || isBusy()) return;
-  // Recorded first, so a backup that fails is reported once rather than retried each minute.
-  await writeSchedule(backupConfig.backupsDir, { ...state, lastRunDate: due, ran: true });
-  const name = await runBackup('scheduled', state.schedule.includeAttachments, state.schedule.keep);
+  const due = backupDueDate(state.schedule, state.lastRunDate, now);
+  const { time, timeZone, includeAttachments, keep } = state.schedule;
+  const run = `${due} ${time} ${timeZone}`;
+  if (!due || run === attempted || isBusy()) return;
+  attempted = run;
+  // Recorded first, so a backup that fails is reported once rather than retried each minute,
+  // and only once the server is claimed, so a manual backup cannot take the day's turn.
+  const name = await runBackup('scheduled', includeAttachments, keep, () =>
+    // What is wrong with the directory is for the backup itself to say.
+    writeSchedule(backupConfig.backupsDir, { ...state, lastRunDate: due, ran: true }).catch(
+      () => {},
+    ),
+  );
   console.log(`Scheduled backup saved as ${name}`);
 }
 
