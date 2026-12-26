@@ -96,6 +96,16 @@ export async function observeProtocolResponse(response: Response) {
   throw new CompatibilityError(issue);
 }
 
+/**
+ * The browser's session cookie is whichever account signed in last. An older server answers for
+ * that one when a request has no token, as on a page whose account another tab signed out, so
+ * such a request takes no cookies along. Beside a token they are harmless, and a proxy with a
+ * sign-in of its own needs them (ADR 0019).
+ */
+export function credentialsFor(headers: Headers): RequestCredentials {
+  return /^Bearer \S/.test(headers.get('Authorization') ?? '') ? 'same-origin' : 'omit';
+}
+
 export const compatibleFetch: typeof fetch = (input, init) => gatedFetch(input, init, true);
 
 /**
@@ -115,7 +125,8 @@ async function gatedFetch(
     headers.set(key, value);
   });
   headers.set(API_PROTOCOL_HEADER, String(API_PROTOCOL_VERSION));
-  const response = await fetch(input, { ...init, headers });
+  const credentials = init?.credentials ?? credentialsFor(headers);
+  const response = await fetch(input, { ...init, credentials, headers });
   if (response.status === 401 && ownSession) updateSyncStatus({ signedOut: true });
   await observeProtocolResponse(response);
   return response;

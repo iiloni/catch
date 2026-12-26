@@ -9,6 +9,7 @@ import {
   followAccountNumber,
   forgetAccount,
   getAccounts,
+  getAuthToken,
   getSignedInUser,
   pageAccountGone,
   removedKey,
@@ -91,21 +92,47 @@ export function openAccountNote(userId: string, noteId: string) {
   );
 }
 
+/** How long signing out waits for the server in all: for its reminders, then its session. */
+const SERVER_WAIT_MS = 5000;
+const after = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /**
- * While the session still stands, the server must stop sending this browser the account's
- * reminders. Not for long, though: a connection that never answers must not hold up leaving,
- * and then the browser drops its subscription instead, for the accounts that stay to make
- * again.
+ * The server must stop sending this browser the account's reminders, or the browser drops its
+ * subscription instead, for the accounts that stay to make again. The phone keeps reminders and
+ * a token of its own, to ring with the app closed.
  */
-async function stopRinging(account: Account) {
-  const left = await Promise.race([
-    leavePush(account).then(
-      () => true,
-      () => false,
-    ),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
+async function stopRinging(userId: string | undefined, account: Account | undefined) {
+  const left = account
+    ? await Promise.race([
+        leavePush(account).then(
+          () => true,
+          () => false,
+        ),
+        after(SERVER_WAIT_MS).then(() => false),
+      ])
+    : false;
+  await Promise.allSettled([
+    left ? undefined : dropPushSubscription(),
+    nativeReminders.clear(userId),
   ]);
-  if (!left) await dropPushSubscription().catch(() => undefined);
+}
+
+/**
+ * Ends an account's session on the server, as far as it answers in time, reminders first: that
+ * takes the session. Without an answer the server keeps the session until it expires, and the
+ * device forgets it either way. `endSession` is asked even with no time left, and has to outlive
+ * the page.
+ */
+async function leaveServer(
+  userId: string | undefined,
+  account: Account | undefined,
+  endSession: () => Promise<unknown>,
+) {
+  const timeUp = after(SERVER_WAIT_MS);
+  // A server that does not answer takes up all the time, and the browser and the phone then
+  // need a moment for their part.
+  await Promise.race([stopRinging(userId, account), after(SERVER_WAIT_MS + 1000)]);
+  await Promise.race([endSession().catch(() => undefined), timeUp]);
 }
 
 /**
@@ -222,17 +249,16 @@ export async function signOutAccount(account: Account) {
   if (account.user.id === getSignedInUser()?.id) return signOutCurrentAccount();
   if (!(await clearAccountWidgets(account.user.id))) return;
   localStorage.setItem(removedKey(account.user.id), 'true');
-  await stopRinging(account);
-  await nativeReminders.clear(account.user.id).catch(() => undefined);
-  // Offline the server keeps the session until it expires; the device forgets it either way.
-  await fetch(`${getServerUrl()}/api/auth/sign-out`, {
-    method: 'POST',
-    // The browser's own cookie is another account's session.
-    credentials: 'omit',
-    headers: { Authorization: `Bearer ${account.token}`, 'Content-Type': 'application/json' },
-    body: '{}',
-    signal: AbortSignal.timeout(5000),
-  }).catch(() => undefined);
+  await leaveServer(account.user.id, account, () =>
+    fetch(`${getServerUrl()}/api/auth/sign-out`, {
+      method: 'POST',
+      // The browser's own cookie is another account's session.
+      credentials: 'omit',
+      headers: { Authorization: `Bearer ${account.token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+      keepalive: true,
+    }),
+  );
   const { id } = account.user;
   if (!(await deleteAccountData(id))) rememberUnfinished(id);
   // What the device remembered for this user: a later sign-in starts as on a new device,
@@ -260,13 +286,11 @@ export async function signOutCurrentAccount() {
   const account = getAccounts().find((other) => other.user.id === user?.id);
   if (!(await clearAccountWidgets(user?.id))) return;
   if (user) localStorage.setItem(removedKey(user.id), 'true');
-  // The accounts that stay signed in go on ringing.
-  if (account) await stopRinging(account);
-  else await dropPushSubscription().catch(() => undefined);
-  // The phone keeps reminders and a token of its own to ring with the app closed.
-  await nativeReminders.clear(user?.id).catch(() => undefined);
-  // Offline the server keeps the session until it expires; the device forgets it either way.
-  await authClient.signOut().catch(() => undefined);
+  // Read now: by the time a late request is sent, this device can have forgotten it.
+  const token = getAuthToken() ?? '';
+  await leaveServer(user?.id, account, () =>
+    authClient.signOut({ fetchOptions: { auth: { type: 'Bearer', token }, keepalive: true } }),
+  );
   await clearLocalData().catch((error: unknown) => {
     // Staying signed in would keep all of it. What is left goes with a later page.
     console.warn("Some of a signed-out account's data is still on this device.", error);

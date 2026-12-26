@@ -1,7 +1,12 @@
 import { API_PROTOCOL_HEADER, API_PROTOCOL_VERSION } from '@catch/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const auth = vi.hoisted(() => ({ token: null as string | null }));
 vi.mock('./serverUrl', () => ({ getServerUrl: () => 'https://catch.example' }));
+vi.mock('./auth', () => ({
+  getAuthToken: () => auth.token,
+  getSignedInUser: () => null,
+}));
 const fetcher = vi.fn();
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 /** Rows as Electric answers with them. */
@@ -27,6 +32,65 @@ describe('client compatibility transport', () => {
     expect(getSyncStatus().signedOut).toBe(false);
     await compatibleFetch('https://catch.example/api/push/subscriptions');
     expect(getSyncStatus().signedOut).toBe(true);
+  });
+
+  describe('on a page whose account was signed out in another tab', () => {
+    beforeEach(() => {
+      auth.token = null;
+      fetcher.mockImplementation(async (url: string | URL) =>
+        String(url).endsWith('/compatibility') ? json(compatible) : rows(),
+      );
+    });
+    /** What the browser was asked to send along with the one request `ask` makes. */
+    async function sentWith(ask: () => Promise<unknown>) {
+      await ask().catch(() => {});
+      const calls = fetcher.mock.calls.filter(([url]) => !String(url).endsWith('/compatibility'));
+      expect(calls).toHaveLength(1);
+      return calls[0]?.[1].credentials;
+    }
+    const ID = '0199a0a0-0000-7000-8000-000000000102';
+    const requests: [string, () => Promise<unknown>][] = [
+      ['a write', async () => (await import('./api')).api.deleteNote(ID)],
+      ['the server’s version', async () => (await import('./api')).api.versionInfo()],
+      ['adding a shared note', async () => (await import('./api')).api.acceptShare('token')],
+      ['an admin’s action', async () => (await import('./api')).api.resetUserPassword('user')],
+      ['backups', async () => (await import('./serverBackups')).serverBackups.overview()],
+      [
+        'a shape',
+        async () =>
+          (await import('./compatibility')).compatibleShapeFetch('https://catch.example/api/x', {
+            headers: { Authorization: `Bearer ${auth.token ?? ''}` },
+          }),
+      ],
+    ];
+
+    it.each(requests)('sends no cookie, another account’s session, with %s', async (_, ask) => {
+      expect(await sentWith(ask)).toBe('omit');
+    });
+
+    it.each(requests)('sends cookies beside a token, for a proxy, with %s', async (_, ask) => {
+      auth.token = 'token';
+      expect(await sentWith(ask)).toBe('same-origin');
+    });
+
+    it('reads a shared note with cookies, for a proxy, but only as a guest', async () => {
+      const { api } = await import('./api');
+      expect(await sentWith(() => api.sharedNote('token'))).toBe('same-origin');
+      fetcher.mockImplementation(async () => json({ viewer: 'owner' }));
+      expect(await api.sharedNote('token')).toEqual({ viewer: 'guest' });
+      auth.token = 'token';
+      expect(await api.sharedNote('token')).toEqual({ viewer: 'owner' });
+    });
+
+    it('uploads no backup', async () => {
+      const opened = vi.fn();
+      vi.stubGlobal('XMLHttpRequest', opened);
+      const { serverBackups } = await import('./serverBackups');
+      await expect(serverBackups.upload(new Blob(), () => {})).rejects.toMatchObject({
+        status: 401,
+      });
+      expect(opened).not.toHaveBeenCalled();
+    });
   });
 
   it('pauses a refused shape, preserves pending writes, and resumes after sign-in', async () => {

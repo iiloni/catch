@@ -51,7 +51,12 @@ import type {
 } from '@catch/shared';
 import { z } from 'zod';
 import { getAuthToken } from './auth';
-import { compatibleFetch, compatibleFetchAsOther, mayBeOwnAnswer } from './compatibility';
+import {
+  compatibleFetch,
+  compatibleFetchAsOther,
+  credentialsFor,
+  mayBeOwnAnswer,
+} from './compatibility';
 import { getServerUrl } from './serverUrl';
 
 export class ApiError extends Error {
@@ -95,13 +100,15 @@ async function request<T>(path: string, init: RequestInit & { as?: string }): Pr
       : as !== undefined && as !== own
         ? compatibleFetchAsOther
         : compatibleFetch;
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...options.headers,
+  };
   const response = await fetcher(`${getServerUrl()}/api${path}`, {
+    credentials: credentialsFor(new Headers(headers)),
     ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...options.headers,
-    },
+    headers,
   });
   if (!response.ok) {
     const body = await response.text();
@@ -243,8 +250,17 @@ export const api = {
   deleteSharedNote: (noteId: string) =>
     request<TxidResponse>(`/shared-notes/${noteId}`, { method: 'DELETE' }),
   // What a share link shows. It needs no account, and says what the reader may do if they have one.
-  sharedNote: (token: string, signal?: AbortSignal) =>
-    request<SharedNoteView>(`/shares/${token}`, { method: 'GET', cache: 'no-store', signal }),
+  // So it keeps its cookies without a token too, for a proxy with a sign-in of its own. What an
+  // older server then says of the cookie's account is not this page's.
+  sharedNote: async (token: string, signal?: AbortSignal): Promise<SharedNoteView> => {
+    const view = await request<SharedNoteView>(`/shares/${token}`, {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal,
+    });
+    return getAuthToken() ? view : { ...view, viewer: 'guest' };
+  },
   acceptShare: (token: string, body: AcceptShare = {}) =>
     request<AcceptShareResponse>(`/shares/${token}/accept`, {
       method: 'POST',

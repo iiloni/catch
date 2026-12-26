@@ -1,4 +1,5 @@
 import { expect, type Page, test } from './fixtures';
+import { APP_LOAD_TIMEOUT, card, seedNotes, signUp, waitForSyncedRow } from './helpers';
 
 /** Opens the test's database in this tab, with the library the app keeps its rows in. */
 const openDatabase = (page: Page) =>
@@ -114,3 +115,74 @@ for (const end of ['closes', 'reloads'] as const)
     expect(await values(other)).toEqual([{ n: 2 }]);
     expect(await run(other, 'PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }]);
   });
+
+/** Runs SQL on the database the app keeps the signed-in account's rows in. */
+const runOnRows = (page: Page, sql: string) =>
+  page.evaluate(async (sql) => {
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    const { openBrowserWASQLiteOPFSDatabase } = await import(
+      /* @vite-ignore */ '/@id/@tanstack/browser-db-sqlite-persistence'
+    );
+    const database = await openBrowserWASQLiteOPFSDatabase({
+      databaseName: `catch-${getSignedInUser().id}.sqlite`,
+    });
+    const rows: Record<string, unknown>[] = await database.execute(sql);
+    await database.close?.();
+    return rows;
+  }, sql);
+
+const withoutMark = (page: Page) =>
+  runOnRows(
+    page,
+    `SELECT collection_id FROM collection_metadata
+     WHERE key = 'electric:resume' AND json_extract(value, '$.gapless') IS NULL`,
+  );
+
+test('a device that missed an edit shows its notes offline, and the edit once it is back', async ({
+  page,
+}) => {
+  test.slow();
+  await signUp(page);
+  await seedNotes(page, ['Another note', 'Newest text']);
+  await waitForSyncedRow(page, 'Another note');
+  await waitForSyncedRow(page, 'Newest text');
+  await expect.poll(() => withoutMark(page)).toEqual([]);
+
+  // As two tabs of an older build left it: the saved offsets are past an edit the rows lack.
+  await page.route('**/api/**', (route) => route.abort());
+  const [table] = await runOnRows(
+    page,
+    `SELECT table_name AS name FROM collection_registry WHERE collection_id = 'notes'`,
+  );
+  await runOnRows(
+    page,
+    `UPDATE ${table?.name} SET value = replace(value, 'Newest text', 'Old text')`,
+  );
+  await runOnRows(page, `UPDATE collection_metadata SET value = json_remove(value, '$.gapless')`);
+
+  await page.reload();
+  await expect(card(page, 'Old text')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(card(page, 'Another note')).toBeVisible();
+  // It did not get its rows yet, so the next page has to try again.
+  expect(await withoutMark(page)).not.toEqual([]);
+
+  await page.unroute('**/api/**');
+  const starts: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.endsWith('/shapes/notes')) starts.push(url.searchParams.get('offset') ?? '');
+  });
+  await page.reload();
+  await expect(card(page, 'Newest text')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(card(page, 'Old text')).toBeHidden();
+  await expect(card(page, 'Another note')).toBeVisible();
+  expect(starts[0]).toBe('-1');
+  await expect.poll(() => withoutMark(page), { timeout: 15_000 }).toEqual([]);
+
+  // Only once: from here on it goes on from what it has.
+  starts.length = 0;
+  await page.reload();
+  await expect(card(page, 'Newest text')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect.poll(() => starts.length).toBeGreaterThan(0);
+  expect(starts[0]).not.toBe('-1');
+});
