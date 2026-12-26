@@ -37,6 +37,23 @@ for (const path of ['/src/main.tsx', '/settings/account']) {
   });
 }
 
+// Going to the address of the page that is open only moves to its fragment.
+test('a raw goto to an address with a fragment loads again after a network change', async ({
+  page,
+}) => {
+  await signUp(page);
+  const failures = simulateNetworkChange(page, '/src/main.tsx');
+  await page.route('**/src/main.tsx', (route) =>
+    failures.length ? route.continue() : route.abort('internetdisconnected'),
+  );
+  await page.goto('/capture#url=https%3A%2F%2Fexample.com%2F');
+  await expect(page.locator('main').getByLabel('URL', { exact: true })).toHaveValue(
+    'https://example.com/',
+    { timeout: APP_LOAD_TIMEOUT },
+  );
+  expect(failures).toEqual(['net::ERR_INTERNET_DISCONNECTED']);
+});
+
 test('a late startup import can still restart a blank tab after load', async ({ context }) => {
   const tab = await context.newPage();
   const failures = simulateNetworkChange(tab, '/late.js');

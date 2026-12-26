@@ -1,6 +1,6 @@
 import { blocksToPlainText } from '../packages/shared/src/plainText';
 import { expect, type Page, test } from './fixtures';
-import { card, noteToolbar, openDeck, openNote, signUp } from './helpers';
+import { card, noteToolbar, openDeck, openNote, reloadApp, signUp } from './helpers';
 
 async function seed(page: Page, vault: boolean) {
   await signUp(page);
@@ -47,7 +47,7 @@ async function states(page: Page) {
 }
 
 async function reloadGallery(page: Page, vault: boolean) {
-  await page.reload();
+  await reloadApp(page);
   if (vault) {
     await expect
       .poll(() =>

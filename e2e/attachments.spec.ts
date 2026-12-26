@@ -1,5 +1,14 @@
 import { expect, test } from './fixtures';
-import { card, openNote, seedNotes, signIn, signUp, waitForPageTransition } from './helpers';
+import {
+  APP_LOAD_TIMEOUT,
+  card,
+  openNote,
+  reloadApp,
+  seedNotes,
+  signIn,
+  signUp,
+  waitForPageTransition,
+} from './helpers';
 
 test.use({
   launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] },
@@ -62,7 +71,7 @@ test('inline images keep their space when the opening preview becomes the editor
     const { forgetAttachmentBlob } = await import('/src/lib/attachmentFiles.ts');
     await forgetAttachmentBlob(id!);
   }, attachmentId);
-  await page.reload();
+  await reloadApp(page);
   await expect
     .poll(() =>
       page.evaluate(async () => {
@@ -370,8 +379,10 @@ test('attachments preview, retain their catalog without blocks, and remove priva
     timeout: 30000,
   });
   await page.reload();
+  await expect(page.getByRole('dialog').getByRole('textbox')).toBeVisible({
+    timeout: APP_LOAD_TIMEOUT,
+  });
   await expect(media.getByTitle('pixel.png', { exact: true })).toBeVisible();
-  await expect(page.getByRole('dialog').getByRole('textbox')).toBeVisible();
   await expect(page.locator('.note-editor [data-content-type="image"]')).toHaveCount(0);
 
   const other = await browser.newContext();
@@ -410,7 +421,9 @@ test('attachments preview, retain their catalog without blocks, and remove priva
     )
     .toEqual(content);
   await second.reload();
-  await expect(second.locator('.note-editor [data-content-type="image"]')).toHaveCount(1);
+  await expect(second.locator('.note-editor [data-content-type="image"]')).toHaveCount(1, {
+    timeout: APP_LOAD_TIMEOUT,
+  });
   await media.getByRole('button', { name: 'Manage Renamed.png' }).click();
   await page.getByRole('menuitem', { name: 'Remove attachment' }).click();
   await expect(media).toBeHidden();
@@ -599,7 +612,9 @@ test.describe('live capture', () => {
       timeout: 30000,
     });
     await page.reload();
-    await expect(page.locator('.note-editor [data-content-type="audio"] audio')).toBeVisible();
+    await expect(page.locator('.note-editor [data-content-type="audio"] audio')).toBeVisible({
+      timeout: APP_LOAD_TIMEOUT,
+    });
     await expect(page.locator('.note-editor [data-content-type="video"] video')).toBeVisible();
     await expect(media.getByRole('listitem')).toHaveCount(3);
   });

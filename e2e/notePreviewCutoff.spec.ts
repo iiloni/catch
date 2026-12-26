@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { card, noteAction, openNote, seedNotes, signUp } from './helpers';
+import { card, noteAction, openApp, openNote, seedNotes, signUp } from './helpers';
 
 test.beforeEach(async ({ page }) => {
   await signUp(page);
@@ -90,7 +90,7 @@ test('a share link shows the whole note without the cutoff', async ({ page, brow
     .toBe(200);
 
   const guest = await (await browser.newContext()).newPage();
-  await guest.goto(link);
+  await openApp(guest, link);
   const shared = guest.getByRole('article', { name: 'Shared note' });
   await expect(shared.getByText('Past the cutoff')).toBeVisible();
   await expect(shared.getByText('Card preview ends here')).toBeHidden();
