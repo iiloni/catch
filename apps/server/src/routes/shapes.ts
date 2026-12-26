@@ -3,6 +3,12 @@ import type { AppEnv } from '../context';
 import { env } from '../env';
 import { requireUser } from '../lib/requireUser';
 
+/**
+ * The rows of a shape that a user gets. `db/replicaIdentity.ts` reads the synced tables from this
+ * and `SHAPES`.
+ */
+export const SHAPE_FILTER = 'user_id = $1';
+
 /** Columns clients may sync. Server-only columns (search vectors) stay out. */
 export const SHAPES: Record<string, { table: string; columns: string[] }> = {
   'note-history': {
@@ -196,7 +202,7 @@ export const shapeRoutes = new Hono<AppEnv>()
     }
     upstream.searchParams.set('table', shape.table);
     upstream.searchParams.set('columns', shape.columns.join(','));
-    upstream.searchParams.set('where', 'user_id = $1');
+    upstream.searchParams.set('where', SHAPE_FILTER);
     upstream.searchParams.set('params[1]', user.id);
     if (env.ELECTRIC_SECRET) upstream.searchParams.set('secret', env.ELECTRIC_SECRET);
 

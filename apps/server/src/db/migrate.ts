@@ -5,6 +5,7 @@ import { BackupError } from '../backups/errors';
 import { env } from '../env';
 import { db, sql } from './client';
 import { migrationsFolder } from './migrations';
+import { setReplicaIdentities } from './replicaIdentity';
 
 if (env.UPDATE_BACKUPS) {
   try {
@@ -23,6 +24,7 @@ if (env.UPDATE_BACKUPS) {
 }
 
 await migrate(db, { migrationsFolder });
+await setReplicaIdentities(sql);
 // Also with the backups turned off: a later update must not take an older backup for its own.
 await finishUpdate(backupConfig);
 await sql.end();

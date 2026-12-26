@@ -46,6 +46,14 @@ a half-written database. The worker now asks the journal file itself, and once i
 waits up to two seconds for the closed tab's file handles instead of failing the statement.
 `e2e/shared-database.spec.ts` shows whether a newer version of the package still needs this.
 
+**A tab keeps the database for a burst of statements.** One tab at a time has its files open, and the
+package's file layer gave them up after the running statement when another tab asked. Tabs that opened
+together then swapped after nearly every statement. That is slow in every browser, and in Firefox
+before 162 each swap costs about 80 ms, since it records a call stack through SQLite's WebAssembly
+code. Our patch keeps the files until the tab has asked nothing for 20 ms, or has had them for 100 ms
+and no transaction is running. A longer limit does little more for the total, and makes a change in
+another tab wait longer.
+
 **Saved rows are those of the offset saved with them.** Every tab streams and saves by itself, and
 the persistence package numbers saves per tab. Two tabs could number a save alike, and the second
 was dropped, or a slow tab could put older rows back after a newer save; the offset saved next then
