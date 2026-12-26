@@ -48,6 +48,8 @@ const available = Capacitor.getPlatform() === 'android';
 
 // The watcher outlives the sign-out that clears the phone, and would hand the token back.
 let cleared = false;
+// Hands the phone what the running watcher last knew.
+let tellPhone = () => {};
 
 async function status() {
   const status = statusSchema.parse(await Reminders.status());
@@ -74,6 +76,14 @@ export const nativeReminders = {
   },
   async disable() {
     await Reminders.disable();
+  },
+  /** Turns reminders back on after a sign-out that was cut short, without asking for anything. */
+  async resume() {
+    const { enabled, permission } = await status();
+    if (!enabled && permission === 'granted') await Reminders.enable();
+    // This page may be the one whose sign-out failed, after the phone forgot its alarms.
+    cleared = false;
+    tellPhone();
   },
   test: () => Reminders.test(),
   /**
@@ -150,6 +160,7 @@ export function watchNativeReminders() {
       unsent: wasUnsent,
     }).catch(failed);
   };
+  tellPhone = tell;
   const stopWatching = watchReminderAlarms((next) => {
     alarms = next;
     void settleSnoozes().catch(failed);
@@ -170,6 +181,7 @@ export function watchNativeReminders() {
     void settleSnoozes().catch(failed);
   });
   return () => {
+    tellPhone = () => {};
     stopWatching();
     stopFollowingWrites();
     stopFollowing();
