@@ -105,8 +105,15 @@ Postgres can take a minute to let go of the tables, and Catch waits for that whe
 
 A restore needs free space for a while: seven to eight times the size of the database, plus the
 attachments that the server lacks. It does not start without that, and stops before it has
-changed anything if the backup turns out to need more than there is. It sees the disk with the
-backups, and the one with the attachments if that is another, but not the database's own.
+changed anything if the backup turns out to need more than there is.
+
+Postgres takes most of that room, on its own disk. The server asks Postgres which machine and disk
+it is on, and counts its share there if the backups or the attachments are on that disk too. If
+neither is, for example with Postgres on another machine, only the files written on this side
+count: about four times the size of the database at most. Whether Postgres has room for the rest,
+about 5.5 times, is then for you to check. The server can only find out as a superuser, like the
+database user of the supplied Compose file, and with the data and the backups on ordinary disks
+rather than network shares. Otherwise it takes Postgres to be on the disk with the backups.
 
 About half of that is not copies of the data but Postgres's log (`pg_wal`), which it keeps until
 Electric has read it, and what it sets aside for Electric (`pg_replslot`). Measured with Postgres 17

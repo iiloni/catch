@@ -20,14 +20,19 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { migrationsFolder } from '../db/migrations';
 import { DATABASE, extractFile, openArchive, writeArchive } from './archive';
 import { backUpBeforeUpdate, finishUpdate } from './beforeUpdate';
+import { directoryBesideDatabase } from './databaseDisk';
 import { createBackup, restoreBackup } from './operations';
 import { dropLeftScratch, restoreDatabase } from './postgres';
 import { type BackupConfig, listBackups } from './store';
 
+vi.mock('./databaseDisk', async (actual) => {
+  const module = await actual<typeof import('./databaseDisk')>();
+  return { ...module, directoryBesideDatabase: vi.fn(module.directoryBesideDatabase) };
+});
 vi.mock('./lockTimeout', () => ({ LOCK_TIMEOUT_MS: 2000 }));
 vi.mock('node:fs/promises', async (actual) => {
   const fs = await actual<typeof import('node:fs/promises')>();
-  return { ...fs, statfs: vi.fn(fs.statfs) };
+  return { ...fs, statfs: vi.fn(fs.statfs), stat: vi.fn(fs.stat) };
 });
 
 /**
@@ -36,6 +41,9 @@ vi.mock('node:fs/promises', async (actual) => {
  */
 const serverUrl = process.env.BACKUP_TEST_DATABASE_URL ?? '';
 const available = serverUrl !== '' && spawnSync('pg_dump', ['--version']).status === 0;
+
+const { stat: realStat } =
+  await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
 
 const NOTE = '0199a0a0-0000-7000-8000-00000000000a';
 const ROOT = '0199a0a0-0000-7000-8000-00000000000c';
@@ -593,6 +601,48 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     expect(await scratch()).toEqual([]);
     expect(await safetyBackups()).toEqual([]);
     expect(await notes()).toEqual(['later']);
+  }, 60_000);
+
+  it('looks for the room of Postgres on the disk that Postgres is on', async () => {
+    const name = await createBackup(config, databaseOnly);
+    await rename('later');
+    // Room for what is written beside the backups, and not for all that Postgres takes.
+    let besideFiles = 1000;
+    vi.mocked(statfs).mockImplementation(
+      async (path) =>
+        ({
+          bavail: path === config.attachmentsDir ? besideFiles : 80,
+          bsize: MB,
+          blocks: path === config.attachmentsDir ? 2000 : 1000,
+        }) as never,
+    );
+    // It is one disk here, which `requireRoom` would see.
+    vi.mocked(stat).mockImplementation(async (path, ...options) => {
+      const info = await realStat(path, ...options);
+      return path === config.attachmentsDir ? Object.assign(info, { dev: -1 }) : info;
+    });
+    try {
+      // Nothing says that Postgres is elsewhere.
+      await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
+      expect(await notes()).toEqual(['later']);
+
+      vi.mocked(directoryBesideDatabase).mockResolvedValueOnce(config.attachmentsDir);
+      besideFiles = 70;
+      await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
+      expect(await notes()).toEqual(['later']);
+      vi.mocked(directoryBesideDatabase).mockResolvedValueOnce(config.attachmentsDir);
+      besideFiles = 1000;
+      await restoreBackup(config, at(name));
+      expect(await notes()).toEqual(['kept']);
+
+      await rename('later');
+      vi.mocked(directoryBesideDatabase).mockResolvedValueOnce(null);
+      besideFiles = 0;
+      await restoreBackup(config, at(name));
+      expect(await notes()).toEqual(['kept']);
+    } finally {
+      vi.mocked(stat).mockImplementation(realStat);
+    }
   }, 60_000);
 
   it('stops when the rows take so much room as text that the rest would not fit', async () => {

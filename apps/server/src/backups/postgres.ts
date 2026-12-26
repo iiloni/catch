@@ -180,6 +180,26 @@ async function databaseSize(sql: postgres.Sql) {
   return Number(row?.size ?? 0);
 }
 
+/**
+ * What tells where Postgres runs and keeps its data, or null when the database user may not read
+ * the files that do. Only a superuser may, like that of the supplied Compose file.
+ */
+export async function serverPlace(url: string) {
+  const sql = await connect(url);
+  try {
+    const [role] = await sql<{ superuser: boolean }[]>`
+      SELECT rolsuper AS superuser FROM pg_roles WHERE rolname = current_user`;
+    if (!role?.superuser) return null;
+    const [place] = await sql<{ bootId: string; mountinfo: string; dataDirectory: string }[]>`
+      SELECT pg_read_file('/proc/sys/kernel/random/boot_id', 0, 100) AS "bootId",
+        pg_read_file('/proc/self/mountinfo', 0, 1000000) AS mountinfo,
+        current_setting('data_directory') AS "dataDirectory"`;
+    return place ?? null;
+  } finally {
+    await sql.end();
+  }
+}
+
 const journalSchema = z.object({ entries: z.array(z.object({ when: z.number().int() })) });
 
 /** When this build's newest migration was generated. A backup past it came from a newer Catch. */
@@ -229,9 +249,16 @@ async function publicTables(sql: postgres.Sql) {
  * the scratch database is loaded, and once the rows are written out as text. On top come the dump
  * and the safety backup. Postgres logs every row twice and keeps that until Electric has read it,
  * and sets the rows aside for Electric on disk as well. Measured at 5.4, 3.6 and 3.0 at most
- * (docs/backups.md).
+ * (docs/backups.md). The parts are for when Postgres is on a disk of its own: `files` is the rows
+ * as text, up to 1.25 times, and `database` the rest, up to 4.8 and then 3.1.
  */
-export const ROOM = { start: 6, loaded: 4, written: 3.5 };
+export const ROOM = {
+  loading: { all: 0, files: 0, database: 0 },
+  start: { all: 6, files: 2, database: 5.5 },
+  loaded: { all: 4, files: 2, database: 3.5 },
+  written: { all: 3.5, files: 1, database: 3.5 },
+};
+export type RestoreStage = keyof typeof ROOM;
 
 const SCRATCH = /^catch_restore_[0-9a-f]{12}$/;
 
@@ -297,8 +324,8 @@ export async function restoreDatabase(
     migrationsFolder: string;
     /** Whether the live database has this build's schema already. */
     migrated?: boolean;
-    /** Rejects when the disk has less than this left for the rest of the restore. */
-    hasRoom?: (bytes: number) => Promise<unknown>;
+    /** Rejects when there is too little room for the rest of a restore of this much data. */
+    hasRoom?: (stage: RestoreStage, size: number) => Promise<unknown>;
     /**
      * Runs once the dump has proved good, just before the live rows are replaced, with the
      * attachments whose files the new rows expect.
@@ -346,7 +373,7 @@ export async function restoreDatabase(
       'pg_restore',
       ['--no-owner', '--no-privileges', '--exit-on-error', '--dbname', scratchName, dumpFile],
       scratchUrl,
-      () => hasRoom(0),
+      () => hasRoom('loading', 0),
     );
 
     const scratch = await connect(scratchUrl);
@@ -357,7 +384,7 @@ export async function restoreDatabase(
       restored = await publicTables(scratch);
       // Now it is certain, also for a backup that does not say.
       size = await databaseSize(scratch);
-      await hasRoom(ROOM.loaded * size);
+      await hasRoom('loaded', size);
     } finally {
       await scratch.end();
     }
@@ -375,9 +402,9 @@ export async function restoreDatabase(
         dataFile,
       ],
       scratchUrl,
-      () => hasRoom(ROOM.written * size),
+      () => hasRoom('written', size),
     );
-    await hasRoom(ROOM.written * size);
+    await hasRoom('written', size);
 
     const matchingTables = async () => {
       const tables = await publicTables(live);

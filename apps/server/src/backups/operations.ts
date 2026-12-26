@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { access, constants, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { BackupKind } from '@catch/shared';
@@ -12,6 +13,7 @@ import {
   verifyArchive,
   writeArchive,
 } from './archive';
+import { directoryBesideDatabase } from './databaseDisk';
 import { BackupError, RolledBackError } from './errors';
 import {
   databaseInfo,
@@ -19,6 +21,7 @@ import {
   dumpDatabase,
   hasCatchData,
   latestKnownMigration,
+  type RestoreStage,
   ROOM,
   restoreDatabase,
 } from './postgres';
@@ -38,20 +41,10 @@ const SAFETY_BACKUPS_KEPT = 3;
 const totalSize = (files: readonly AttachmentFile[]) =>
   files.reduce((sum, file) => sum + file.size, 0);
 
-/**
- * Refuses a restore that would fill a disk. The disk with the backups is often the database's too,
- * and a Postgres without room stops for everyone.
- */
-const requireRestoreRoom = (
-  config: BackupConfig,
-  bytes: number,
-  files: readonly AttachmentFile[],
-) =>
+/** Refuses a restore that would fill a disk. A Postgres without room stops for everyone. */
+const requireRestoreRoom = (needs: Parameters<typeof requireRoom>[0]) =>
   requireRoom(
-    [
-      { dir: config.backupsDir, bytes },
-      ...(files.length > 0 ? [{ dir: config.attachmentsDir, bytes: totalSize(files) }] : []),
-    ],
+    needs,
     (needed) =>
       `Restoring needs about ${Math.ceil(needed / 1024 / 1024)} MB of free space for a while, and the server has less.`,
   );
@@ -170,9 +163,25 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
   let missingAttachments = 0;
   const work = await workDir(config.backupsDir);
   try {
-    // The safety backup is no larger than the data it is of.
-    const hasRoom = (bytes: number) => requireRestoreRoom(config, bytes + liveSize, files);
-    await hasRoom(dumpSize + ROOM.start * size);
+    const { backupsDir, attachmentsDir } = config;
+    // The disk with the backups is often the database's too, and is taken for it if nothing says
+    // otherwise. A Postgres on a disk that this server does not see has to have the room itself.
+    const beside = await directoryBesideDatabase(config.databaseUrl, [
+      backupsDir,
+      ...(existsSync(attachmentsDir) ? [attachmentsDir] : []),
+    ]);
+    const hasRoom = (stage: RestoreStage, data: number, dump = 0) => {
+      const times = ROOM[stage];
+      const together = beside === backupsDir;
+      // The safety backup is no larger than the data it is of.
+      const written = dump + (together ? times.all : times.files) * data + liveSize;
+      return requireRestoreRoom([
+        { dir: backupsDir, bytes: written },
+        ...(beside && !together ? [{ dir: beside, bytes: times.database * data }] : []),
+        ...(files.length > 0 ? [{ dir: attachmentsDir, bytes: totalSize(files) }] : []),
+      ]);
+    };
+    await hasRoom('start', size, dumpSize);
     const dumpFile = join(work, DATABASE);
     await extractFile(archive, DATABASE, dumpFile);
     await restoreDatabase(config.databaseUrl, dumpFile, {
