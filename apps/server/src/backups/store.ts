@@ -302,6 +302,11 @@ export const writeSchedule = (backupsDir: string, state: ScheduleState) =>
 export async function writeState(backupsDir: string, file: string, state: unknown) {
   await mkdir(backupsDir, { recursive: true, mode: 0o700 });
   const temporary = join(backupsDir, `.${file}.${randomUUID()}.tmp`);
-  await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-  await rename(temporary, join(backupsDir, file));
+  try {
+    await writeFile(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    await rename(temporary, join(backupsDir, file));
+  } finally {
+    // A full disk would leave another at every try.
+    await rm(temporary, { force: true });
+  }
 }

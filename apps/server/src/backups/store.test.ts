@@ -19,6 +19,7 @@ import {
   readSchedule,
   workDir,
   writeSchedule,
+  writeState,
 } from './store';
 
 let dir: string;
@@ -37,6 +38,13 @@ beforeEach(async () => {
   await mkdir(config.backupsDir);
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
+
+it('leaves no temporary file when it cannot write what it remembers', async () => {
+  // Nothing can be renamed to a directory.
+  await mkdir(join(config.backupsDir, 'update.json'));
+  await expect(writeState(config.backupsDir, 'update.json', {})).rejects.toThrow();
+  expect(await readdir(config.backupsDir)).toEqual(['update.json']);
+});
 
 async function archive(path: string, { latestMigration = 1, secret = 'a-secret' } = {}) {
   const dumpFile = join(dir, 'dump');
