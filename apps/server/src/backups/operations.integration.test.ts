@@ -743,30 +743,50 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     expect(await notes()).toEqual(['kept']);
   }, 60_000);
 
-  it('stops loading a backup that turns out too large, long before the disk is full', async () => {
+  it('does not load a backup that does not say its size and is too large', async () => {
     await fill(40_000);
     const live = await liveSize();
     const path = await unsized(await createBackup(config, databaseOnly));
     await sql`DELETE FROM notes WHERE id <> ${NOTE}`;
     await sql`VACUUM FULL notes`;
     await rename('later');
+    // Its dump says little: loading it would fill this disk within a second.
     expect((await stat(path)).size).toBeLessThan(live / 20);
-    // The scratch database and its log take the room, and all of them would leave a quarter.
-    const disk = 2.5 * live;
-    let least = disk;
-    vi.mocked(statfs).mockImplementation(async () => {
-      const [row] = await admin`
-        SELECT coalesce(sum(pg_database_size(oid)), 0)::text AS size FROM pg_database
-        WHERE datname LIKE 'catch_restore_%'`;
-      const left = disk - 2 * Number(row!.size);
-      least = Math.min(least, left);
-      return { bavail: left, bsize: 1 } as never;
-    });
-    await expect(restoreBackup(config, path)).rejects.toThrow(/more than \d+ MB of free space/);
-    expect(least).toBeGreaterThan(live);
+    vi.mocked(statfs).mockResolvedValue({ bavail: 1.5 * live, bsize: 1 } as never);
+    vi.mocked(statfs).mockClear();
+    await expect(restoreBackup(config, path)).rejects.toThrow(/about \d+ MB of free space/);
+    // Asked before and after the dump was unpacked, and not again for the loading.
+    expect(statfs).toHaveBeenCalledTimes(2);
     expect(await scratch()).toEqual([]);
     expect(await safetyBackups()).toEqual([]);
     expect(await notes()).toEqual(['later']);
+  }, 60_000);
+
+  it('measures the data while it loads, and stops there', async () => {
+    // Text to search through takes seconds to load.
+    await sql`
+      INSERT INTO notes (id, user_id, content, search_text, position)
+      SELECT gen_random_uuid(), 'ada', '[]'::jsonb,
+        (SELECT string_agg(md5(n::text || word), ' ') FROM generate_series(1, 40) AS word), 'a' || n
+      FROM generate_series(1, 15000) AS n`;
+    const live = await liveSize();
+    const archive = await openArchive(at(await createBackup(config, databaseOnly)));
+    const work = await mkdtemp(join(dir, 'work-'));
+    const dumpFile = join(work, DATABASE);
+    await extractFile(archive, DATABASE, dumpFile);
+    const seen: { stage: string; size: number }[] = [];
+    const restoring = restoreDatabase(config.databaseUrl, dumpFile, {
+      workDir: work,
+      migrationsFolder,
+      hasRoom: async (stage, size) => {
+        seen.push({ stage, size });
+        if (size > live / 4) throw new Error('no more room');
+      },
+    });
+    await expect(restoring).rejects.toThrow('no more room');
+    expect(seen.at(-1)!.stage).toBe('loading');
+    expect(seen.at(-1)!.size).toBeLessThan(live);
+    expect(await scratch()).toEqual([]);
   }, 60_000);
 
   it('leaves room for the archive beside the dump it is made from', async () => {

@@ -93,14 +93,21 @@ const UNSAFE_ROLE =
 const WATCH_MS = 200;
 
 /** Runs a command, and stops it once `allowed` rejects, with what that says. */
-function run(command: string, args: string[], url: string, allowed?: () => Promise<unknown>) {
+function run(
+  command: string,
+  args: string[],
+  url: string,
+  allowed?: () => Promise<unknown>,
+  onOutput?: (chunk: Buffer) => void,
+) {
   return new Promise<void>((resolve, reject) => {
     const child = spawn(command, args, {
       env: connectionEnv(url),
-      stdio: ['ignore', 'ignore', 'pipe'],
+      stdio: ['ignore', onOutput ? 'pipe' : 'ignore', 'pipe'],
     });
+    if (onOutput) child.stdout?.on('data', onOutput);
     let stderr = '';
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr?.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2000);
     });
     let stopped: { reason: unknown } | null = null;
@@ -241,6 +248,18 @@ export async function dumpDatabase(url: string, file: string, hasRoom?: () => Pr
   // Reading the dump's table of contents catches one that pg_dump left unfinished.
   await run('pg_restore', ['--list', '--file', '/dev/null', file], url);
   if ((await stat(file)).size === 0) throw new BackupError('pg_dump wrote an empty dump.');
+}
+
+/**
+ * The size of a dump's rows as text, which is read and not written anywhere. A dump is compressed,
+ * and may hold sixty times its own size.
+ */
+export async function rowsAsText(url: string, file: string) {
+  let bytes = 0;
+  await run('pg_restore', ['--data-only', '--file', '-', file], url, undefined, (chunk) => {
+    bytes += chunk.byteLength;
+  });
+  return bytes;
 }
 
 async function publicTables(sql: postgres.Sql) {

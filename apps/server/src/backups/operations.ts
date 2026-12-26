@@ -24,6 +24,7 @@ import {
   type RestoreStage,
   ROOM,
   restoreDatabase,
+  rowsAsText,
 } from './postgres';
 import {
   type BackupConfig,
@@ -157,9 +158,6 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
     files = await absentAttachments(archive, config.attachmentsDir);
   }
   const dumpSize = manifest.files[DATABASE]!.size;
-  // An earlier release's backup does not say how large it gets, which is no less than its dump. The
-  // rest shows as it is loaded (`ROOM`). This server's own data says nothing about it.
-  const size = manifest.database.size ?? dumpSize;
 
   let safetyBackup: string | null = null;
   let missingAttachments = 0;
@@ -186,9 +184,16 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
         stage,
       );
     };
-    await hasRoom('start', size, dumpSize);
+    const { size } = manifest.database;
+    await hasRoom('start', size ?? dumpSize, dumpSize);
     const dumpFile = join(work, DATABASE);
     await extractFile(archive, DATABASE, dumpFile);
+    // An earlier release's backup does not say how large its data is, and this server's own says
+    // nothing about it. The rows as text do: Postgres takes no less than half of that for nearly
+    // all data, and a small disk can fill sooner than the loading is stopped.
+    if (size === undefined) {
+      await hasRoom('start', (await rowsAsText(config.databaseUrl, dumpFile)) / 2);
+    }
     await restoreDatabase(config.databaseUrl, dumpFile, {
       workDir: work,
       migrationsFolder: config.migrationsFolder,
