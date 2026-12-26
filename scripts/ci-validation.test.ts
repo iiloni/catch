@@ -701,7 +701,11 @@ test('all Postgres and FFmpeg suites are included by the Docker filter', () => {
   const paths = globSync('apps/server/src/**/*.test.ts');
   assert.ok(paths.length > 0);
   for (const path of paths) {
-    if (/BACKUP_TEST_DATABASE_URL|spawnSync\('ffmpeg'/.test(readFileSync(path, 'utf8'))) {
+    if (
+      /BACKUP_TEST_DATABASE_URL|CATCH_TEST_POSTGRES|spawnSync\('ffmpeg'/.test(
+        readFileSync(path, 'utf8'),
+      )
+    ) {
       assert.ok(path.endsWith('.integration.test.ts'), path);
     }
   }

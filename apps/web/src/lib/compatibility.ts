@@ -7,6 +7,7 @@ import {
   protocolRangeSchema,
 } from '@catch/shared';
 import { getServerUrl } from './serverUrl';
+import { tryAgainSoon } from './shapeRetry';
 import { getSyncStatus, subscribeToSyncStatus, updateSyncStatus } from './syncStatus';
 
 export class CompatibilityError extends Error {
@@ -28,6 +29,8 @@ export function mayBeOwnAnswer(response: Response) {
 
 let checkedUntil = 0;
 let checking: Promise<void> | null = null;
+/** The last check got no answer it could use. */
+let unreachable = false;
 
 /** The bootstrap endpoint is stable and public, including when data requests are blocked. */
 export function checkCompatibility(force = false): Promise<void> {
@@ -51,8 +54,12 @@ export function checkCompatibility(force = false): Promise<void> {
     checkedUntil = Date.now() + 60_000;
     // The server answers. A change still waiting says so itself once it has been tried.
     if (getSyncStatus().pending === 0) updateSyncStatus({ offline: false });
+    // The check is answered at once, a live shape request only when something changes.
+    if (unreachable) tryAgainSoon();
+    unreachable = false;
   })()
     .catch((error: unknown) => {
+      unreachable = true;
       checkedUntil = 0;
       updateSyncStatus({ offline: true });
       throw error;
@@ -161,10 +168,13 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
       if (response.status === 401) continue;
       // A proxy in front of a server that is down, or only Electric being down.
       if (response.status >= 500) recheckServer();
-      // Electric's client ends the stream for good over a page that is not Electric's, such as a
-      // captive portal's. After an error it tries again.
-      if (response.ok && !response.headers.has('electric-handle'))
-        throw new Error('Not an answer from Electric');
+      // Electric's client ends the stream for good over an answer that is not Electric's, such as a
+      // captive portal's page or a proxy's 404, and `retryingShape` would take it for the server
+      // being back. After an error the stream tries again.
+      const isForeign = response.ok
+        ? !response.headers.has('electric-handle')
+        : response.status < 500 && response.status !== 429 && !mayBeOwnAnswer(response);
+      if (isForeign) throw new Error('Not an answer from Electric');
       return response;
     } catch (error) {
       if (!(error instanceof CompatibilityError)) {
