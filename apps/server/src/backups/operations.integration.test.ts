@@ -1,12 +1,20 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  rename as moveFile,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migrationsFolder } from '../db/migrations';
 import { backUpBeforeUpdate } from './beforeUpdate';
 import { createBackup, restoreBackup } from './operations';
@@ -248,4 +256,85 @@ describe.skipIf(!available)('backing up and restoring a database', () => {
       /-update(-1)?\.zip$/,
     );
   }, 120_000);
+});
+
+describe.skipIf(!available)('what a restore or an update must not lose', () => {
+  const suffix = randomBytes(6).toString('hex');
+  const databases = [`catch_test_${suffix}_live`];
+  const urlOf = (name: string) => {
+    const url = new URL(serverUrl);
+    url.pathname = `/${name}`;
+    return url.toString();
+  };
+  const databaseOnly = { kind: 'manual', includeAttachments: false } as const;
+  const everything = { kind: 'manual', includeAttachments: true } as const;
+  let admin: postgres.Sql;
+  let sql: postgres.Sql;
+  let dir: string;
+  let config: BackupConfig;
+
+  const at = (name: string) => join(config.backupsDir, name);
+  const file = () => join(config.attachmentsDir, FILE);
+  const content = () => readFile(file(), 'utf8').catch(() => null);
+  const notes = async () =>
+    (await sql`SELECT search_text FROM notes ORDER BY 1`).map((row) => row.search_text);
+  const rename = (text: string) => sql`UPDATE notes SET search_text = ${text}`;
+  const safetyBackups = async () =>
+    (await listBackups(config))
+      .filter(({ kind }) => kind === 'pre-restore')
+      .map(({ name }) => name);
+
+  beforeAll(async () => {
+    admin = connect(serverUrl);
+    await admin.unsafe(`CREATE DATABASE "${databases[0]}"`);
+    dir = await mkdtemp(join(tmpdir(), 'catch-safety-'));
+    config = {
+      databaseUrl: urlOf(databases[0]!),
+      attachmentsDir: join(dir, 'attachments'),
+      backupsDir: join(dir, 'backups'),
+      migrationsFolder,
+      secret: 'a-secret',
+      appVersion: '0.5.0',
+    };
+    sql = connect(config.databaseUrl);
+    await migrate(drizzle(sql), { migrationsFolder });
+  }, 60_000);
+
+  beforeEach(async () => {
+    for (const path of [config.attachmentsDir, config.backupsDir]) {
+      await rm(path, { recursive: true, force: true });
+      await mkdir(path);
+    }
+    await writeFile(file(), 'photo');
+    await sql`TRUNCATE "user" CASCADE`;
+    await sql`INSERT INTO "user" (id, name, email) VALUES ('ada', 'Ada', 'ada@example.com')`;
+    await sql`
+      INSERT INTO notes (id, user_id, content, search_text, position)
+      VALUES (${NOTE}, 'ada', ${JSON.stringify([{ type: 'paragraph' }])}::jsonb, 'kept', 'a0')`;
+    await sql`
+      INSERT INTO attachments (id, user_id, note_id, name, mime_type, size, kind, status)
+      VALUES (${FILE}, 'ada', ${NOTE}, 'photo.png', 'image/png', 5, 'image', 'ready')`;
+  });
+
+  afterAll(async () => {
+    await sql?.end();
+    for (const name of databases)
+      await admin?.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    await admin?.end();
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  it('restores the oldest safety backup, which the new one pushes out', async () => {
+    await rename('oldest');
+    const made: string[] = [];
+    for (let day = 1; day <= 3; day++) {
+      const name = await createBackup(config, { kind: 'pre-restore', includeAttachments: false });
+      made.push(`catch-backup-2026-10-0${day}_03-00-00-pre-restore.zip`);
+      await moveFile(at(name), at(made.at(-1)!));
+      await rename(`later ${day}`);
+    }
+    const { safetyBackup } = await restoreBackup(config, at(made[0]!));
+    expect(await notes()).toEqual(['oldest']);
+    expect((await safetyBackups()).sort()).toEqual([...made.slice(1), safetyBackup].sort());
+  }, 60_000);
 });

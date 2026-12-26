@@ -116,7 +116,6 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
       );
     }
     safetyBackup = await createBackup(config, { kind: 'pre-restore', includeAttachments: false });
-    await pruneBackups(config.backupsDir, 'pre-restore', SAFETY_BACKUPS_KEPT);
   }
 
   const work = await workDir(config.backupsDir);
@@ -131,6 +130,11 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
   } finally {
     await rm(work, { recursive: true, force: true });
   }
+  // Only now: the backup that was restored may itself be the oldest of these. The data is in, so
+  // an old copy that cannot be removed does not make the restore a failure.
+  await pruneBackups(config.backupsDir, 'pre-restore', SAFETY_BACKUPS_KEPT).catch(
+    (error: unknown) => console.error('Could not remove older backups', error),
+  );
 
   let missingAttachments = 0;
   for (const id of await listedAttachments(config.databaseUrl)) {
