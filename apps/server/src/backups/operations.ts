@@ -19,6 +19,7 @@ import {
   dumpDatabase,
   hasCatchData,
   latestKnownMigration,
+  ROOM,
   restoreDatabase,
 } from './postgres';
 import {
@@ -161,8 +162,6 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
     await mkdir(config.attachmentsDir, { recursive: true });
     files = await absentAttachments(archive, config.attachmentsDir);
   }
-  // The backup's data is there in the scratch database, as text, and in the tables, whose old rows
-  // stay until the end. As text, some takes up to twice the room. The safety backup is on top.
   const dumpSize = manifest.files[DATABASE]!.size;
   // An earlier release's backup does not say how large it gets. This server's own data is a guide.
   const size = manifest.database.size ?? Math.max(liveSize, 3 * dumpSize);
@@ -171,15 +170,16 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
   let missingAttachments = 0;
   const work = await workDir(config.backupsDir);
   try {
-    await requireRestoreRoom(config, dumpSize + 4 * size + liveSize, files);
+    // The safety backup is no larger than the data it is of.
+    const hasRoom = (bytes: number) => requireRestoreRoom(config, bytes + liveSize, files);
+    await hasRoom(dumpSize + ROOM.start * size);
     const dumpFile = join(work, DATABASE);
     await extractFile(archive, DATABASE, dumpFile);
     await restoreDatabase(config.databaseUrl, dumpFile, {
       workDir: work,
       migrationsFolder: config.migrationsFolder,
       migrated,
-      // Now that its size is known for certain. The scratch database is there already.
-      onLoaded: (loaded) => requireRestoreRoom(config, 3 * loaded + liveSize, files),
+      hasRoom,
       // Only once the backup has proved good: one that fails must not push out the copies from
       // before the restores that worked.
       beforeReplace: async (attachments) => {

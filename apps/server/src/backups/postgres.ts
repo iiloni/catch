@@ -224,6 +224,15 @@ async function publicTables(sql: postgres.Sql) {
   return rows.map((row) => row.name);
 }
 
+/**
+ * The free space that a restore takes, as multiples of the size of its data: for all of it, once
+ * the scratch database is loaded, and once the rows are written out as text. On top come the dump
+ * and the safety backup. Postgres logs every row twice and keeps that until Electric has read it,
+ * and sets the rows aside for Electric on disk as well. Measured at 5.4, 3.6 and 3.0 at most
+ * (docs/backups.md).
+ */
+export const ROOM = { start: 6, loaded: 4, written: 3.5 };
+
 const SCRATCH = /^catch_restore_[0-9a-f]{12}$/;
 
 /**
@@ -281,15 +290,15 @@ export async function restoreDatabase(
     workDir,
     migrationsFolder,
     migrated,
-    onLoaded,
+    hasRoom = async () => {},
     beforeReplace,
   }: {
     workDir: string;
     migrationsFolder: string;
     /** Whether the live database has this build's schema already. */
     migrated?: boolean;
-    /** Runs once the dump is in the scratch database, with the size that has. */
-    onLoaded?: (size: number) => Promise<unknown>;
+    /** Rejects when the disk has less than this left for the rest of the restore. */
+    hasRoom?: (bytes: number) => Promise<unknown>;
     /**
      * Runs once the dump has proved good, just before the live rows are replaced, with the
      * attachments whose files the new rows expect.
@@ -337,14 +346,18 @@ export async function restoreDatabase(
       'pg_restore',
       ['--no-owner', '--no-privileges', '--exit-on-error', '--dbname', scratchName, dumpFile],
       scratchUrl,
+      () => hasRoom(0),
     );
 
     const scratch = await connect(scratchUrl);
     let restored: string[];
+    let size: number;
     try {
       await migrate(drizzle(scratch), { migrationsFolder });
       restored = await publicTables(scratch);
-      await onLoaded?.(await databaseSize(scratch));
+      // Now it is certain, also for a backup that does not say.
+      size = await databaseSize(scratch);
+      await hasRoom(ROOM.loaded * size);
     } finally {
       await scratch.end();
     }
@@ -362,7 +375,9 @@ export async function restoreDatabase(
         dataFile,
       ],
       scratchUrl,
+      () => hasRoom(ROOM.written * size),
     );
+    await hasRoom(ROOM.written * size);
 
     const matchingTables = async () => {
       const tables = await publicTables(live);

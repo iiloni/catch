@@ -65,7 +65,7 @@ For native Android, open Catch online to receive the current reminder list, then
 
 ## Backups or restore fail
 
-Check mount persistence, UID 1000 permissions and free space. Full backups include original attachments without compression, so budget for multiple copies. A restore needs five to six times the size of the database for a while. Large uploads can hit the proxy's limits before reaching Catch.
+Check mount persistence, UID 1000 permissions and free space. Full backups include original attachments without compression, so budget for multiple copies. A restore needs seven to eight times the size of the database for a while. Large uploads can hit the proxy's limits before reaching Catch.
 
 Run `./backup.sh inspect BACKUP_NAME.zip`. Refusal due to newer migrations needs a compatible newer app or the deliberate empty-database downgrade procedure, not repeated retries on an older live schema. See [Restore and recovery](/docs/running-a-server/restore).
 

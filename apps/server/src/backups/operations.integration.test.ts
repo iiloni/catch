@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   rename as moveFile,
+  readdir,
   readFile,
   rm,
   stat,
@@ -565,7 +566,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     await unchanged();
     // And for the files on top, when they go to the same disk.
     await rm(file());
-    free(130);
+    free(140);
     await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
     await unchanged();
     expect(await content()).toBeNull();
@@ -573,6 +574,44 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     await writeFile(file(), Buffer.alloc(64 * MB));
     expect((await restoreBackup(config, at(name))).safetyBackup).toBeTruthy();
     expect(await notes()).toEqual(['kept']);
+  }, 60_000);
+
+  it('asks for the room that Postgres needs for its log as well', async () => {
+    const name = await createBackup(config, databaseOnly);
+    const { size } = (await openArchive(at(name))).manifest.database;
+    await rename('later');
+    // Seven times the size is refused at the start, with the margin that always stays free: the
+    // copies, the log and the spill files take six, and the safety backup up to one.
+    vi.mocked(statfs).mockResolvedValue({ bavail: 7 * size! + 32 * MB, bsize: 1 } as never);
+    await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
+    expect(await scratch()).toEqual([]);
+    // Checked again once the scratch database is there, of more than 8 MB: beside the safety backup
+    // the rest takes four times that.
+    vi.mocked(statfs).mockResolvedValueOnce({ bavail: 1000, bsize: MB } as never);
+    vi.mocked(statfs).mockResolvedValue({ bavail: size! + (30 + 32) * MB, bsize: 1 } as never);
+    await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
+    expect(await scratch()).toEqual([]);
+    expect(await safetyBackups()).toEqual([]);
+    expect(await notes()).toEqual(['later']);
+  }, 60_000);
+
+  it('stops when the rows take so much room as text that the rest would not fit', async () => {
+    // Postgres keeps such text compressed, so the size of the database does not tell.
+    await rename('lorem '.repeat(11 * MB));
+    const name = await createBackup(config, databaseOnly);
+    await rename('later');
+    const used = async () => {
+      const [work] = await readdir(at('.tmp'));
+      const file = work && (await stat(at(`.tmp/${work}/data.sql`)).catch(() => null));
+      return file ? file.size : 0;
+    };
+    vi.mocked(statfs).mockImplementation(
+      async () => ({ bavail: 130 * MB - (await used()), bsize: 1 }) as never,
+    );
+    await expect(restoreBackup(config, at(name))).rejects.toThrow(/MB of free space/);
+    expect(await scratch()).toEqual([]);
+    expect(await safetyBackups()).toEqual([]);
+    expect(await notes()).toEqual(['later']);
   }, 60_000);
 
   it('restores a backup from a release that did not note the size of its database', async () => {

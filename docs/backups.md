@@ -103,9 +103,16 @@ If the server is stopped halfway, the data is as it was before, or all of the ba
 start removes the temporary database, and the files in `.tmp/` go within hours. After a kill
 Postgres can take a minute to let go of the tables, and Catch waits for that when it starts.
 
-A restore needs free space for a while: five to six times the size of the database, plus the
-attachments that the server lacks. It does not start without that. It sees the disk with the
+A restore needs free space for a while: seven to eight times the size of the database, plus the
+attachments that the server lacks. It does not start without that, and stops before it has
+changed anything if the backup turns out to need more than there is. It sees the disk with the
 backups, and the one with the attachments if that is another, but not the database's own.
+
+About half of that is not copies of the data but Postgres's log (`pg_wal`), which it keeps until
+Electric has read it, and what it sets aside for Electric (`pg_replslot`). Measured with Postgres 17
+and Electric 1.8.1, on databases of 50 to 150 MB of short notes, long notes and sealed data, a
+restore took at most 5.0 to 5.4 times the size of the database, besides the backup's own dump and
+the safety backup. It asks for 6 times, plus those two.
 
 **Restore only files you trust.** A backup holds SQL, which the restore runs. With the database
 user of the supplied Compose file, a superuser, it runs as a temporary user without rights over
