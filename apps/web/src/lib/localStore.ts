@@ -369,6 +369,18 @@ function isGapless(saved: ReturnType<typeof resumeState>, position: StreamPositi
   return saved.gapless === position?.latestRowVersion;
 }
 
+/** The save's metadata, with a log that was given up on still saying where the rows from it are. */
+function keepPlace(
+  { collectionMetadataMutations }: PersistedTx,
+  savedAt: LogPosition | null,
+): PersistedTx['collectionMetadataMutations'] {
+  return collectionMetadataMutations?.map((mutation) =>
+    mutation.type === 'set' && savedAt && resumeState([mutation])?.kind === 'reset'
+      ? { ...mutation, value: { ...(mutation.value as object), savedAt } }
+      : mutation,
+  );
+}
+
 /** The save's metadata, whose offset then says that no row before it is missing. */
 function markGapless({ collectionMetadataMutations }: PersistedTx, rowVersion: number) {
   return collectionMetadataMutations?.map((mutation) =>
@@ -449,6 +461,10 @@ function saveInOrder(
       ...((transaction.truncate || gapless) && {
         collectionMetadataMutations: markGapless(transaction, rowVersion),
       }),
+      ...(next?.kind === 'reset' &&
+        !transaction.truncate && {
+          collectionMetadataMutations: keepPlace(transaction, logPosition(saved)),
+        }),
     });
     if (transaction.truncate) behind.delete(id);
   }
