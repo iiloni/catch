@@ -199,6 +199,24 @@ describe('the Android app’s database', () => {
     expect(await page.offset()).toMatchObject({ offset: '0_inf' });
   });
 
+  it('takes a new snapshot over rows an older build saved', async () => {
+    await (await openNotes('ada')).save('5_0', { a: 'old' }, true);
+    const file = device.files.get('catch-ada');
+    file?.exec(`UPDATE collection_metadata SET value = json_remove(value, '$.gapless')`);
+    for (const closes of [true, false]) {
+      await load();
+      const page = await openNotes('ada');
+      expect(await page.rows()).toEqual({ a: 'old' });
+      expect(await page.offset()).toMatchObject({ kind: 'reset' });
+      // The app may close before it has the snapshot.
+      if (!closes) await page.save('5_0', { a: 'new' }, true);
+    }
+    await load();
+    const next = await openNotes('ada');
+    expect(await next.rows()).toEqual({ a: 'new' });
+    expect(await next.offset()).toMatchObject({ kind: 'resume', offset: '5_0' });
+  });
+
   // The fix in `patches/`, which is to the code both drivers share.
   it('forgets where a collection was in its shape when its schema changes', async () => {
     const old = await openNotes('ada', 1);

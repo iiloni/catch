@@ -167,8 +167,9 @@ Anything flung into its top or bottom carries on past the edge and springs back
 (`lib/scrollBounce.ts`), since the browser's own overscroll is off and a fling would
 otherwise stop dead. One listener covers the page and every scroller inside it, so a new
 scroller needs nothing. The bounce scales with the speed of arrival up to 36 px, or 12% of a
-small scroller's height; a slow arrival, a jump and a scroll under a resting finger stop at
-the edge, as does everything with reduced motion. The page moves by `top` rather than a
+small scroller's height; a slow arrival, a jump, a scroll under a resting finger and one made
+by the scroller changing height (the keyboard opening) stop at the edge, as does everything
+with reduced motion. The page moves by `top` rather than a
 transform, which would unpin the fixed header and dock; those stay put, and only the large
 title rides the page off its top. A scroller's children in view take the bounce as an added
 transform, so the scroller keeps its place and its clip.
