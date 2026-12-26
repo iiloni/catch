@@ -14,6 +14,7 @@ import {
   HistoryFailure,
   preserveVault,
 } from '../history/store';
+import { lastWriter } from '../lib/lastWriter';
 import { requireUser } from '../lib/requireUser';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -141,10 +142,10 @@ export const vaultRoutes = new Hono<AppEnv>()
         return { txid: await currentTxid(tx) };
       }
       const [mine] = await tx
-        .select({ id: vaultNotes.id })
+        .select({ appliedTxid: lastWriter(vaultNotes) })
         .from(vaultNotes)
         .where(and(eq(vaultNotes.id, body.id), eq(vaultNotes.userId, userId)));
-      return mine ? { txid: null } : ('taken' as const);
+      return mine ? { txid: null, ...mine } : ('taken' as const);
     });
     if (result === 'no-vault') return c.json({ error: 'Vault not found' }, 404);
     if (result === 'taken') return c.json({ error: 'Note id is taken' }, 409);
@@ -162,8 +163,8 @@ export const vaultRoutes = new Hono<AppEnv>()
         .for('update');
       if (!current) return null;
       const control = await ensureHistory(tx, userId, id, 'vault');
-      if (!(await beforeContentWrite(tx, control, current, history, { data })))
-        return { txid: null };
+      const applied = await beforeContentWrite(tx, control, current, history, { data });
+      if (applied) return { txid: null, ...applied };
       const updated = await tx
         .update(vaultNotes)
         .set({ data })

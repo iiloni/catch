@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   createTagSchema,
   normalizeSecondaryTags,
@@ -7,12 +8,13 @@ import {
   updateTagSchema,
 } from '@catch/shared';
 import { zValidator } from '@hono/zod-validator';
-import { and, eq, inArray, isNotNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, isNotNull, notExists, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../context';
 import { db } from '../db/client';
 import { notes, noteTags, tags } from '../db/schema';
+import { lastWriter } from '../lib/lastWriter';
 import { requireUser } from '../lib/requireUser';
 import { lockOwnerSharedNotes, refreshOwnerSharedNotes, refreshSharedNote } from '../lib/sharing';
 import { lockTagTree } from '../lib/tagTreeLock';
@@ -132,7 +134,13 @@ export const tagRoutes = new Hono<AppEnv>()
       await lockTagTree(tx, userId);
       await lockOwnerSharedNotes(tx, userId);
       const rows = await userTags(tx, userId);
-      if (rows.some((tag) => tag.id === body.id)) return null;
+      if (rows.some((tag) => tag.id === body.id)) {
+        const [mine] = await tx
+          .select({ appliedTxid: lastWriter(tags) })
+          .from(tags)
+          .where(and(eq(tags.id, body.id), eq(tags.userId, userId)));
+        return { txid: null, ...mine };
+      }
       validateTag({ ...body, userId }, rows);
       const inserted = await tx
         .insert(tags)
@@ -142,9 +150,9 @@ export const tagRoutes = new Hono<AppEnv>()
       if (!inserted.length) throw new TagError('Tag id is taken');
       await tagPlainColorNotes(tx, userId, { ...body, userId });
       await refreshOwnerSharedNotes(tx, userId);
-      return txid(tx);
+      return { txid: await txid(tx) };
     });
-    return c.json({ txid: result });
+    return c.json(result);
   })
   .patch('/:id', idParam, zValidator('json', updateTagSchema), async (c) => {
     const userId = c.get('user')!.id;
@@ -235,7 +243,7 @@ export const noteTagRoutes = new Hono<AppEnv>()
         .for('update');
       if (!note) throw new TagError('Note not found', 404);
       const [current] = await tx
-        .select()
+        .select({ ...getTableColumns(noteTags), writer: lastWriter(noteTags) })
         .from(noteTags)
         .where(and(eq(noteTags.id, id), eq(noteTags.userId, userId)));
       const primaryTagId =
@@ -260,17 +268,22 @@ export const noteTagRoutes = new Hono<AppEnv>()
           .set({ color: 'default', updatedAt: sql`${notes.updatedAt}` })
           .where(and(eq(notes.id, id), eq(notes.userId, userId)));
       }
-      await tx
-        .insert(noteTags)
-        .values({ id, userId, primaryTagId, secondaryTagIds })
-        .onConflictDoUpdate({
-          target: noteTags.id,
-          set: { primaryTagId, secondaryTagIds },
-          setWhere: eq(noteTags.userId, userId),
-        });
+      const unchanged =
+        current?.primaryTagId === primaryTagId &&
+        isDeepStrictEqual(current.secondaryTagIds, secondaryTagIds);
+      if (!unchanged)
+        await tx
+          .insert(noteTags)
+          .values({ id, userId, primaryTagId, secondaryTagIds })
+          .onConflictDoUpdate({
+            target: noteTags.id,
+            set: { primaryTagId, secondaryTagIds },
+            setWhere: eq(noteTags.userId, userId),
+          });
       // The primary tag gives the note its color, which its readers see too.
       await refreshSharedNote(tx, id, userId);
-      return txid(tx);
+      // Older clients would keep nothing of a change without a `txid`, so it has one all the same.
+      return { txid: await txid(tx), ...(unchanged && { appliedTxid: current.writer }) };
     });
-    return c.json({ txid: result });
+    return c.json(result);
   });

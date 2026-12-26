@@ -109,7 +109,7 @@ import {
 } from './outboxLeader';
 import { getServerUrl } from './serverUrl';
 import { shapeFetch } from './shapeFetch';
-import { type LogPosition, ShapeLogs } from './shapeLog';
+import { type LogPosition, logPositionSchema, ShapeLogs } from './shapeLog';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
 import { watchPreferences } from './storage';
@@ -466,6 +466,19 @@ const takenWrites = new TakenWrites(
   },
 );
 
+/**
+ * How far each collection's log had been read before a write was first sent, which it keeps with it
+ * in the outbox. First that is where it was as the write was made, so that a page that closes before
+ * its first try has ended leaves one too. A write queued by an app up to v0.8.8 has none, and those
+ * apps read the rest of its metadata all the same.
+ */
+const placesSchema = z.object({ places: z.record(z.string(), logPositionSchema) });
+/** The writes this page made and has not tried to send. */
+const untried = new Set<string>();
+
+/** The transaction that made a change which the server had already, if it says. */
+const appliedSchema = z.object({ appliedTxid: z.int() });
+
 /** How long to wait for Electric to stream a write back before letting it settle anyway. */
 const SYNC_WAIT_MS = 30_000;
 
@@ -479,6 +492,8 @@ async function pushWrites({
   idempotencyKey,
 }: Parameters<OfflineConfig['mutationFns'][string]>[0]) {
   const taken: TakenMutation[] = [];
+  /** Those of them that the server had from an earlier try. */
+  const hadAlready = new Set<TakenMutation>();
   /** The rows whose change the server has, also one it had from an earlier try. */
   const accepted = new Set<string>();
   let addImplied = () => {};
@@ -497,15 +512,26 @@ async function pushWrites({
       idempotencyKey,
       metadata: transaction.metadata,
     });
+    const places = placesSchema.safeParse(transaction.metadata).data?.places ?? {};
+    if (untried.delete(transaction.id)) {
+      // The writes before it may have streamed while it waited for them.
+      for (const { id } of new Set(transaction.mutations.map(({ collection }) => collection))) {
+        const place = await placeOf(writableOf(id));
+        if (place) places[id] = place;
+      }
+      // The outbox stores it again if this try fails.
+      Object.assign(transaction.metadata, { places });
+    }
     const impliedAt = new Map<string, LogPosition | null>();
     for (const { collection } of implied)
       impliedAt.set(collection.id, await placeOf(writableOf(collection.id)));
     addImplied = () => {
       for (const mutation of implied) {
         const cause = taken.findLast((each) => isCause(each.mutation, mutation));
-        const sentAt = impliedAt.get(mutation.collection.id) ?? null;
         if (!cause) continue;
         const { txid } = cause;
+        const { id } = mutation.collection;
+        const sentAt = (hadAlready.has(cause) ? places[id] : impliedAt.get(id)) ?? null;
         // A note's color always takes the tag off, so that streams back with it. It leaves the
         // secondary tags as another device may have set them.
         if (clearsMainTag(cause.mutation, mutation))
@@ -519,9 +545,26 @@ async function pushWrites({
       left = requests.slice(index).flatMap((each) => each.mutations);
       const collection = writableOf(mutations[0]?.collection.id);
       const sentAt = await placeOf(collection);
-      const answer = request();
-      const txid = answer && ownAnswer(await answer).txid;
+      const sending = request();
+      const answer = sending && ownAnswer(await sending);
       for (const { globalKey } of mutations) accepted.add(globalKey);
+      const applied = appliedSchema.safeParse(answer).data;
+      if (applied) {
+        // The answer to an earlier try was lost. What that made may have streamed since, also to an
+        // earlier page, and something newer after it, so it only shows over rows from before the
+        // first try. For the same reason nothing waits for it to stream.
+        for (const mutation of mutations) {
+          const change = {
+            mutation: { ...mutation, changes: sentFields(mutation) },
+            txid: applied.appliedTxid,
+            sentAt: places[collection.id] ?? null,
+          };
+          hadAlready.add(change);
+          taken.push(change);
+        }
+        continue;
+      }
+      const txid = answer?.txid ?? null;
       if (txid === null) continue;
       waits.push({ collection, txid });
       for (const mutation of mutations)
@@ -1067,7 +1110,8 @@ if (!executor.isOfflineEnabled) await restoreTaken();
 export function write(mutate: () => void): Transaction {
   const contentKeys: Record<string, string> = {};
   const readingKeys: Record<string, string> = {};
-  const metadata = { originId: historyOriginId, contentKeys, readingKeys };
+  const places: Record<string, LogPosition> = {};
+  const metadata = { originId: historyOriginId, contentKeys, readingKeys, places };
   // Whether it goes without the outbox, which another tab has. This one may have taken it over by the
   // time that fails.
   let direct = false;
@@ -1087,7 +1131,10 @@ export function write(mutate: () => void): Transaction {
     },
   );
   const transaction = offline.mutate(mutate);
+  untried.add(transaction.id);
   for (const mutation of transaction.mutations) {
+    const { position } = shapeLogs.of(mutation.collection.id);
+    if (position) places[mutation.collection.id] = position;
     if (
       mutation.collection.id !== vaultNotesCollection.id ||
       typeof mutation.modified.data !== 'string'

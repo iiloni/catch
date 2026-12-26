@@ -22,8 +22,9 @@ paths:
    stores them in an outbox, which sends them to the REST API in order, retrying until the
    server has them. The API returns the Postgres `txid` so the optimistic state is dropped
    once Electric streams that transaction back, or `{ txid: null }` for a replayed write it
-   already applied. A write the server has leaves the outbox at once, and is kept beside it and
-   shown, but never sent again, until its rows are saved on the device (`lib/takenWrites.ts`).
+   already applied, with an `appliedTxid` that names the transaction which made the change. A write
+   the server has leaves the outbox at once, and is kept beside it and shown, but never sent again,
+   until its rows are saved on the device (`lib/takenWrites.ts`).
 4. IDs are UUIDv7 and are generated **on the client** so notes can be created offline.
 5. Note content is BlockNote JSON (`blocks`). The server derives `searchText` from it on
    write; Markdown only appears at import and export boundaries.

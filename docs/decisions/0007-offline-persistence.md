@@ -178,6 +178,30 @@ outbox. Neither they nor queued writes are
 stored once an account is signing out, since that could make its deleted outbox anew. If a sign-out is cut short after it deleted the rows, a record that is left is seen only by
 the same user, whose first sync settles it.
 
+**A change whose answer was lost is kept too.** It is sent again, and the server finds that it has it.
+It names the transaction that made the change (`appliedTxid`), and the device keeps the change as
+taken by that one. It has to know more than for a change that was just made: this page or an earlier
+one may have streamed that transaction already, and newer ones after it. So each queued write holds how
+far the logs had been read before its first try (`places` in its metadata), and shows only over rows
+saved no further along than that. The place is taken as the write is made, and once more as this page
+first sends it, since the writes before it can stream in between. That way the outbox has one also when
+the page closes in the middle of the first try. Nothing waits for such a transaction to stream, which
+would hold up the writes after it.
+
+The transaction is the `xmin` of a row. For an edit of a note's or vault note's content it is the row in
+`history_origins` that marks the operation as done, which nothing writes later. For a new note, vault
+note, tag or column, for a note's tags and for a reminder it is the row itself, whose last writer may be
+someone else by then. That one streams too, and the row has the change from then on.
+
+- A row written inside a savepoint would have a number that never streams. No route uses one, and
+  `replays.integration.test.ts` compares each answer with that of the first try.
+- A row that was written without a change would too, so setting a note's tags to what they are, or a
+  color on a note without a main tag, no longer writes `note_tags`.
+- Freezing a row keeps its `xmin`.
+- A restored row has that of the restore, which empties the tables and so makes Electric start a new log.
+  The first snapshot of that has the transaction, and settles the change.
+- Should a transaction never stream all the same, the 30 seconds above end it.
+
 **Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401
 waits for the user to sign in again (the indicator offers it; the device keeps its data and
 queue, so signing in as the same user sends them). Any other refusal by Catch's own server, or a
@@ -209,7 +233,7 @@ others that tells the server to delete the file's row, which it can have without
 **Replays are safe.** A write can reach the server twice, when a response is lost or the
 stream is slow to confirm it. Creating a note or column whose id the user already has, and
 deleting one that is gone, return `{ txid: null }` (`txidResponseSchema`): already done,
-nothing new to wait for. A PATCH of a missing row stays a 404, which drops that change.
+nothing new to wait for, with the `appliedTxid` above where a row can tell it. A PATCH of a missing row stays a 404, which drops that change.
 Creating a note with another user's id is a 409.
 
 **Last write wins, per field.** An update sends only the fields it changed, so edits to
@@ -254,8 +278,11 @@ stop waiting once the device's copy has something to show, or when offline
   at once, from two tabs, the lower can be committed last. Once the higher has streamed, the lower
   one's change is not shown until it streams too, a moment later. If the page closes between the server's answer and the move to `taken:`,
   the write is sent again, and one of several changes from its start if the page closes while they
-  are being sent. One that is replayed and answered `{ txid: null }` is not kept as taken,
-  since nothing says where in the log it is. An older build neither sends nor loses taken writes,
+  are being sent. One that is replayed and answered without an `appliedTxid` is not kept as taken, since
+  nothing says where in the log it is: a deletion, a share link, a file, a version for the history, and
+  every change on a server up to v0.8.8. Nor is an edit that was queued by an app up to v0.8.8, or one
+  whose log another tab has saved more of since: the saved rows may have it, and something newer. All of
+  them are right again once the device syncs. An older build neither sends nor loses taken writes,
   but does not show them offline, and counts them as unsynced when signing out. A tab still open on
   an older build saves without regard to the order, and can leave the device's rows behind their
   offset. The next page to start repairs that with a full download, and while the older tab goes on

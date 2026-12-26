@@ -18,6 +18,10 @@ paths:
 - Give every 4xx to a client's write an `error` in its JSON body. Devices keep retrying a change that
   was refused without one, and it holds up the changes after it (ADR 0013). Add a new write route to
   `routes/writeRefusals.integration.test.ts`.
+- A write that is sent again is answered with the `appliedTxid` that made the change, read from the row's
+  `xmin` (`lib/lastWriter.ts`). So never write a synced row, or one of `history_origins`, inside a
+  savepoint (a nested `tx.transaction`), and skip a write to `note_tags` that changes nothing: neither
+  streams (ADR 0007). Add a new route that names one to `routes/replays.integration.test.ts`.
 - Server-side page fetches must go through `safeFetch`, which blocks private addresses. A push
   subscription's endpoint must pass `isPushEndpoint` before the server posts to it.
 - The server stores only ciphertext of a vault note. Never add a route, log or column that takes

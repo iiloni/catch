@@ -433,7 +433,7 @@ test('reminders belong to their note’s owner and replay safely', { tag: '@api'
   const first = await save(alice, daily);
   expect(first.ok()).toBeTruthy();
   const { txid: savedTxid } = await first.json();
-  expect(await (await save(alice, daily)).json()).toEqual({ txid: null });
+  expect(await (await save(alice, daily)).json()).toEqual({ txid: null, appliedTxid: savedTxid });
   const saved = await syncedReminder(alice.context, alice.headers, id, savedTxid);
   expect(saved).toMatchObject({ starts_at: '2020-01-01T07:15', fired_at: null });
   expect(String(saved?.next_at) > local(new Date(Date.now() - 86_400_000))).toBe(true);
@@ -575,7 +575,7 @@ test('the server rings a reminder when it comes due and moves it on', { tag: '@a
       snoozedUntil: null,
     },
   });
-  expect(await replay.json()).toEqual({ txid: null });
+  expect(await replay.json()).toEqual({ txid: null, appliedTxid: expect.any(Number) });
   expect(await syncedReminder(context, headers, id)).toMatchObject({
     next_at: next,
     fired_at: rang,
