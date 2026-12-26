@@ -30,7 +30,8 @@ can replace it through Account > Change password, which revokes other sessions.
 
 A reset wins over what the target has under way. A password change replaces only the password it
 verified, and a sign-in or change whose password was reset meanwhile is refused and leaves no session
-(`verifiedCredential` in the server's `auth.ts`).
+(`verifiedCredential` in the server's `auth.ts`). The same holds for a sign-in with the old password
+while the user changes it.
 
 Admins also make and revoke invite links on the users page (ADR 0015).
 

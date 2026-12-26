@@ -224,14 +224,17 @@ export const api = {
   deleteSharedNote: (noteId: string) =>
     request<TxidResponse>(`/shared-notes/${noteId}`, { method: 'DELETE' }),
   // What a share link shows. It needs no account, and says what the reader may do if they have one.
-  // So it keeps its cookies without a token too, for a proxy with a sign-in of its own.
-  sharedNote: (token: string, signal?: AbortSignal) =>
-    request<SharedNoteView>(`/shares/${token}`, {
+  // So it keeps its cookies without a token too, for a proxy with a sign-in of its own. What an
+  // older server then says of the cookie's account is not this page's.
+  sharedNote: async (token: string, signal?: AbortSignal): Promise<SharedNoteView> => {
+    const view = await request<SharedNoteView>(`/shares/${token}`, {
       method: 'GET',
       cache: 'no-store',
       credentials: 'same-origin',
       signal,
-    }),
+    });
+    return getAuthToken() ? view : { ...view, viewer: 'guest' };
+  },
   acceptShare: (token: string, body: AcceptShare = {}) =>
     request<AcceptShareResponse>(`/shares/${token}/accept`, {
       method: 'POST',

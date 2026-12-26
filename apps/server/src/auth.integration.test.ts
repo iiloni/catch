@@ -22,7 +22,12 @@ describe.skipIf(!serverUrl)('sign-in and sessions against Postgres', { timeout: 
   let app: AppType;
   let admin: Awaited<ReturnType<typeof account>>;
 
-  const request = (path: string, method = 'GET', body?: unknown, headers: HeadersInit = {}) =>
+  const request = (
+    path: string,
+    method = 'GET',
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ) =>
     app.request(`http://localhost:3000/api/${path}`, {
       method,
       headers: {
@@ -103,7 +108,7 @@ describe.skipIf(!serverUrl)('sign-in and sessions against Postgres', { timeout: 
     expect(await left(own.id)).toHaveLength(0);
   });
 
-  describe('while an admin resets the password', () => {
+  describe('while a password is replaced', () => {
     /** An account that is about to sign in or change its password, and what is left of it. */
     async function target() {
       const user = await account();
@@ -166,6 +171,28 @@ describe.skipIf(!serverUrl)('sign-in and sessions against Postgres', { timeout: 
       expect((await request(settings, 'GET', undefined, bearer(user.token))).status).toBe(401);
       expect((await signIn('password123')).status).toBe(401);
       expect((await signIn('new-password')).status).toBe(200);
+    });
+
+    it('ends a sign-in with the old password that came in during the change', async () => {
+      const { signIn, change, sessions } = await target();
+      const { internalAdapter } = await (await import('./auth')).auth.$context;
+      const end = internalAdapter.deleteUserSessions;
+      let late: Response | undefined;
+      const ending = vi
+        .spyOn(internalAdapter, 'deleteUserSessions')
+        .mockImplementationOnce(async (userId) => {
+          await end(userId);
+          late = await signIn('password123');
+        });
+      try {
+        expect((await change()).status).toBe(200);
+      } finally {
+        ending.mockRestore();
+      }
+      expect(late?.status).toBe(200);
+      const signedIn = bearer(late!.headers.get('set-auth-token')!);
+      expect((await request('reminders/settings', 'GET', undefined, signedIn)).status).toBe(401);
+      expect(await sessions()).toHaveLength(1);
     });
 
     it('refuses a sign-in with the password that was replaced', async () => {

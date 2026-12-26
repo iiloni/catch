@@ -73,9 +73,13 @@ describe('client compatibility transport', () => {
       expect(await sentWith(ask)).toBe('same-origin');
     });
 
-    it('sends cookies to read a shared note, which is answered for no account', async () => {
+    it('reads a shared note with cookies, for a proxy, but only as a guest', async () => {
       const { api } = await import('./api');
       expect(await sentWith(() => api.sharedNote('token'))).toBe('same-origin');
+      fetcher.mockImplementation(async () => json({ viewer: 'owner' }));
+      expect(await api.sharedNote('token')).toEqual({ viewer: 'guest' });
+      auth.token = 'token';
+      expect(await api.sharedNote('token')).toEqual({ viewer: 'owner' });
     });
 
     it('uploads no backup', async () => {

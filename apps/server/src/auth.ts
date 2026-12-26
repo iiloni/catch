@@ -74,7 +74,11 @@ export const auth = betterAuth({
               .from(schema.account)
               .where(credentialOf(session.userId));
             if (!credential?.hash || credential.hash !== (await verifiedCredential.get())) {
-              await db.delete(schema.session).where(eq(schema.session.id, session.id));
+              await db
+                .delete(schema.session)
+                .where(
+                  and(eq(schema.session.id, session.id), eq(schema.session.userId, session.userId)),
+                );
               throw changing
                 ? passwordReplaced()
                 : new APIError('UNAUTHORIZED', { message: 'Invalid email or password' });
@@ -107,6 +111,10 @@ export const auth = betterAuth({
             .returning({ id: schema.account.id });
           if (!changed.length) throw passwordReplaced();
           await verifiedCredential.set(changes.password);
+          // Better Auth ended the other sessions before this. A sign-in with the old password can
+          // have come in between; from now on one is refused.
+          if (context.body?.revokeOtherSessions)
+            await db.delete(schema.session).where(eq(schema.session.userId, userId));
           // Written above. Better Auth must not write it again, over a reset made since.
           return false;
         },
