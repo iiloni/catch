@@ -28,6 +28,10 @@ transaction. The password is returned with `Cache-Control: no-store` and stays o
 open result dialog, where the admin can copy it. It does not expire automatically; the user
 can replace it through Account > Change password, which revokes other sessions.
 
+A reset wins over what the target has under way. A password change replaces only the password it
+verified, and a sign-in or change whose password was reset meanwhile is refused and leaves no session
+(`verifiedCredential` in the server's `auth.ts`).
+
 Admins also make and revoke invite links on the users page (ADR 0015).
 
 Deleting an account cascades to its credentials, sessions, notes, board columns, previews
