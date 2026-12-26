@@ -13,6 +13,17 @@ async function keyboard(page: Page, height: number) {
   }, height);
 }
 
+/** Content still bouncing when the keyboard stops is measured out of place, then settles hidden. */
+async function expectNoBounce(surface: Locator) {
+  expect(
+    await surface.evaluate((surface) =>
+      [...(surface.querySelector('[data-slot="scroll-area-viewport"]')?.children ?? [])].flatMap(
+        (child) => child.getAnimations(),
+      ),
+    ),
+  ).toHaveLength(0);
+}
+
 async function expectFieldsFit(surface: Locator, height: number, keyboardHeight = 0) {
   await expect
     .poll(() =>
@@ -133,6 +144,7 @@ for (const entry of ['sheet', 'bookmarklet', 'share'] as const) {
     await page.setViewportSize({ width: 360, height: 740 });
     await surface.getByLabel('Your notes').focus();
     await keyboard(page, 300);
+    await expectNoBounce(surface);
     await expectFieldsFit(surface, 740, 300);
     await expectFocusVisible(surface);
     await page.keyboard.type(' with the keyboard open');
