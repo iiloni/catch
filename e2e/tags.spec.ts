@@ -637,8 +637,10 @@ test('settings tag tree lets the page scroll from its rows', async ({
   const touch = isMobile ? await page.context().newCDPSession(page) : null;
 
   async function scrollFromRow(delta: number) {
-    const point = await settings
-      .getByRole('button', { name: /^Edit Scroll tag/ })
+    // By attribute, since a role locator in evaluateAll crashes Firefox before 163: the region has
+    // aria-labelledby, which Playwright then reads from two JS worlds (Mozilla bug 2090055).
+    const point = await page
+      .locator('button[aria-label^="Edit Scroll tag"]')
       .evaluateAll((rows) => {
         const box = rows
           .map((row) => row.getBoundingClientRect())
