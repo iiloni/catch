@@ -96,6 +96,7 @@ and `adb connect`) and run:
 ./scripts/dev.sh android          # the phone reaches the stack over Tailscale
 ./scripts/dev.sh android --usb    # or through adb, without Tailscale on the phone
 ./scripts/dev.sh android --static # bundled APK without hot reload
+./scripts/dev.sh android --target <device> # when more than one device is connected
 ```
 
 The command starts this worktree's stack and installs the Catch Dev app, whose WebView
@@ -106,7 +107,16 @@ is never distributed, and is what the command builds whatever `CATCH_CHANNEL` is
 Rerun the command only after native changes (Capacitor plugins or config, anything under
 `apps/web/android`) or to point the app at another worktree. The app needs the stack running
 (and, with `--usb`, the device connected) while you use it. `chrome://inspect` works here
-too. Capacitor options such as `--target <device-id>` can be passed in either mode.
+too.
+
+`--target`, or else `ANDROID_SERIAL`, takes a serial, the start of one, or part of the model or
+device name that `adb devices -l` shows, which is a code such as `SM_…` on Samsung phones. It
+must match one device. With neither, a terminal gets the only physical device, or is asked which
+one. An agent, or a script without a terminal, gets the list of devices and nothing is installed.
+
+Other options go to `cap run android`, or to Gradle with `--static`. Live reload goes through
+`cap run`, which uninstalls a Catch Dev it cannot replace, such as one signed on another
+computer, along with its unsynced changes.
 
 ### Static installs
 
@@ -114,6 +124,10 @@ With `--static`, the command rebuilds and bundles the web app, installs the APK 
 connected device, and exits. The frontend runs from the APK while API requests still reach
 this worktree's HTTP server over Tailscale, or over adb with `--static --usb`. Keep the stack
 running, and rerun the command to include later web or native changes.
+
+It sends only what changed since the last install, when `adb` can. platform-tools 37.0.1 cannot
+on Android 16 and later: it sends the whole app, and the command says so. The command never
+uninstalls the app: when Android refuses the new one, the old one and its unsynced changes stay.
 
 The bundled app uses a different WebView origin from live reload, so it has its own login
 and local web data.
