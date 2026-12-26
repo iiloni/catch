@@ -8,6 +8,7 @@ import postgres from 'postgres';
 import { z } from 'zod';
 import type { DatabaseInfo } from './archive';
 import { BackupError, CommandError, RolledBackError } from './errors';
+import { LOCK_TIMEOUT_MS } from './lockTimeout';
 
 // Each step opens its own connection instead of the server's pool: the CLI runs these with
 // no server, and a restore points one at a scratch database. It stays open until it is ended:
@@ -20,7 +21,7 @@ function connect(url: string, name = 'catch-backup') {
     max: 1,
     max_lifetime: null,
     onnotice: () => {},
-    connection: { application_name: name },
+    connection: { application_name: name, lock_timeout: LOCK_TIMEOUT_MS },
   });
 }
 
@@ -154,6 +155,7 @@ export async function dumpDatabase(url: string, file: string) {
       // Electric's publication belongs to the running server, not to the data.
       '--no-publications',
       '--no-subscriptions',
+      `--lock-wait-timeout=${LOCK_TIMEOUT_MS}`,
       WITHOUT_SESSIONS,
       '--file',
       file,
@@ -322,7 +324,9 @@ export async function restoreDatabase(
     const clearFile = join(workDir, 'clear.sql');
     await writeFile(
       clearFile,
-      tables.length > 0 ? `TRUNCATE TABLE ${tables.join(', ')} CASCADE;\n` : '',
+      tables.length > 0
+        ? `SET LOCAL lock_timeout = ${LOCK_TIMEOUT_MS};\nTRUNCATE TABLE ${tables.join(', ')} CASCADE;\n`
+        : '',
     );
     await run(
       'psql',

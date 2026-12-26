@@ -14,13 +14,15 @@ import { join } from 'node:path';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrationsFolder } from '../db/migrations';
 import { writeArchive } from './archive';
 import { backUpBeforeUpdate } from './beforeUpdate';
 import { createBackup, restoreBackup } from './operations';
 import { dropLeftScratch, restoreDatabase } from './postgres';
 import { type BackupConfig, listBackups } from './store';
+
+vi.mock('./lockTimeout', () => ({ LOCK_TIMEOUT_MS: 2000 }));
 
 /**
  * Backs up and restores real databases with the real pg_dump, pg_restore and psql. It needs
@@ -500,5 +502,25 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     await expect(restoreBackup(config, at(name))).rejects.toThrow(/attachments are damaged/);
     expect(await notes()).toEqual(['kept']);
     expect(await safetyBackups()).toEqual([]);
+  }, 60_000);
+
+  it('gives up on a table that something else holds for good', async () => {
+    const name = await createBackup(config, databaseOnly);
+    const writer = await hold('LOCK TABLE notes IN ACCESS EXCLUSIVE MODE');
+    await expect(createBackup(config, databaseOnly))
+      .rejects.toThrow(/lock timeout/)
+      .finally(() => writer.end());
+    // One that only the dump needs.
+    const other = await hold('LOCK TABLE tags IN ACCESS EXCLUSIVE MODE');
+    await expect(createBackup(config, databaseOnly))
+      .rejects.toThrow(/statement timeout/)
+      .finally(() => other.end());
+    // Reading a table is enough to keep a restore from emptying it.
+    await rename('later');
+    const reader = await hold('SELECT 1 FROM notes');
+    await expect(restoreBackup(config, at(name)))
+      .rejects.toThrow(/lock timeout/)
+      .finally(() => reader.end());
+    expect(await notes()).toEqual(['later']);
   }, 60_000);
 });
