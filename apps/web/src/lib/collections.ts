@@ -92,6 +92,7 @@ import {
   createOutboxStorage,
   deleteOutbox,
   openLocalDatabase,
+  SIGN_OUT_WAIT_MS,
 } from './localStore';
 import { mergeQueuedWrites } from './mergeQueuedWrites';
 import {
@@ -100,6 +101,7 @@ import {
   keepTaken,
   OutboxLeader,
   readOutboxFirst,
+  storeQueue,
   takeOut,
 } from './outboxLeader';
 import { getServerUrl } from './serverUrl';
@@ -107,7 +109,7 @@ import { shapeFetch } from './shapeFetch';
 import { type LogPosition, ShapeLogs } from './shapeLog';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
-import { isLeaving, signOutSettled } from './signOutLock';
+import { isLeaving, isSigningOut as isSigningOutNow, signOutSettled } from './signOutLock';
 import { watchPreferences } from './storage';
 import {
   addPendingWrite,
@@ -463,6 +465,9 @@ const takenWrites = new TakenWrites(
     };
   },
 );
+
+/** How long the app's start waits for a sign-out that an earlier page left to be dropped. */
+const LEFT_SIGN_OUT_MS = 3000;
 
 /** How long to wait for Electric to stream a write back before letting it settle anyway. */
 const SYNC_WAIT_MS = 30_000;
@@ -871,6 +876,15 @@ function reportUnsaved(reason: string) {
   toast.error('A change could not be saved', { description: reason });
 }
 
+// Left by a tab that closed as it signed the account out. While it stands, nothing is noted of what
+// the server takes or refuses, so it goes before the outbox is read and sent.
+if (user && isSigningOut() && !(await isSigningOutNow(user.id)))
+  await Promise.race([
+    signOutSettled(user.id),
+    // A sign-out can begin just then, which would keep the app from starting.
+    new Promise((resolve) => setTimeout(resolve, LEFT_SIGN_OUT_MS)),
+  ]);
+
 const onlineDetector = createOnlineDetector();
 
 /**
@@ -987,9 +1001,12 @@ export async function waitForWriteStored(transaction: Transaction): Promise<void
 const storedWriteIds = async () =>
   new Set((await executor.peekOutbox().catch(() => [])).map((queued) => queued.id));
 
+/** How long a new write may take to be stored: the outbox holds it while the account signs out. */
+const storeDeadline = () => Date.now() + 10_000 + (isSigningOut() ? SIGN_OUT_WAIT_MS : 0);
+
 /** A reload must wait for in-flight writes to reach durable storage or the server. */
 export async function waitForPendingWritesStored(): Promise<void> {
-  const deadline = Date.now() + 10_000;
+  const deadline = storeDeadline();
   while (getPendingWriteIds().length) {
     const queued = await storedWriteIds();
     if (getPendingWriteIds().every((id) => queued.has(id))) return;
@@ -1006,7 +1023,7 @@ export async function waitForQueuedWrite(id: string, completion: Promise<unknown
     finished = true;
   });
   const queued = (async () => {
-    const deadline = Date.now() + 10_000;
+    const deadline = storeDeadline();
     while (!finished && Date.now() < deadline) {
       if (takenWrites.hasTaken(id) || (await storedWriteIds()).has(id)) return;
       await new Promise((resolve) => setTimeout(resolve, 25));
@@ -1042,6 +1059,13 @@ async function hydrateLocalCollections(
       await hydrate();
     }),
   );
+}
+
+/** Keeps what this page has queued after a sign-out that was cut short, and sends it on. */
+export async function resumeOutbox() {
+  await storeQueue(executor);
+  // A try that found the outbox gone has set no time for the next.
+  onlineDetector.notifyOnline();
 }
 
 /**

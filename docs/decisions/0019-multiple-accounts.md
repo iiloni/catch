@@ -139,7 +139,10 @@ and after a sign-out that finished, `catch-account-removed:<user id>` marks the 
 tab stores anything for it: a deleted outbox would be made anew.
 
 - *Changes.* A new change made in another tab meanwhile waits for that decision, up to 30 seconds. It
-  is stored if the sign-out was cut short and refused if it finished.
+  is stored if the sign-out was cut short and refused if it finished. The sign-out may have deleted
+  the outbox before it was cut short, so the tab that keeps the outbox then stores what it has queued
+  again (`resumeOutbox`). A page that opens with a mark left on its account drops it before it reads
+  and sends the outbox.
 - *Notifications.* By then the browser, or a phone with no other account, may have stopped ringing
   for the account. So `leavePush` marks it as leaving (`catch-push:<user id>`) instead of forgetting
   that notifications were on, and a page of that account turns them on again (`resumePush`). While a

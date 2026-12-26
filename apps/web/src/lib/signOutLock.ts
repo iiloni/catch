@@ -15,11 +15,13 @@ const SIGN_OUT_LIMIT_MS = 20_000;
  */
 export async function whileSigningOut<T>(userId: string, leave: () => Promise<T>): Promise<T> {
   if (navigator.locks) return navigator.locks.request(lockName(userId), { mode: 'shared' }, leave);
-  localStorage.setItem(lockName(userId), String(Date.now()));
+  const began = String(Date.now());
+  localStorage.setItem(lockName(userId), began);
   try {
     return await leave();
   } finally {
-    localStorage.removeItem(lockName(userId));
+    // Not that of a tab that began to sign the account out since.
+    if (localStorage.getItem(lockName(userId)) === began) localStorage.removeItem(lockName(userId));
   }
 }
 

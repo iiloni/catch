@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   save: vi.fn(async (_body: unknown, _token: string): Promise<unknown> => ({ ok: true })),
   remove: vi.fn(async (): Promise<unknown> => ({ ok: true })),
   clearLocal: vi.fn(async (): Promise<void> => {}),
+  resumeOutbox: vi.fn(async (): Promise<void> => {}),
   /** The Android app's side: whether it is one, and whether the phone rings. */
   phone: { available: false, on: false, allowed: true },
 }));
@@ -47,7 +48,10 @@ vi.mock('./nativeReminders', () => ({
     },
   },
 }));
-vi.mock('./collections', () => ({ clearLocalData: mocks.clearLocal }));
+vi.mock('./collections', () => ({
+  clearLocalData: mocks.clearLocal,
+  resumeOutbox: mocks.resumeOutbox,
+}));
 vi.mock('./localStore', () => ({
   deleteLocalDatabase: async () => {},
   deleteOutbox: () => {},
@@ -379,9 +383,12 @@ describe('storing changes after a sign-out that was cut short', () => {
     window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
     await vi.advanceTimersByTimeAsync(9000);
     expect(marked('ada')).toBe(true);
+    expect(mocks.resumeOutbox).not.toHaveBeenCalled();
     held = [];
     await vi.advanceTimersByTimeAsync(5000);
     expect(marked('ada')).toBe(false);
+    // The sign-out can have deleted what this tab has queued.
+    expect(mocks.resumeOutbox).toHaveBeenCalledOnce();
     expect(mocks.save).not.toHaveBeenCalled();
   });
 
@@ -411,6 +418,7 @@ describe('storing changes after a sign-out that was cut short', () => {
     window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
     await vi.advanceTimersByTimeAsync(5000);
     expect(marked('ada')).toBe(true);
+    expect(mocks.resumeOutbox).not.toHaveBeenCalled();
   });
 
   it('is possible again after a sign-out that failed', async () => {

@@ -54,7 +54,8 @@ async function startSigningOut(page: Page, { giveUp = false } = {}) {
 /** How many changes the device keeps for the server. */
 const stored = (page: Page) =>
   page.evaluate(async () => {
-    const { id } = JSON.parse(localStorage.getItem('catch-user') ?? '');
+    const { getSignedInUser } = await import(/* @vite-ignore */ '/src/lib/auth.ts');
+    const { id } = getSignedInUser();
     const { queuedWriteIds } = await import(/* @vite-ignore */ '/src/lib/localStore.ts');
     return (await queuedWriteIds(id)).length;
   });
@@ -128,6 +129,71 @@ test('a note made while another tab signs out is kept if that is cut short', asy
   await goOnline(page);
   await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
   await waitForSyncedRow(page, 'Written meanwhile');
+});
+
+test('what an open tab has queued stays when signing its account out from another is cut short', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Signing out does not depend on the layout.');
+  test.slow();
+  const leaving = await signUp(page);
+  await createNote(page, 'Written before');
+  await waitForSyncedRow(page, 'Written before');
+
+  // Another tab adds a second account, and shows that one.
+  const other = await page.context().newPage();
+  const email = `e2e-added-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
+  const response = await page.request.post('/api/auth/sign-up/email', {
+    headers: { Origin: new URL(page.url()).origin },
+    data: { email, name: '', password: 'password123' },
+  });
+  expect(response.ok()).toBeTruthy();
+  await other.goto('/');
+  const avatar = (name: string) =>
+    other.getByRole('button', { name: `Account: ${name}`, exact: true });
+  await avatar(leaving).click({ timeout: APP_LOAD_TIMEOUT });
+  await other.getByRole('link', { name: 'Add account' }).click();
+  await other.getByLabel('Email').fill(email);
+  await other.getByLabel('Password').fill('password123');
+  await other.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(avatar(email)).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+
+  await goOffline(page);
+  await createNote(page, 'Still queued');
+  await expect(waiting(page)).toBeVisible();
+  const outbox = () =>
+    other.evaluate(async (email) => {
+      const accounts = JSON.parse(localStorage.getItem('catch-accounts') ?? '[]') as {
+        user: { id: string; email: string };
+      }[];
+      const id = accounts.find(({ user }) => user.email === email)?.user.id;
+      const names = (await indexedDB.databases()).map(({ name }) => name);
+      return { listed: Boolean(id), kept: names.includes(`catch-outbox-${id}`) };
+    }, leaving);
+  expect(await outbox()).toEqual({ listed: true, kept: true });
+  // It signs the first account out, and gets no further than its database. The server is not told, or
+  // the session would have ended and the changes would wait for the account to sign in again.
+  await other.route('**/api/auth/sign-out', (route) => route.abort());
+  await other.evaluate(() => {
+    navigator.storage.getDirectory = () => new Promise(() => {});
+  });
+  await avatar(email).click();
+  await other.getByRole('button', { name: `Sign out ${leaving}`, exact: true }).click();
+  const confirm = other.getByRole('dialog', { name: `Sign out ${leaving}?` });
+  await confirm.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect.poll(outbox, { timeout: 15_000 }).toEqual({ listed: true, kept: false });
+  await other.close();
+
+  await expect.poll(() => marked(page)).toBe(false);
+  await createNote(page, 'Written after');
+  await page.reload();
+  await expect(card(page, 'Still queued')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(card(page, 'Written after')).toBeVisible();
+  await goOnline(page);
+  await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
+  await waitForSyncedRow(page, 'Still queued');
+  await waitForSyncedRow(page, 'Written after');
 });
 
 test('a sign-out that finishes stores nothing another open tab writes', async ({

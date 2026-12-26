@@ -92,7 +92,7 @@ const TAKEN = 'taken:';
  * How long a new write waits for a sign-out to settle. One takes some ten seconds at most, but the
  * browser may have put its tab to sleep, and what is not stored must not pass for safe for long.
  */
-const SIGN_OUT_WAIT_MS = 30_000;
+export const SIGN_OUT_WAIT_MS = 30_000;
 
 /**
  * The library's store keeps a connection the browser has closed, as it can under storage
@@ -106,6 +106,8 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   private readonly known = new Set<string>();
   /** Whether a sign-out deleted the store. */
   private deleted = false;
+  /** New writes wait here for a sign-out to settle. */
+  private waiting: Promise<void> | null = null;
 
   constructor(
     dbName: string,
@@ -179,8 +181,9 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     // One it has already stays as it is. If this failed, the library would set no time for the next
     // try, and the write would still wait if the sign-out was cut short.
     if (this.isSigningOut() && this.known.has(key)) return;
-    // The account stays if its sign-out is cut short, and then this must not be lost.
-    if (this.isSigningOut()) await Promise.race([this.signOutSettled(), wait(SIGN_OUT_WAIT_MS)]);
+    // The account stays if its sign-out is cut short, and then this must not be lost. Another tab
+    // can find that first: what is written then still goes after what waits here.
+    if (this.isSigningOut() || this.waiting) await this.waitForSignOut();
     this.refuseWhileSigningOut();
     if (this.gone.has(key)) return;
     await super.set(key, value);
@@ -226,6 +229,13 @@ class IndexedDBOutbox extends IndexedDBAdapter {
       });
     },
   };
+
+  private waitForSignOut() {
+    this.waiting ??= Promise.race([this.signOutSettled(), wait(SIGN_OUT_WAIT_MS)]).finally(() => {
+      this.waiting = null;
+    });
+    return this.waiting;
+  }
 
   /** The outbox may be deleted by then, and opening it again would make it anew. */
   private refuseWhileSigningOut() {

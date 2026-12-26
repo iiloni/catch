@@ -25,7 +25,10 @@ vi.mock('./auth', () => ({
   authClient: { signOut: mocks.serverSignOut },
   removedKey: (userId: string) => `catch-account-removed:${userId}`,
 }));
-vi.mock('./collections', () => ({ clearLocalData: mocks.clearLocal }));
+vi.mock('./collections', () => ({
+  clearLocalData: mocks.clearLocal,
+  resumeOutbox: async () => {},
+}));
 vi.mock('./localStore', () => ({
   deleteLocalDatabase: mocks.deleteDatabase,
   deleteOutbox: mocks.deleteOutbox,

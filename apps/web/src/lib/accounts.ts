@@ -16,7 +16,7 @@ import {
   type SignedInUser,
   SWITCHED_KEY,
 } from './auth';
-import { clearLocalData } from './collections';
+import { clearLocalData, resumeOutbox } from './collections';
 import { editorNote, quickNote, quickNoteMounted } from './dockState';
 import { deleteHistoryStorage } from './historyStorage';
 import { forgetImport } from './imports';
@@ -151,7 +151,12 @@ async function resolveSignOut(userId: string) {
   if (resolving.has(userId) || !(isLeaving(userId) || leftPush(userId))) return;
   resolving.add(userId);
   try {
-    if (await signOutSettled(userId)) await resumePush(userId);
+    if (!(await signOutSettled(userId))) return;
+    if (userId === pageUser?.id)
+      await resumeOutbox().catch((error: unknown) =>
+        console.warn('The changes on this device could not be stored again.', error),
+      );
+    await resumePush(userId);
   } catch (error) {
     // What marks it stays, and the next page tries again.
     console.warn('A sign-out that was cut short could not be dropped.', error);

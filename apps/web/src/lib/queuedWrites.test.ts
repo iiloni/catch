@@ -147,6 +147,21 @@ describe('a new write while its account is signing out', () => {
     expect(await queuedWriteIds('ada')).toEqual(['1']);
   });
 
+  it('goes before one made after another tab found the sign-out cut short', async () => {
+    const outbox = open();
+    const order: string[] = [];
+    const first = outbox.set('tx:1', 'older').then(() => order.push('older'));
+    isSigningOut = false;
+    const second = outbox.set('tx:2', 'newer').then(() => order.push('newer'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(order).toEqual([]);
+    settle();
+    await Promise.all([first, second]);
+    expect(order).toEqual(['older', 'newer']);
+    await outbox.set('tx:3', 'at once');
+    expect(await queuedWriteIds('ada')).toEqual(['1', '2', '3']);
+  });
+
   it('is refused once the sign-out has finished, and does not make the outbox anew', async () => {
     const outbox = open();
     const storing = outbox.set('tx:1', 'new');

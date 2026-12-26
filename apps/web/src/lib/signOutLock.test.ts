@@ -6,7 +6,12 @@ vi.mock('./auth', () => ({
   removedKey: (userId: string) => `catch-account-removed:${userId}`,
 }));
 
-import { isLeaving, isSigningOut, signOutSettled, whileSigningOut } from './signOutLock';
+let lock: typeof import('./signOutLock');
+const isLeaving = (userId: string) => lock.isLeaving(userId);
+const isSigningOut = (userId: string) => lock.isSigningOut(userId);
+const signOutSettled = (userId: string) => lock.signOutSettled(userId);
+const whileSigningOut = (userId: string, leave: () => Promise<void>) =>
+  lock.whileSigningOut(userId, leave);
 
 const mark = (userId: string) => localStorage.setItem(`catch-account-removed:${userId}`, 'true');
 const never = () => new Promise<never>(() => {});
@@ -69,7 +74,10 @@ async function stateOf<T>(promise: Promise<T>) {
   return state;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  // A test that ends with a sign-out still running leaves its wait behind.
+  vi.resetModules();
+  lock = await import('./signOutLock');
   vi.useFakeTimers();
   localStorage.clear();
   mocks.listed = ['ada'];
@@ -203,6 +211,19 @@ describe('without Web Locks', () => {
       }),
     ).rejects.toThrow('No session client');
     expect(await isSigningOut('ada')).toBe(false);
+  });
+
+  it('is not told that one is over by another tab whose own failed', async () => {
+    let fail = () => {};
+    const first = whileSigningOut(
+      'ada',
+      () => new Promise((_, reject) => (fail = () => reject(new Error('No session client')))),
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    void whileSigningOut('ada', never);
+    fail();
+    await expect(first).rejects.toThrow('No session client');
+    expect(await isSigningOut('ada')).toBe(true);
   });
 
   it('does not wait after a page load for one that was cut short long ago', async () => {
