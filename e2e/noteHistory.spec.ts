@@ -1009,6 +1009,8 @@ for (const kind of ['ordinary', 'vault'] as const)
     });
     // Any change has it take over the queue, and send what the closed tab left there.
     await noteAction(tab, 'Something else', 'Pin');
+    await tab.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(tab.getByRole('dialog')).toBeHidden();
     await unlock(tab);
     await expect(card(tab, 'Closed tab words')).toBeVisible({ timeout: 15_000 });
     const edited = await write(tab, 'Closed tab words', 'Other tab words');
