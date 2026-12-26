@@ -105,6 +105,112 @@ describe('an outbox whose connection the browser has closed', () => {
   });
 });
 
+describe('leaving the page right after a change', () => {
+  /**
+   * An IndexedDB whose page goes away before it hears of anything it asked. The browser then keeps
+   * what was committed by then, in turn, up to a transaction that still waits for the page.
+   */
+  function stubLeavingPage() {
+    type Asked = { committed: boolean; entries: string[] };
+    const transactions: Asked[] = [];
+    const connection = {
+      close: () => {},
+      transaction: () => {
+        const asked: Asked = { committed: false, entries: [] };
+        transactions.push(asked);
+        const store = {
+          transaction: {
+            commit: () => {
+              asked.committed = true;
+            },
+          },
+          getAllKeys: () => ({}),
+          get: () => ({}),
+          put: (_: string, key: string) => {
+            if (asked.committed) throw new DOMException('Committed', 'TransactionInactiveError');
+            asked.entries.push(key);
+          },
+          delete: () => {
+            if (asked.committed) throw new DOMException('Committed', 'TransactionInactiveError');
+          },
+        };
+        return { objectStore: () => store };
+      },
+    };
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const request = { result: connection, onsuccess: () => {} };
+        queueMicrotask(() => request.onsuccess());
+        return request;
+      },
+    });
+    return () => {
+      const waiting = transactions.findIndex(({ committed }) => !committed);
+      const kept = waiting < 0 ? transactions : transactions.slice(0, waiting);
+      return kept.flatMap(({ entries }) => entries);
+    };
+  }
+  /** Lets the page go on, but not hear from the browser. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+  it('keeps it', async () => {
+    const kept = stubLeavingPage();
+    void createOutboxStorage('ada').set('tx:1', 'write');
+    await settle();
+    expect(kept()).toEqual(['tx:1']);
+  });
+
+  it('keeps it behind whatever else the outbox was asked', async () => {
+    const kept = stubLeavingPage();
+    const outbox = createOutboxStorage('ada');
+    void outbox.open();
+    void outbox.keys();
+    void outbox.get('tx:0');
+    void queuedWriteIds('ada');
+    void outbox.delete('tx:0');
+    void outbox.taken?.all();
+    void outbox.taken?.take('0', 'write');
+    void outbox.taken?.forget('0');
+    await settle();
+    void outbox.set('tx:1', 'write');
+    await settle();
+    expect(kept()).toEqual(['taken:0', 'tx:1']);
+  });
+
+  it('keeps one that waited for a sign-out, once that proves to be cut short', async () => {
+    const kept = stubLeavingPage();
+    let isSigningOut = true;
+    const outbox = createOutboxStorage(
+      'ada',
+      () => isSigningOut,
+      async () => {
+        isSigningOut = false;
+      },
+    );
+    void outbox.set('tx:1', 'write');
+    await settle();
+    expect(kept()).toEqual(['tx:1']);
+  });
+});
+
+it('stores, reads and forgets in a browser that cannot commit by itself', async () => {
+  const { IDBTransaction } = await import('fake-indexeddb');
+  const { commit } = IDBTransaction.prototype;
+  Object.assign(IDBTransaction.prototype, { commit: undefined });
+  try {
+    const outbox = createOutboxStorage('ada');
+    await outbox.set('tx:1', 'write');
+    await outbox.set('tx:2', 'write');
+    await outbox.taken?.take('1', 'sent');
+    expect(await outbox.get('tx:2')).toBe('write');
+    expect(await queuedWriteIds('ada')).toEqual(['2']);
+    await outbox.taken?.forget('1', 'sent');
+    expect(await outbox.keys()).toEqual(['tx:2']);
+  } finally {
+    Object.assign(IDBTransaction.prototype, { commit });
+  }
+});
+
 it('lets a queued write be tried again if a sign-out is cut short', async () => {
   let isSigningOut = false;
   const open = () => createOutboxStorage('ada', () => isSigningOut);
