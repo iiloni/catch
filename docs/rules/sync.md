@@ -43,7 +43,8 @@ If clients write to it, add it to `writableCollections` and `send()` in `collect
 **Write to a synced table only inside `db.transaction`**, a single statement and a background job too.
 Postgres 16 and later can send a commit to Electric up to about 20 seconds late on a quiet server, until
 the release after 17.12 and 18.7. `db/walNudge.ts` checks 250 ms after each transaction, and wakes
-Postgres if it is behind. No other write is covered. Make no outside request while one is open.
+Postgres if it is behind. No other write is covered, such as a
+restore's, which `psql` makes. Make no outside request while a transaction is open.
 
 ## Collections
 

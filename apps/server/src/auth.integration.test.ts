@@ -77,6 +77,25 @@ describe.skipIf(!serverUrl)('sign-in and sessions against Postgres', { timeout: 
     vi.unstubAllEnvs();
   });
 
+  it('writes the columns of a new account and a fetched preview in transactions', async () => {
+    // `walNudge.ts` covers no other write.
+    const begin = vi.spyOn(sql, 'begin');
+    try {
+      const { id } = await account();
+      expect(begin).toHaveBeenCalledOnce();
+      expect(await sql`SELECT id FROM board_columns WHERE user_id = ${id}`).toHaveLength(3);
+      const url = 'http://127.0.0.1/';
+      await sql`INSERT INTO link_previews (user_id, url) VALUES (${id}, ${url})`;
+      const { fetchPreviewsNow } = await import('./linkPreviews');
+      await fetchPreviewsNow(id, [url]);
+      expect(begin).toHaveBeenCalledTimes(2);
+      const [preview] = await sql`SELECT status FROM link_previews WHERE user_id = ${id}`;
+      expect(preview?.status).toBe('failed');
+    } finally {
+      begin.mockRestore();
+    }
+  });
+
   it('answers only for the token a request carries, never for the browser’s cookie', async () => {
     const other = await account();
     const own = await account();

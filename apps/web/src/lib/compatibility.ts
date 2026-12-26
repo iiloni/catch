@@ -174,7 +174,11 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
       const isForeign = response.ok
         ? !response.headers.has('electric-handle')
         : response.status < 500 && response.status !== 429 && !mayBeOwnAnswer(response);
-      if (isForeign) throw new Error('Not an answer from Electric');
+      if (isForeign) {
+        // Unread, it could keep its connection from the requests that follow.
+        await response.body?.cancel();
+        throw new Error('Not an answer from Electric');
+      }
       return response;
     } catch (error) {
       if (!(error instanceof CompatibilityError)) {

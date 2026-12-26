@@ -107,7 +107,7 @@ no saved rows downloads its snapshot again.
 sooner than a second after their last try, when one of them gets through, when the server answers
 `/api/compatibility` after it had not, or when the device has a connection or the app is returned to. A
 table that syncs all along brings nothing forward, or it would keep hurrying one that keeps failing. A
-429, or an error with a `Retry-After`, is left to Electric's client, which waits at least as long as the
+shape request answered with a 429, or an error with a `Retry-After`, is left to Electric's client, which waits at least as long as the
 server asks. A 4xx without the server's mark (ADR 0013) is a proxy's: it neither ends the stream nor
 says that the server is back.
 
