@@ -326,7 +326,9 @@ export class TakenWrites {
             // All that has streamed is older than it. So is a snapshot, which says what it has.
             if (held.implied) return resolve();
             const place = () => {
-              if (held.over) return;
+              // Once it has a place in this log, a later look moves it on without waiting for a save.
+              // The save that this look waited for can end after that.
+              if (held.over || isAfter(held.sentAt, position)) return;
               held.sentAt = position;
               onAdvanced();
             };
