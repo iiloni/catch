@@ -14,7 +14,8 @@ that has the outbox and corrects its queued writes,
 `lib/blockedWrites.ts` and `lib/discardBlocked.ts` hold and discard what a proxy refuses, and
 `lib/takenWrites.ts` shows what the server has until its rows are saved. The last relies on the
 positions that `lib/shapeLog.ts` and `lib/localStore.ts` keep. On the server, `db/walNudge.ts` wakes
-Postgres when it is late to tell Electric of a transaction.
+Postgres when it is late to tell Electric of a transaction, and `db/replicaIdentity.ts` sets up the
+synced tables before the server starts.
 
 ## Attachments
 

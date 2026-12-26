@@ -47,6 +47,11 @@ the release after 17.12 and 18.7. `db/walNudge.ts` checks 250 ms after each tran
 Postgres if it is behind. No other write is covered, such as a
 restore's, which `psql` makes. Make no outside request while a transaction is open.
 
+Electric deadlocks with a write if it has to set `REPLICA IDENTITY FULL` when a table's first shape
+opens, so `db/replicaIdentity.ts` sets it after the migrations, before every server start. It reads the
+tables from `SHAPES` and `SHAPE_FILTER` (`routes/shapes.ts`), so a new shape needs no entry elsewhere. A
+dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
+
 ## Collections
 
 - Electric rows skip the collection's Zod schema, so column types that need parsing (such as
@@ -57,6 +62,9 @@ restore's, which `psql` makes. Make no outside request while a transaction is op
   `src/lib/outboxLeader.ts` (which wraps two private methods of the outbox library),
   `src/lib/takenWrites.ts` and `src/lib/shapeLog.ts` (which draw over its synced rows and wrap its
   sync) and route files so upgrades stay contained.
+- Tabs take turns with the database's files, a burst of statements at a time (ADR 0007). An upgrade of
+  `@tanstack/browser-db-sqlite-persistence` must keep what `patches/` changes in its worker:
+  `e2e/shared-database.spec.ts` checks it. Run that in Firefox too.
 - A new collection takes its shape's options from `streamOf`, which has a stream that failed try again
   (`shapeRetry.ts`, ADR 0007). Only a connection, the compatibility check or a stream that was away
   itself may call `tryAgainSoon`: a table that syncs must not hurry one that keeps failing.
