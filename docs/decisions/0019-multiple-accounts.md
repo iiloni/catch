@@ -131,6 +131,13 @@ all the same, `catch-unfinished-sign-outs` remembers it, and the pages that load
 rest (`finishSignOuts`), unless it has signed in again. The same goes for data that could not be
 deleted for another reason, such as another tab having it open.
 
+A sign-out whose tab closes midway is dropped, not finished: the account is still signed in. By then
+the browser, or a phone with no other account, may have stopped ringing for it. So `leavePush` marks
+the account as leaving (`catch-push:<user id>`) instead of forgetting that notifications were on, and
+a page of that account turns them on again (`resumePush`) once no tab is signing it out. The tab doing
+so holds a Web Lock (`lib/signOutLock.ts`), and until it ends no tab saves the subscription for that
+account. A sign-out that finishes, or turning notifications off, removes the mark.
+
 **The avatar in the Gallery header is the switcher.** A tap opens the list of accounts, with
 sign-out for each and "Add account", which goes to the sign-in page. A swipe across the
 avatar in any direction changes to the next or previous account. A switch is refused while a

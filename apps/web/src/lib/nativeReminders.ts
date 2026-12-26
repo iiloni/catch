@@ -75,6 +75,11 @@ export const nativeReminders = {
   async disable() {
     await Reminders.disable();
   },
+  /** Turns reminders back on after a sign-out that was cut short, without asking for anything. */
+  async resume() {
+    const { enabled, permission } = await status();
+    if (!enabled && permission === 'granted') await Reminders.enable();
+  },
   test: () => Reminders.test(),
   /**
    * An account signing out: the phone forgets its alarms and its token, and goes on ringing
