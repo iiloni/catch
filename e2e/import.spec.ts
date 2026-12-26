@@ -122,7 +122,6 @@ test('an import keeps going when the page is left, and shows its progress on ret
 
   // The notes show at once, while the server is still taking them.
   await openApp(page, '/');
-  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(card(page, 'Imported 119')).toBeVisible();
 
   await openApp(page, '/settings/data');
