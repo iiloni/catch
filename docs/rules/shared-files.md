@@ -8,6 +8,8 @@ paths:
   - "apps/web/src/lib/motion.test.ts"
   - "apps/web/src/lib/motion.ts"
   - "e2e/fixtures.ts"
+  - "scripts/android-device.sh"
+  - "scripts/android-device.test.ts"
   - "scripts/changelog.ts"
   - "scripts/foundation.ts"
   - "scripts/turn-queue.sh"

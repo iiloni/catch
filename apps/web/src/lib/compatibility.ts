@@ -15,6 +15,17 @@ export class CompatibilityError extends Error {
   }
 }
 
+/**
+ * Whether the server marks its answers, going by whether that of the last check arrived marked. A
+ * server from before the mark does not, and a proxy may take it off.
+ */
+let marksAnswers = false;
+
+/** Whether Catch's server may have given this answer, rather than something in front of it. */
+export function mayBeOwnAnswer(response: Response) {
+  return !marksAnswers || response.headers.has(API_PROTOCOL_HEADER);
+}
+
 let checkedUntil = 0;
 let checking: Promise<void> | null = null;
 
@@ -29,9 +40,11 @@ export function checkCompatibility(force = false): Promise<void> {
     // Every server since protocol 1 has this route. Without it, this is a proxy whose server is
     // restarting, or a server from before. Nothing is sent to either, and it is asked again.
     if (!response.ok) throw new Error('Could not check API compatibility');
-    const range = protocolRangeSchema.safeParse(await response.json());
-    // A malformed bootstrap response is retryable, never a Zod write-validation failure.
+    // A malformed bootstrap response, or a proxy's sign-in page, is retryable. It is neither a Zod
+    // write-validation failure nor an answer to the write that is waiting for this.
+    const range = protocolRangeSchema.safeParse(await response.json().catch(() => null));
     if (!range.success) throw new Error('Could not verify API compatibility');
+    marksAnswers = response.headers.has(API_PROTOCOL_HEADER);
     updateSyncStatus({
       incompatibility: protocolCompatibility(API_PROTOCOL_VERSION, range.data),
     });

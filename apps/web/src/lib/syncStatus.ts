@@ -15,6 +15,20 @@ export type SyncStatus = {
    * connection.
    */
   sharedTab: boolean;
+  /**
+   * The change that something in front of the server refuses, though the server never saw it. It
+   * stays first in the queue and is tried again, and the ones after it wait.
+   */
+  blocked: BlockedChange | null;
+};
+
+export type BlockedChange = {
+  /** Its write in the outbox. */
+  id: string;
+  /** What it is a change to, such as `Note “Milk, eggs”`. Says nothing of what a vault note holds. */
+  label: string;
+  /** What discarding it undoes, as a sentence. */
+  lost: string;
 };
 
 let status: SyncStatus = {
@@ -23,6 +37,7 @@ let status: SyncStatus = {
   signedOut: false,
   sharedTab: false,
   incompatibility: null,
+  blocked: null,
 };
 const listeners = new Set<() => void>();
 

@@ -270,7 +270,7 @@ function unqueuedWrites(executor: OfflineExecutor) {
 }
 
 /** The writes that this tab sends, in order, as they are in memory. */
-function queuedWrites(executor: OfflineExecutor): OfflineTransaction[] {
+export function queuedWrites(executor: OfflineExecutor): OfflineTransaction[] {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to them.
   const queued: OfflineTransaction[] = executor['scheduler'].getAllPendingTransactions();
   return [...new Set([...queued, ...unqueuedWrites(executor).keys()])];
@@ -402,18 +402,147 @@ export async function dropRefused(
     const before = Object.fromEntries(
       Object.keys(update.changes).map((field) => [field, row[field]]),
     );
-    for (const transaction of later) {
-      const mutation = transaction.mutations.find((each) => each.globalKey === update.globalKey);
-      if (!mutation) continue;
-      if (mutation.type !== 'update') break;
-      mutation.original = { ...mutation.original, ...before };
-      // From here on the row has their own value.
-      for (const field of Object.keys(mutation.changes)) delete before[field];
-      mutation.modified = { ...mutation.modified, ...before };
-      corrected.add(transaction);
-    }
+    for (const transaction of setBefore(update, before, later)) corrected.add(transaction);
   }
   await storeAgain(executor, corrected);
+}
+
+/**
+ * Gives a row other values under the later changes to it, up to those that set their own. Returns
+ * the writes that hold these changes.
+ */
+function setBefore(
+  { globalKey }: PendingMutation,
+  values: Record<string, unknown>,
+  later: readonly OfflineTransaction[],
+) {
+  const before = { ...values };
+  const corrected: OfflineTransaction[] = [];
+  for (const transaction of later) {
+    const mutation = transaction.mutations.find((each) => each.globalKey === globalKey);
+    if (!mutation) continue;
+    if (mutation.type !== 'update') break;
+    mutation.original = { ...mutation.original, ...before };
+    // From here on the row has their own value.
+    for (const field of Object.keys(mutation.changes)) delete before[field];
+    mutation.modified = { ...mutation.modified, ...before };
+    corrected.push(transaction);
+  }
+  return corrected;
+}
+
+/**
+ * Takes out of the queued writes after a discarded one what they built on the rows it would have
+ * made (`creations`): the server would refuse all of it, change by change. `left` says what is left
+ * of a change once some rows are gone, and `anew` what a change makes of a row that is gone where the
+ * server takes that, which leaves the row in place with what was set since. Returns the changes that went, and the writes that have
+ * nothing left in them. Call it after `dropRefused`, and before the discarded write leaves the
+ * outbox.
+ */
+export async function dropDependants(
+  executor: OfflineExecutor,
+  id: string,
+  creations: readonly PendingMutation[],
+  left: (
+    mutation: PendingMutation,
+    isGone: (collectionId: string, key: unknown) => boolean,
+    others: readonly PendingMutation[],
+  ) => Record<string, unknown> | null,
+  anew: (mutation: PendingMutation) => Record<string, unknown> | null = () => null,
+) {
+  const queue = queuedWrites(executor);
+  const place = queue.findIndex((transaction) => transaction.id === id);
+  const dropped: PendingMutation[] = [];
+  const emptied: string[] = [];
+  if (place < 0 || creations.length === 0) return { dropped, emptied };
+  const later = queue.slice(place + 1);
+  const nameOf = (collectionId: string, key: unknown) => JSON.stringify([collectionId, key]);
+  const gone = new Set(creations.map(({ collection, key }) => nameOf(collection.id, key)));
+  const isGone = (collectionId: string, key: unknown) => gone.has(nameOf(collectionId, key));
+  const corrected = new Set<OfflineTransaction>();
+  for (const [index, transaction] of later.entries()) {
+    const after = later.slice(index + 1);
+    const out = new Set<string>();
+    // All of them first: what goes from one can depend on what another had.
+    const rests = transaction.mutations.map((mutation) => {
+      const name = nameOf(mutation.collection.id, mutation.key);
+      const row = mutation.type === 'update' && gone.has(name) ? anew(mutation) : null;
+      if (row) {
+        makeInsert(mutation, row, after);
+        corrected.add(transaction);
+      }
+      // One that makes the row anew.
+      if (mutation.type === 'insert') gone.delete(name);
+      const rest = left(mutation, isGone, transaction.mutations);
+      if (mutation.type === 'insert' && rest === null) gone.add(name);
+      return { mutation, rest };
+    });
+    for (const { mutation, rest } of rests) {
+      const had = mutation.type === 'insert' ? mutation.modified : mutation.changes;
+      if (rest === had) continue;
+      corrected.add(transaction);
+      const isOut = rest === null || (mutation.type === 'update' && isEmpty(rest));
+      if (isOut) {
+        out.add(mutation.globalKey);
+        dropped.push(mutation);
+      }
+      if (mutation.type === 'insert') {
+        if (rest === null) {
+          hideEdits(mutation, after);
+          continue;
+        }
+        mutation.modified = { ...mutation.modified, ...rest };
+        mutation.changes = { ...mutation.changes, ...rest };
+        for (const each of setBefore(mutation, rest, after)) corrected.add(each);
+      } else if (mutation.type === 'update' && rest !== null) {
+        const original: Record<string, unknown> = mutation.original;
+        const values = Object.fromEntries(
+          Object.keys(had).map((field) => [field, field in rest ? rest[field] : original[field]]),
+        );
+        mutation.modified = { ...mutation.modified, ...values };
+        mutation.changes = rest;
+        for (const each of setBefore(mutation, values, after)) corrected.add(each);
+      }
+    }
+    if (!corrected.has(transaction)) continue;
+    if (out.size > 0) takeOut(executor, transaction, out);
+    if (transaction.mutations.length === 0) emptied.push(transaction.id);
+    for (const { collection } of transaction.mutations)
+      collection._state.recomputeOptimisticState(true);
+  }
+  await storeAgain(executor, corrected);
+  return { dropped, emptied };
+}
+
+/** Has an update make its row, which shows again, as do the updates after it. */
+function makeInsert(
+  mutation: PendingMutation,
+  row: Record<string, unknown>,
+  later: readonly OfflineTransaction[],
+) {
+  mutation.type = 'insert';
+  mutation.original = {};
+  mutation.modified = row;
+  mutation.changes = row;
+  mutation.optimistic = true;
+  setBefore(mutation, row, later);
+  for (const { mutations } of later) {
+    const edit = mutations.find(({ globalKey }) => globalKey === mutation.globalKey);
+    if (edit && edit.type !== 'update') return;
+    if (edit) edit.optimistic = true;
+  }
+}
+
+const isEmpty = (fields: object) => Object.keys(fields).length === 0;
+
+/** Whether the server has a row whose creation did not get through, as far as this device knows. */
+export function serverHas(creation: PendingMutation) {
+  const { syncedData, transactions } = creation.collection._state;
+  return (
+    syncedData.has(creation.key) ||
+    waitingRows(creation).length > 0 ||
+    transactions.has(overlayId(creation.globalKey))
+  );
 }
 
 /** What has streamed of a row, which waits for as long as any write to its collection is queued. */
@@ -429,9 +558,7 @@ function waitingRows({ collection, key }: PendingMutation): object[] {
 
 /** Has later edits not show a row whose creation was refused, unless the server has it anyway. */
 function hideEdits(creation: PendingMutation, later: readonly OfflineTransaction[]) {
-  const { syncedData, transactions } = creation.collection._state;
-  if (syncedData.has(creation.key) || waitingRows(creation).length > 0) return;
-  if (transactions.has(overlayId(creation.globalKey))) return;
+  if (serverHas(creation)) return;
   for (const { mutations } of later) {
     const edit = mutations.find(({ globalKey }) => globalKey === creation.globalKey);
     if (!edit) continue;
