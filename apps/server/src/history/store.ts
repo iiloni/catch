@@ -30,6 +30,7 @@ import {
   notes,
   vaultNotes,
 } from '../db/schema';
+import { lastWriter } from '../lib/lastWriter';
 
 export type HistoryTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export const digest = (value: string | Uint8Array) =>
@@ -125,7 +126,11 @@ export function publicVersion(row: typeof historyVersions.$inferSelect): History
   };
 }
 
-/** UUIDv7 operation order is durable across retries, even after its payload has expired. */
+/**
+ * Null for an operation that is new. UUIDv7 operation order is durable across retries, even after its
+ * payload has expired. Of the origin's last operation, `appliedTxid` is the transaction that made it:
+ * nothing else writes the origin's row.
+ */
 export async function claimOperation(
   tx: HistoryTx,
   control: HistoryControl,
@@ -133,21 +138,29 @@ export async function claimOperation(
   originId: string,
   operationId: string,
   requestDigest: string,
-) {
+): Promise<{ appliedTxid?: number } | null> {
   const where = and(
     eq(historyOrigins.userId, control.userId),
     eq(historyOrigins.noteId, control.id),
     eq(historyOrigins.originId, originId),
     eq(historyOrigins.kind, kind),
   );
-  const [previous] = await tx.select().from(historyOrigins).where(where);
+  const [previous] = await tx
+    .select({
+      lastOperationId: historyOrigins.lastOperationId,
+      digest: historyOrigins.digest,
+      appliedTxid: lastWriter(historyOrigins),
+    })
+    .from(historyOrigins)
+    .where(where);
   if (previous && operationId <= previous.lastOperationId) {
-    if (operationId === previous.lastOperationId && requestDigest !== previous.digest)
+    if (operationId !== previous.lastOperationId) return {};
+    if (requestDigest !== previous.digest)
       throw new HistoryFailure(
         'HISTORY_OPERATION_REUSED',
         'This operation was already used for different content.',
       );
-    return false;
+    return { appliedTxid: previous.appliedTxid };
   }
   await tx
     .insert(historyOrigins)
@@ -168,7 +181,7 @@ export async function claimOperation(
       ],
       set: { lastOperationId: operationId, digest: requestDigest },
     });
-  return true;
+  return null;
 }
 
 export async function historyArchive(
@@ -525,7 +538,10 @@ export async function preserveVault(
   });
 }
 
-/** Capture the displaced server content, rather than trusting a stale client's preimage. */
+/**
+ * Capture the displaced server content, rather than trusting a stale client's preimage. Returns what
+ * `claimOperation` does: null when the write is to go on.
+ */
 export async function beforeContentWrite(
   tx: HistoryTx,
   control: HistoryControl,
@@ -533,18 +549,17 @@ export async function beforeContentWrite(
   envelope: HistoryWrite | undefined,
   body: unknown,
 ) {
-  if (
+  const applied =
     envelope &&
-    !(await claimOperation(
+    (await claimOperation(
       tx,
       control,
       'write',
       envelope.originId,
       envelope.operationId,
       digest(canonicalHistory(body)),
-    ))
-  )
-    return false;
+    ));
+  if (applied) return applied;
   const contentChanged =
     !('data' in current) || !envelope?.contentKey || envelope.contentKey !== control.lastContentKey;
   const newOrigin = !envelope || control.lastOriginId !== envelope.originId;
@@ -567,7 +582,7 @@ export async function beforeContentWrite(
       lastReadingKey: envelope?.readingKey ?? null,
     })
     .where(scope(control.userId, control.id));
-  return true;
+  return null;
 }
 
 export async function deleteHistory(tx: HistoryTx, userId: string, noteId: string) {

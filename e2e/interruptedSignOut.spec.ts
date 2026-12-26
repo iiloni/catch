@@ -133,6 +133,42 @@ test('a note made while another tab signs out is kept if that is cut short', asy
   await waitForSyncedRow(page, 'Written meanwhile');
 });
 
+test('an edit whose answer was lost stays after a sign-out that was cut short', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Signing out does not depend on the layout; the test above runs on both.');
+  test.slow();
+  await signUp(page);
+  await seedNotes(page, ['Shopping']);
+  await waitForSyncedRow(page, 'Shopping');
+  await page.route('**/api/shapes/**', (route) => route.abort());
+  const answers: unknown[] = [];
+  await page.route(/\/api\/notes\/[^/]+$/, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback();
+    const response = await route.fetch();
+    answers.push(await response.json());
+    if (answers.length > 1) return route.fulfill({ response });
+    await route.abort();
+  });
+
+  const tab = await startSigningOut(page);
+  const dialog = await openNote(page, 'Shopping');
+  await caretToEnd(dialog.getByText('Shopping'));
+  await page.keyboard.type(' and bread');
+  await tab.close();
+  await expect.poll(() => marked(page), { timeout: APP_LOAD_TIMEOUT }).toBe(false);
+  await expect.poll(() => answers.length, { timeout: APP_LOAD_TIMEOUT }).toBeGreaterThan(1);
+  await expect.poll(() => stored(page), { timeout: APP_LOAD_TIMEOUT }).toBe(0);
+
+  // The app opens again without a connection, before the edit has synced back.
+  const reopened = await page.context().newPage();
+  await goOffline(reopened);
+  await page.close();
+  await openApp(reopened, '/');
+  await expect(card(reopened, 'Shopping and bread')).toBeVisible();
+});
+
 test('what an open tab has queued stays when signing its account out from another is cut short', async ({
   page,
   isMobile,

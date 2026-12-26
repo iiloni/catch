@@ -9,6 +9,9 @@ services:
       target: development
     restart: 'no'
     user: '${CATCH_UID:-1000}:${CATCH_GID:-1000}'
+    # From scripts/memory-limit.sh, for the dev server and the checks beside it. 0 is no limit.
+    mem_limit: ${CATCH_APP_MEMORY:-0}
+    memswap_limit: ${CATCH_APP_MEMORY_SWAP:-0}
     env_file:
       - path: ${CATCH_PRIMARY_ENV:-.env}
         required: false
@@ -48,6 +51,14 @@ services:
       - site_node_modules:/workspace/apps/site/node_modules
       - pnpm_store:/pnpm-store
       - pnpm_cache:/pnpm-cache
+
+  postgres:
+    mem_limit: ${CATCH_DATABASE_MEMORY:-0}
+    memswap_limit: ${CATCH_DATABASE_MEMORY_SWAP:-0}
+
+  electric:
+    mem_limit: ${CATCH_DATABASE_MEMORY:-0}
+    memswap_limit: ${CATCH_DATABASE_MEMORY_SWAP:-0}
 
 volumes:
   node_modules:
