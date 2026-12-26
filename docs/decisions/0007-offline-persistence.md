@@ -112,7 +112,8 @@ server asks. A 4xx without the server's mark (ADR 0013) is a proxy's: it neither
 says that the server is back.
 
 `fetchFor` stays around all of this, so a stream that is held until its rows are there sends nothing,
-whoever comes back. The outbox has its own waits, which none of this shortens.
+whoever comes back. The outbox has its own waits, which `tryAgainSoon` does not shorten. A server that is
+back does (below).
 
 **HTTP development uses short polls.** With six or more collections, live long polls occupy all six
 HTTP/1.1 browser connections to the dev server. Lazy pages, HMR and writes then wait for a
@@ -229,6 +230,28 @@ errors get fixed messages.
 Shape requests also pause on a 401 instead of putting the collection in a terminal error
 state, so cached notes stay readable and editable while the sign-in indicator is shown.
 
+**The outbox tries again once the server is back.** After each failed try it waits twice as long, up to
+78 seconds. The connection returning or the app coming back ends the wait. So does the server, which can
+be away while the device keeps its connection (`onServerBack` in `lib/compatibility.ts`). It is back when
+it answers the compatibility check after it had not, or when a table that had failed gets through, as
+after its database was away and the check still worked. The tables wait up to 10 seconds between tries, at
+random, so devices do not all return at once. A server that is still away gets no extra request.
+
+- The outbox is not woken by each table. One that synced all along does not wake it, or a blocked change
+  (below) would be sent over and over while another table keeps failing. While a change is blocked only
+  the check wakes it, since tables can also fail now and then. For a change that the server itself fails
+  on, tables wake it every 30 seconds at most.
+- Nor does the check wake it more often than that, for a server that comes and goes. A return too soon
+  after the last counts once the 30 seconds are over, if the server is still there. Only a return while
+  changes waited starts either limit, or one lost request could delay what is sent after an outage.
+- That does not make the other tables try again, for the same reason. The check does so itself, once.
+- It does not say that the device is online: a change that gets through does.
+- Only the tab with the outbox sends, in order. What a try has sent as the server comes back may have
+  left before that, so if the try fails there is one more at once, also when the device could not store
+  that it failed. A try whose own check found the server back has sent nothing yet, and gets no second.
+- Nothing is woken while the account is signing out, which deletes what waits. If that is cut short,
+  the outbox tries again as the tab finds out (`resumeOutbox`).
+
 **A change that something in front of the server refuses is kept.** A proxy, firewall or tunnel can
 answer 403, 404 or 413 to a request the server never saw: while the server restarts, or for good, when
 a rule dislikes the text or a file is over the proxy's limit. The change stays first in the outbox and
@@ -274,6 +297,8 @@ stop waiting once the device's copy has something to show, or when offline
 
 ## Consequences
 
+- A page in the background streams nothing, so it does not notice that the server is back. If it has the
+  outbox, what waits there goes out at the outbox's own next try, or when the page is shown.
 - Only one tab per user keeps the outbox (a Web Lock names the leader). Other tabs send
   their writes directly and need a connection; offline, the indicator says so, and their
   writes roll back with a toast. When the leader tab closes, the next in line for the lock

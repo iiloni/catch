@@ -81,7 +81,7 @@ import {
 } from './attachmentFiles';
 import { getAuthToken, resolveSignedInUser } from './auth';
 import { BlockedError, describeWrite, madeAnew, ownAnswer, withoutGone } from './blockedWrites';
-import { CompatibilityError } from './compatibility';
+import { CompatibilityError, onServerBack, watchWritesSent } from './compatibility';
 import {
   historyOriginId,
   historyUploaded,
@@ -482,6 +482,7 @@ async function pushWrites({
   const accepted = new Set<string>();
   let addImplied = () => {};
   const waits: { collection: WritableCollection; txid: number }[] = [];
+  hasSent = watchWritesSent();
   /** Without the outbox, nothing sends it again. This tab may have the outbox by the time it fails. */
   const isQueued = executor.isOfflineEnabled;
   /** What is not through yet. */
@@ -922,6 +923,22 @@ function serverReason(body: string) {
   }
 }
 
+/** Whether the outbox's last try has sent anything. */
+let hasSent = () => false;
+
+/** Has the outbox try once more after the try under way, if that fails. */
+async function tryOnceMore() {
+  // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to send before the wait is over.
+  const sender = executor['executor'];
+  const [trying] = queuedWrites(executor);
+  // One that the device could not store as failed has set no time for its next try either.
+  await sender?.executeAll().catch(() => {});
+  // The ones after it are first sent once it is through, to a server that is back.
+  if (isSigningOut() || queuedWrites(executor)[0]?.id !== trying?.id) return;
+  sender?.resetRetryDelays();
+  await sender?.executeAll();
+}
+
 /** Writes the user gave up on, which are dropped in place of their next try. */
 const discarded = new Set<string>();
 
@@ -1043,7 +1060,15 @@ if (user && isSigningOut() && !(await isSigningOutNow(user.id)))
     new Promise((resolve) => setTimeout(resolve, LEFT_SIGN_OUT_MS)),
   ]);
 
-const onlineDetector = createOnlineDetector();
+// What a try has sent as the server comes back may have left before that, and fail. A try whose own
+// check found the server back has yet to send anything, and needs no second. Nor does the one that
+// the detector starts, so this comes before it.
+onServerBack(() => {
+  // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to learn of it.
+  const isTrying = Boolean(executor['executor']?.getRunningCount());
+  if (isTrying && hasSent() && !isSigningOut()) tryOnceMore().catch(() => {});
+});
+const onlineDetector = createOnlineDetector(isSigningOut);
 
 /**
  * The outbox: writes are stored on the device before they are sent, and sent in order,
@@ -1089,7 +1114,8 @@ readOutboxFirst(executor, () => outboxStorage.open(), {
 const updateConnection = () => updateSyncStatus({ offline: !onlineDetector.isConnected() });
 updateConnection();
 window.addEventListener('offline', updateConnection);
-onlineDetector.subscribe(() => {
+// Not when it is only the server that is back: the device is offline until a change gets through.
+onlineDetector.onConnection(() => {
   updateConnection();
   // Never each time a shape is answered: one that syncs must not hurry one that keeps failing.
   if (onlineDetector.isConnected()) tryAgainSoon();

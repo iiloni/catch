@@ -60,6 +60,11 @@ restore's, which `psql` makes. Make no outside request while a transaction is op
 - A new collection takes its shape's options from `streamOf`, which has a stream that failed try again
   (`shapeRetry.ts`, ADR 0007). Only a connection, the compatibility check or a stream that was away
   itself may call `tryAgainSoon`: a table that syncs must not hurry one that keeps failing.
+- `onServerBack` (`lib/compatibility.ts`) ends the outbox's wait. Call it only for a return: the check
+  works after it had not, or a table that had itself failed gets through, and for each of the two every
+  30 seconds at most. Anything more would have a blocked change sent in a loop. It must not lead to
+  `tryAgainSoon` or to `offline: false`: listen with `onConnection` (`lib/localStore.ts`) for those.
+  `e2e/serverReturn.spec.ts` checks it.
 - Every tab streams and saves rows by itself. `saveInOrder` (`localStore.ts`) keeps the saved rows
   those of the offset saved with them, which the taken writes rely on (ADR 0007). It marks that offset
   (`gapless`); one without a valid mark is not resumed from but downloaded anew. It needs every

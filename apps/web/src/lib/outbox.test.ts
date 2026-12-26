@@ -1,8 +1,15 @@
+import { API_PROTOCOL_VERSION } from '@catch/shared';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const USER = 'user-1';
-const mocks = vi.hoisted(() => ({ toast: vi.fn(), createTag: vi.fn() }));
+const spoken = { min: API_PROTOCOL_VERSION, max: API_PROTOCOL_VERSION };
+const mocks = vi.hoisted(() => ({
+  toast: vi.fn(),
+  createTag: vi.fn(),
+  /** The open page's own: the mocked module outlives a page load, and so would what it imports. */
+  createOnlineDetector: null as typeof import('./localStore').createOnlineDetector | null,
+}));
 
 vi.mock('sonner', () => ({ toast: { error: mocks.toast } }));
 vi.mock('./serverUrl', () => ({ getServerUrl: () => 'https://catch.example' }));
@@ -18,6 +25,7 @@ vi.mock('./noteHistory', () => ({ startHistory: async () => {} }));
 vi.mock('./localStore', async (original) => ({
   ...(await original<typeof import('./localStore')>()),
   openLocalDatabase: async () => null,
+  createOnlineDetector: (isSigningOut: () => boolean) => mocks.createOnlineDetector?.(isSigningOut),
 }));
 
 vi.mock('./api', async (original) => {
@@ -25,7 +33,24 @@ vi.mock('./api', async (original) => {
   return { ...module, api: { ...module.api, createTag: mocks.createTag } };
 });
 
-beforeEach(() => vi.resetModules());
+let closePage = () => {};
+
+/** Closes the page before, which would go on sending what it has queued, and forgets its modules. */
+async function newPage() {
+  closePage();
+  vi.resetModules();
+  const store = await vi.importActual<typeof import('./localStore')>('./localStore');
+  mocks.createOnlineDetector = (isSigningOut) => {
+    const detector = store.createOnlineDetector(isSigningOut);
+    closePage = () => {
+      detector.isOnline = () => false;
+      detector.dispose();
+    };
+    return detector;
+  };
+}
+
+beforeEach(newPage);
 afterEach(() => vi.restoreAllMocks());
 
 it('signs out although the outbox cannot be read', async () => {
@@ -79,6 +104,16 @@ describe('an outbox that could not be read as the app opened', () => {
   it.each([
     ['the connection returns', () => window.dispatchEvent(new Event('online'))],
     ['the app comes back', () => document.dispatchEvent(new Event('visibilitychange'))],
+    [
+      'the server is back',
+      async () => {
+        const { checkCompatibility } = await import('./compatibility');
+        vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')));
+        await checkCompatibility(true).catch(() => {});
+        vi.stubGlobal('fetch', async () => new Response(JSON.stringify(spoken)));
+        await checkCompatibility(true);
+      },
+    ],
   ])('is read again when %s, and what it holds is sent', async (_, happen) => {
     const { createOutboxStorage } = await import('./localStore');
     mocks.createTag.mockRejectedValue(new TypeError('Failed to fetch'));
@@ -92,9 +127,9 @@ describe('an outbox that could not be read as the app opened', () => {
       expect(queued).toHaveLength(1);
     });
 
-    // A page that opens over it. The one before still tries to send its own.
+    // A page that opens over it.
     vi.stubGlobal('indexedDB', new IDBFactory());
-    vi.resetModules();
+    await newPage();
     const store = await import('./localStore');
     const outbox = store.createOutboxStorage(USER);
     for (const [key, value] of queued) await outbox.set(key, value.replaceAll('Kitchen', 'Pantry'));
@@ -110,10 +145,10 @@ describe('an outbox that could not be read as the app opened', () => {
     unreadable.mockRestore();
     const sent = () => mocks.createTag.mock.calls.filter(([{ name }]) => name === 'Pantry');
     mocks.createTag.mockResolvedValue({ txid: null });
-    happen();
+    await happen();
     await vi.waitFor(() => expect(sent()).toHaveLength(1));
     await vi.waitFor(async () => expect(await outbox.keys()).toEqual([]));
-    happen();
+    await happen();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(sent()).toHaveLength(1);
   });
@@ -252,5 +287,429 @@ describe('a change sent without the outbox, which another tab has', () => {
     expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('A change could not be saved', {
       description: otherTab,
     });
+  });
+});
+
+// Each loads the app anew, which takes long on a busy machine.
+describe('a server that comes back while the device keeps its connection', {
+  timeout: 20_000,
+}, () => {
+  type Lock = (lock: object | null) => unknown;
+  let collections: typeof import('./collections');
+  let compatibility: typeof import('./compatibility');
+  let status: typeof import('./syncStatus');
+  /** Whether another tab has the outbox, and how this one hears that it has gone. */
+  let isTaken = false;
+  let inLine: Lock[] = [];
+  /** What gets no answer: tables by name, `tags` the changes, and `compatibility` the check. */
+  const failing = new Set<string>();
+
+  const lost = () => Promise.reject(new TypeError('Failed to fetch'));
+  const check = () => compatibility.checkCompatibility(true).catch(() => {});
+  /** Sends a change as the app does, after the check. */
+  const request = async () => {
+    await compatibility.compatibleFetch('https://catch.example/api/tags', { method: 'POST' });
+    return { txid: null };
+  };
+  /** Has a table ask once, without the tries that follow. */
+  const ask = (table: string) =>
+    compatibility.compatibleShapeFetch(`https://catch.example/api/shapes/${table}`).catch(() => {});
+  const sent = () => mocks.createTag.mock.calls.map(([{ name }]) => name);
+  const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const stored = async () => (await import('./localStore')).queuedWriteIds(USER);
+
+  async function open() {
+    await newPage();
+    status = await import('./syncStatus');
+    compatibility = await import('./compatibility');
+    collections = await import('./collections');
+  }
+
+  async function create(name: string) {
+    const { uuidv7 } = await import('uuidv7');
+    const base = { userId: USER, parentId: null, icon: null, color: null };
+    collections
+      .write(() => {
+        collections.tagsCollection.insert({ ...base, id: uuidv7(), name });
+      })
+      .isPersisted.promise.catch(() => {});
+    // They are sent by when they were made.
+    await pass(1);
+  }
+
+  /** Two changes that wait for half a minute or more, since the first has failed so often. */
+  async function waitLong() {
+    mocks.createTag.mockImplementation(lost);
+    await create('Kitchen');
+    await create('Garden');
+    await pass(20_000);
+    expect(await stored()).toHaveLength(2);
+    // Right after a try, so that the next is far off.
+    const tries = sent().length;
+    while (sent().length === tries) await pass(1000);
+    mocks.createTag.mockClear();
+  }
+
+  /** From now on the server takes each change. */
+  const takes = () => mocks.createTag.mockReset().mockResolvedValue({ txid: null });
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    localStorage.clear();
+    failing.clear();
+    isTaken = false;
+    inLine = [];
+    mocks.toast.mockReset();
+    takes();
+    vi.stubGlobal('fetch', async (url: string) => {
+      const name = url.split('/').at(-1) ?? '';
+      if (failing.has(name)) return lost();
+      return name === 'compatibility'
+        ? new Response(JSON.stringify(spoken))
+        : new Response('[]', { headers: { 'electric-handle': 'log' } });
+    });
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: (name: string, options: { ifAvailable?: boolean }, run: Lock) => {
+          if (!name.startsWith('catch-outbox-')) return Promise.resolve(run({}));
+          if (options.ifAvailable) return Promise.resolve(run(isTaken ? null : {}));
+          inLine.push(run);
+          return new Promise(() => {});
+        },
+        query: async () => ({ held: [] }),
+      },
+    });
+    await open();
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('gets the waiting changes at once, in order, and none before', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    for (let second = 0; second < 30; second += 1) {
+      await check();
+      await pass(1000);
+    }
+    expect(sent()).toEqual([]);
+
+    takes();
+    failing.clear();
+    await check();
+    await pass(100);
+    expect(sent()).toEqual(['Kitchen', 'Garden']);
+    expect(await stored()).toEqual([]);
+    expect(status.getSyncStatus()).toMatchObject({ pending: 0, offline: false });
+  });
+
+  it('is not taken for a connection: the device is offline until a change gets through', async () => {
+    failing.add('notes');
+    await waitLong();
+    await ask('notes');
+    const { retryingShape } = await import('./shapeRetry');
+    vi.spyOn(Math, 'random').mockReturnValue(1);
+    const waiting = vi.fn<typeof fetch>().mockImplementation(lost);
+    const controller = new AbortController();
+    const stopped = retryingShape(waiting)('https://catch.example/api/shapes/reminders', {
+      signal: controller.signal,
+    }).catch(() => {});
+    await pass(8000);
+    waiting.mockClear();
+
+    let answer = () => {};
+    takes().mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = () => resolve({ txid: null });
+      }),
+    );
+    failing.clear();
+    await ask('notes');
+    await pass(100);
+    expect(sent()).toEqual(['Kitchen']);
+    expect(status.getSyncStatus()).toMatchObject({ pending: 2, offline: true });
+    // A table that gets through must not hurry one that keeps failing.
+    expect(waiting).not.toHaveBeenCalled();
+    answer();
+    await pass(100);
+    expect(status.getSyncStatus()).toMatchObject({ pending: 0, offline: false });
+    controller.abort();
+    await stopped;
+  });
+
+  /** Has the next try sent on one return, and leaves the server away again until `returns`. */
+  async function losesTry(end: Promise<never>) {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    takes().mockImplementationOnce(async () => {
+      await request();
+      return end;
+    });
+    failing.clear();
+    await check();
+    await pass(100);
+    expect(sent()).toEqual(['Kitchen']);
+    failing.add('compatibility');
+    await check();
+    await pass(30_000);
+    failing.clear();
+    await check();
+  }
+
+  it('tries once more when it comes back during a try that then fails', async () => {
+    let lose = () => {};
+    const end = new Promise<never>((_, reject) => {
+      lose = () => reject(new DOMException('Timed out', 'TimeoutError'));
+    });
+    await losesTry(end);
+    lose();
+    await pass(100);
+    expect(sent()).toEqual(['Kitchen', 'Kitchen', 'Garden']);
+  });
+
+  it('tries once more also when the device cannot store that the try failed', async () => {
+    let lose = () => {};
+    const end = new Promise<never>((_, reject) => {
+      lose = () => reject(new DOMException('Timed out', 'TimeoutError'));
+    });
+    await losesTry(end);
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    lose();
+    await pass(100);
+    expect(full).toHaveBeenCalled();
+    expect(sent()).toEqual(['Kitchen', 'Kitchen', 'Garden']);
+  });
+
+  it('sends the next change once when the try under way got through, also if that fails', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    failing.clear();
+    let answer = () => {};
+    mocks.createTag.mockReset().mockImplementation(lost);
+    mocks.createTag.mockImplementationOnce(async () => {
+      await request();
+      return new Promise((resolve) => {
+        answer = () => resolve({ txid: null });
+      });
+    });
+    await check();
+    await pass(100);
+    failing.add('compatibility');
+    await check();
+    await pass(30_000);
+    failing.clear();
+    await check();
+    answer();
+    await pass(500);
+    expect(sent()).toEqual(['Kitchen', 'Garden']);
+  });
+
+  it('tries no more once the account is signing out by the time the try fails', async () => {
+    let lose = () => {};
+    const end = new Promise<never>((_, reject) => {
+      lose = () => reject(new DOMException('Timed out', 'TimeoutError'));
+    });
+    await losesTry(end);
+    localStorage.setItem(`removed:${USER}`, 'true');
+    lose();
+    await pass(100);
+    expect(sent()).toEqual(['Kitchen']);
+  });
+
+  it('tries once when it comes back while the outbox waits, also if that fails', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    failing.clear();
+    await check();
+    await pass(5000);
+    expect(sent()).toEqual(['Kitchen']);
+  });
+
+  it('gets one try of a change whose own check finds it back, also if that fails', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    failing.clear();
+    failing.add('tags');
+    mocks.createTag.mockReset().mockImplementation(request);
+    // The outbox's next try is the first to ask.
+    while (sent().length === 0) await pass(1000);
+    await pass(5000);
+    expect(sent()).toEqual(['Kitchen']);
+  });
+
+  it.each(['notes', 'compatibility'])(
+    'gets the waiting changes at once although %s had failed and returned before them',
+    async (name) => {
+      const answered = () => (name === 'compatibility' ? check() : ask(name));
+      failing.add(name);
+      await answered();
+      failing.delete(name);
+      await answered();
+      mocks.createTag.mockImplementation(lost);
+      failing.add(name);
+      await create('Kitchen');
+      // After tries at 0, 1, 3 and 7 seconds or a little later, the next is at 15.
+      await pass(11_000);
+      await answered();
+      takes();
+      failing.delete(name);
+      await answered();
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen']);
+    },
+  );
+
+  it('gets a change that it fails on a few times a minute at most while tables fail', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    await waitLong();
+    const tables = ['notes', 'reminders', 'attachments'];
+    for (let second = 0; second < 120; second += 1) {
+      for (const [index, table] of tables.entries())
+        if ((second + index) % 2 === 0) failing.add(table);
+        else failing.delete(table);
+      await Promise.all(tables.map(ask));
+      await pass(1000);
+    }
+    expect(sent().length).toBeLessThanOrEqual(6);
+  });
+
+  it('gets a blocked change a few times a minute at most while it comes and goes', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const { ApiError } = await import('./api');
+    mocks.createTag.mockRejectedValue(new ApiError(403, 'Forbidden'));
+    await create('Kitchen');
+    await pass(60_000);
+    mocks.createTag.mockClear();
+    for (let second = 0; second < 120; second += 1) {
+      if (second % 2 === 0) failing.add('compatibility');
+      else failing.delete('compatibility');
+      await check();
+      await pass(1000);
+    }
+    expect(sent().length).toBeLessThanOrEqual(6);
+  });
+
+  it('gets nothing of an account that is signing out, and all of it if that is cut short', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    localStorage.setItem(`removed:${USER}`, 'true');
+    takes();
+    failing.clear();
+    await check();
+    await pass(1000);
+    expect(sent()).toEqual([]);
+
+    localStorage.removeItem(`removed:${USER}`);
+    void collections.resumeOutbox();
+    await pass(100);
+    expect(sent()).toEqual(['Kitchen', 'Garden']);
+    expect(await stored()).toEqual([]);
+  });
+
+  it.each([
+    ['always', () => true],
+    ['now and then', (second: number) => second % 2 === 0],
+  ])('does not hurry a blocked change while a table fails %s', async (_, fails) => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const { ApiError } = await import('./api');
+    mocks.createTag.mockRejectedValue(new ApiError(403, 'Forbidden'));
+    await create('Kitchen');
+    await vi.waitFor(() => expect(status.getSyncStatus().blocked).not.toBeNull());
+    for (let second = 0; second < 60; second += 1) {
+      if (fails(second)) failing.add('reminders');
+      else failing.delete('reminders');
+      await Promise.all([ask('notes'), ask('reminders')]);
+      await pass(1000);
+    }
+    // After 0, 1, 3, 7, 15 and 31 seconds, as the outbox does by itself.
+    expect(sent()).toHaveLength(6);
+  });
+
+  it('gets a change that the server itself refuses once, and then the next', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    const { ApiError } = await import('./api');
+    takes().mockRejectedValueOnce(new ApiError(400, '{"error":"No"}', true));
+    failing.clear();
+    await check();
+    for (let second = 0; second < 5; second += 1) {
+      await ask('notes');
+      await pass(1000);
+    }
+    expect(sent()).toEqual(['Kitchen', 'Garden']);
+    expect(await stored()).toEqual([]);
+  });
+
+  it('gets nothing from a tab without the outbox, and all of it once that tab has it', async () => {
+    await waitLong();
+    vi.clearAllTimers();
+    isTaken = true;
+    await open();
+    takes();
+    failing.add('compatibility');
+    await check();
+    failing.clear();
+    await check();
+    await pass(1000);
+    expect(sent()).toEqual([]);
+    expect(await stored()).toHaveLength(2);
+
+    mocks.createTag.mockImplementation(lost);
+    isTaken = false;
+    inLine.shift()?.({});
+    await pass(90_000);
+    failing.add('compatibility');
+    await check();
+    takes();
+    failing.clear();
+    await check();
+    await pass(100);
+    expect(sent()).toEqual(['Kitchen', 'Garden']);
+    expect(await stored()).toEqual([]);
+  });
+
+  it('gets nothing of an account that signed out while it was away', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    void collections.clearLocalData();
+    await pass(1000);
+    takes();
+    failing.clear();
+    await check();
+    await pass(90_000);
+    expect(sent()).toEqual([]);
+    expect(await stored()).toEqual([]);
+  });
+
+  it('gets nothing while it speaks another protocol, and all of it once it does not', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    takes();
+    const range = { min: API_PROTOCOL_VERSION + 1, max: API_PROTOCOL_VERSION + 1 };
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(range)));
+    await check();
+    await pass(5000);
+    expect(status.getSyncStatus().incompatibility).toBe('client-too-old');
+    expect(sent()).toEqual([]);
+    Object.assign(range, spoken);
+    await check();
+    await pass(100);
+    expect(sent()).toEqual(['Kitchen', 'Garden']);
   });
 });
