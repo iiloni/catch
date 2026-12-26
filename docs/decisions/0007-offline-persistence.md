@@ -51,11 +51,11 @@ the persistence package numbers saves per tab. Two tabs could number a save alik
 was dropped, or a slow tab could put older rows back after a newer save; the offset saved next then
 claimed rows the device did not have, and Electric never sent them again. `saveInOrder` in
 `lib/localStore.ts` runs a collection's saves one at a time across tabs (a Web Lock), numbers them
-itself, and takes only a save whose offset is past the saved one in the same log. A save that fails,
-or that does not follow the saved rows, is not made, and that tab saves no more of the collection
-until it starts again or takes a new snapshot: its screen stays right, and the next start streams
-the rest from the older offset. This relies on collections syncing eagerly, since every full snapshot
-then truncates. Tabs do not relay rows to each other, because a relayed row could be older than the
+itself, and takes only a save whose offset is past the saved one in the same log, or a snapshot at
+that same offset when rows may be missing (below). A save that fails, or that does not follow the
+saved rows, is not made, and that tab saves no more of the collection until it starts again or takes
+a new snapshot: its screen stays right, and the next start streams the rest from the older offset.
+This relies on collections syncing eagerly, since every full snapshot then truncates. Tabs do not relay rows to each other, because a relayed row could be older than the
 one shown; schema resets stay with each collection's adapter.
 
 Electric's collection holds back what streams until the device's rows are loaded, and then stamps
@@ -72,6 +72,27 @@ there is.
 Native connections outlive a page load. One left in the middle of a save keeps its transaction open,
 and closing it then would lock the database until the app's process ends, so `nativeConnections`
 rolls back first. A second connection object would close the first one's databases.
+
+**An offset is resumed from only when no row before it can be missing.** A device from before
+`saveInOrder` can have an offset past an edit it lacks. It shows the old text until the note changes
+again, and typing there replaces the newer text on the server. A tab still open on such a build can do
+that to a repaired device at any time, so repairing once is not enough. `saveInOrder` therefore marks
+the offset it saves (`gapless`) with the version of the collection's rows, which every save of every
+build raises. A build that does not know the mark drops it as it saves its own offset, and one that
+saves rows alone leaves the mark behind the version.
+
+A collection whose offset has no mark, or an earlier one, starts as Electric's does after a reset: it
+takes a full snapshot, and the saved rows show until that has arrived whole and takes their place, in
+one SQLite transaction with its marked offset. Offline, or if the page closes or a save fails before
+then, the rows and the unmarked offset stay as they were and the next start tries again. An open tab
+goes on saving to such rows, without a mark. The outbox is another database and is not touched. Taken
+writes still find where the saved rows are in the log, as the reset names it (`savedAt`). The
+reset that Electric's collection saves when a log is given up on names it too.
+
+The mark is one more field of Electric's resume state, which older builds and Electric ignore, so no
+`schemaVersion` changes and going back to an older build works. Coming back from one downloads again
+what it saved to. The Android app does all of this too, although with one page it can hardly have had
+the fault: it cannot tell.
 
 **Shape reads skip the browser's cache.** Electric answers as if for a CDN, for up to a week. A page
 that started again from the same offset got the answer an earlier start had, "up to date" without
@@ -217,7 +238,9 @@ stop waiting once the device's copy has something to show, or when offline
   since nothing says where in the log it is. An older build neither sends nor loses taken writes,
   but does not show them offline, and counts them as unsynced when signing out. A tab still open on
   an older build saves without regard to the order, and can leave the device's rows behind their
-  offset, as can one from before this was fixed; such a row is right again once it changes.
+  offset. The next page to start repairs that with a full download, and while the older tab goes on
+  saving, so does each one after it. An edit made on the old text before then still replaces the newer
+  one; version history (ADR 0022) keeps that.
 - Bump a collection's `schemaVersion` in `collections.ts` when the columns its shape syncs
   change. Devices then drop their copy of that collection and sync it again.
 - The web app needs its service worker to start offline. Preview images are cached by it
