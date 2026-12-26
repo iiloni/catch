@@ -305,17 +305,19 @@ test('a tag, a column and an edit made before the first sync show after a restar
   await signUp(page);
   await page.evaluate(async () => {
     const collections = await import('/src/lib/collections.ts');
-    const { createNote, updateNote } = await import('/src/lib/notes.ts');
+    const { createNote } = await import('/src/lib/notes.ts');
     const { getSignedInUser } = await import('/src/lib/auth.ts');
     const userId = getSignedInUser().id;
     const heading = (text: string) => [
       { type: 'heading', props: { level: 3 }, content: [{ type: 'text', text, styles: {} }] },
     ];
     const { id } = createNote({ userId, content: heading('First text') });
-    updateNote(id, { content: heading('Second text') });
     // Ids are UUIDv7, as the note's is.
     const tagId = `${id.slice(0, -4)}aaaa`;
     collections.write(() => {
+      collections.notesCollection.update(id, (note) => {
+        note.content = heading('Second text');
+      });
       const tag = { id: tagId, userId, name: 'Health', color: null, icon: null, parentId: null };
       collections.tagsCollection.insert(tag);
       const assignment = { id, userId, primaryTagId: tagId, secondaryTagIds: [] };
