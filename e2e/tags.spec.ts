@@ -5,7 +5,9 @@ import {
   createNote,
   longPress,
   noteToolbar,
+  openApp,
   openNote,
+  reloadApp,
   seedNotes,
   settledBox,
   signIn,
@@ -104,7 +106,7 @@ test('selection actions pin notes and edit mixed tags on touch and desktop', asy
   await checkbox.check();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Clear selection' }).click();
-  await page.reload();
+  await reloadApp(page);
   for (const title of ['One', 'Two'])
     await expect(
       card(page, title).getByRole('button', { name: 'Ideas', exact: true }),
@@ -193,7 +195,7 @@ test('desktop gallery cards assign secondary tags without opening the editor', a
   await page.screenshot({ path: testInfo.outputPath('card-tag-picker.png') });
   await page.keyboard.press('Escape');
   await expect(picker).toBeHidden();
-  await page.reload();
+  await reloadApp(page);
   await expect(
     card(page, 'Card tags').getByRole('button', { name: 'Ideas', exact: true }),
   ).toBeVisible();
@@ -264,7 +266,7 @@ test('pickers make a new tag and assign it without leaving the note', async ({
   await noteToolbar(page).getByRole('button', { name: 'Tags', exact: true }).click();
   await expect(dialog.getByRole('region', { name: 'Tags' }).getByRole('button')).toHaveCount(2);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Tagged here')).toHaveAttribute('data-note-color', 'blue');
   await expect(
     card(page, 'Tagged here').getByRole('region', { name: 'Tags' }).getByRole('button'),
@@ -551,14 +553,14 @@ test('nested primary tags, secondary selection, recoloring and deletion work on 
       await waitForPendingWritesStored();
     });
   await waitForStoredWrites();
-  await page.goto('/settings/tags');
+  await openApp(page, '/settings/tags');
   await expect(page.getByRole('button', { name: 'Manage Release', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Manage Work', exact: true }).click();
   await page.getByRole('menuitem', { name: 'Delete Work', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Delete tag', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Manage Release', exact: true })).toHaveCount(0);
   await waitForStoredWrites();
-  await page.goto('/');
+  await openApp(page, '/');
   await expect(card(page, 'Tagged note')).toBeVisible();
   await expect(
     card(page, 'Tagged note').getByRole('region', { name: 'Tags' }).getByRole('button'),
@@ -578,7 +580,7 @@ test('settings tag tree supports search, branch expansion and direct editing', a
   const habits = await addTag(request, headers, 'Habits', life);
   await addTag(request, headers, 'Fitness and weekend adventures', habits);
   await addTag(request, headers, 'Ideas');
-  await page.goto('/settings/tags');
+  await openApp(page, '/settings/tags');
   const settings = page.getByRole('region', { name: 'Tags', exact: true });
   await expect(settings.getByRole('button', { name: 'Manage Catch', exact: true })).toBeVisible();
   for (const colorScheme of ['light', 'dark'] as const) {
@@ -630,7 +632,7 @@ test('settings tag tree lets the page scroll from its rows', async ({
   for (let i = 0; i < 24; i++) {
     await addTag(request, headers, `Scroll tag ${String(i).padStart(2, '0')}`, root);
   }
-  await page.goto('/settings/tags');
+  await openApp(page, '/settings/tags');
   const settings = page.getByRole('region', { name: 'Tags', exact: true });
   await expect(settings.getByRole('button', { name: 'Edit Scroll tag 23' })).toBeAttached();
   await settledBox(settings.getByRole('button', { name: 'Edit Scroll tag 00' }));
@@ -684,7 +686,7 @@ test('tag forms follow the overlay keyboard on every animation frame', async ({
   await page.setViewportSize({ width: 412, height: 839 });
   await signUp(page);
   await addTag(request, await auth(page), 'Work');
-  await page.goto('/settings/tags');
+  await openApp(page, '/settings/tags');
   await expect(page.getByRole('button', { name: 'Manage Work', exact: true })).toBeVisible();
   await page.evaluate(() => {
     document.documentElement.style.setProperty('--safe-area-inset-top', '24px');
@@ -1869,7 +1871,7 @@ test('linking and changing a tag color adopts existing notes without losing assi
         primaryTagId: work,
         secondaryTagIds: [],
       });
-    await page.goto('/');
+    await openApp(page, '/');
     await expect(card(page, 'Color note 0')).toHaveAttribute('data-note-color', 'green');
     // A queued plain-color choice keeps its intent even if that color is linked.
     expect(
@@ -1948,7 +1950,7 @@ test('creating a color-linked tag offline adopts notes and preserves other-devic
     ).toBe(200);
     await expect.poll(() => linkedNoteState(page, id)).toMatchObject({ color: 'blue' });
   }
-  await page.goto('/settings/tags');
+  await openApp(page, '/settings/tags');
   await expect(page.getByRole('button', { name: 'Edit New primary' })).toBeVisible();
   for (const id of [noteId, changedId]) {
     await expect
@@ -2006,7 +2008,7 @@ test('creating a color-linked tag offline adopts notes and preserves other-devic
   // Disconnect existing shape polls first; Vite must remain reachable for the reload.
   await page.route('**/api/**', (route) => route.abort());
   await page.context().setOffline(false);
-  await page.reload();
+  await reloadApp(page);
   await expect
     .poll(() => linkedNoteState(page, noteId))
     .toMatchObject({

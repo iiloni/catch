@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { card, createNote, seedNotes, settledBox, signUp } from './helpers';
+import { card, createNote, openApp, reloadApp, seedNotes, settledBox, signUp } from './helpers';
 
 const avatar = (page: Page, email: string) =>
   page.getByRole('button', { name: `Account: ${email}`, exact: true });
@@ -199,11 +199,11 @@ test('changing a name belongs to the tab’s account while another is active on 
   await expect(avatar(page, first)).toBeVisible({ timeout: 30_000 });
   await avatar(page, first).click();
   await expect(page.getByRole('list', { name: 'Accounts' })).toContainText('Second Account');
-  await page.goto('/u/1/settings/account');
+  await openApp(page, '/u/1/settings/account');
   const summary = page.getByRole('region', { name: 'Signed in as' });
   await expect(summary).toContainText(first);
   await expect(summary).not.toContainText('Second Account');
-  await tab.reload();
+  await reloadApp(tab);
   await expect(tab.getByRole('region', { name: 'Signed in as' })).toContainText('Second Account');
   await tab.close();
 });
@@ -250,7 +250,7 @@ test('an address names its account, as a bookmark of it does', async ({ page, is
   await expect(confirm).toBeHidden();
   await avatar(page, first).click();
   await expect(page.getByRole('list', { name: 'Accounts' }).getByRole('listitem')).toHaveCount(1);
-  await page.goto('/u/2/search');
+  await openApp(page, '/u/2/search');
   await expect(page).toHaveURL(/\/login\?redirect=%2Fsearch$/);
   await page.getByLabel('Email').fill(second);
   await page.getByLabel('Password').fill('password123');
@@ -340,7 +340,8 @@ test('a capture saves to the account picked on it, keeping what was typed', asyn
   );
 
   // The bookmarklet's address names no account: it opens as the one last used.
-  await page.goto(
+  await openApp(
+    page,
     `/capture#${new URLSearchParams({ url: 'https://example.com/read', title: 'Page', popup: 'true' })}`,
   );
   await expect(page).toHaveURL(/\/u\/2\/capture#/);

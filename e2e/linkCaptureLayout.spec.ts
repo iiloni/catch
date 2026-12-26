@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { expect, type Locator, type Page, test } from './fixtures';
-import { settledBox, signUp } from './helpers';
+import { openApp, settledBox, signUp } from './helpers';
 
 async function keyboard(page: Page, height: number) {
   await page.evaluate(async (height) => {
@@ -96,7 +96,7 @@ for (const entry of ['sheet', 'bookmarklet', 'share'] as const) {
       await page.getByRole('button', { name: 'New note', exact: true }).click();
       await page.getByRole('button', { name: 'Save link', exact: true }).click();
     } else if (entry === 'bookmarklet')
-      await page.goto('/capture#url=https%3A%2F%2Fexample.com%2F');
+      await openApp(page, '/capture#url=https%3A%2F%2Fexample.com%2F');
     else {
       const id = await page.evaluate(async () => {
         const { captureWebShare } = await import('/src/lib/shareInbox.ts');
@@ -104,7 +104,7 @@ for (const entry of ['sheet', 'bookmarklet', 'share'] as const) {
         form.set('text', 'https://example.com/');
         return captureWebShare(form);
       });
-      await page.goto(`/share?id=${id}`);
+      await openApp(page, `/share?id=${id}`);
     }
     const surface =
       entry === 'sheet'

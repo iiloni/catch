@@ -1,6 +1,6 @@
 import { makeZip } from '../apps/web/src/test/zip';
 import { expect, test } from './fixtures';
-import { card, openGalleryPage, signUp } from './helpers';
+import { card, openApp, openGalleryPage, reloadApp, signUp } from './helpers';
 
 // The first test opens this page and imports on both layouts. What the import then does
 // with a larger or richer export is the same code on either.
@@ -50,7 +50,7 @@ async function takeout() {
 
 test('notes are imported from a Google Keep export, once', async ({ page }) => {
   await signUp(page);
-  await page.goto('/settings/data');
+  await openApp(page, '/settings/data');
   await expect(page.getByRole('heading', { name: 'Data Management' }).first()).toBeVisible();
 
   const archive = await takeout();
@@ -66,18 +66,18 @@ test('notes are imported from a Google Keep export, once', async ({ page }) => {
   await expect(page.getByRole('status')).toContainText('3 notes imported from Google Keep');
 
   // Reloading shows what the server has, not what this page added.
-  await page.goto('/');
+  await openApp(page, '/');
   await expect(card(page, 'Groceries')).toContainText('Oat milk');
   await expect(card(page, 'Trip ideas')).toContainText('Lisbon in spring');
   await expect(card(page, 'Deleted')).toHaveCount(0);
   await expect(card(page, 'Old plans')).toHaveCount(0);
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Groceries')).toBeVisible();
   await openGalleryPage(page, 'Archive');
   await expect(card(page, 'Old plans')).toBeVisible();
 
   // The same export again adds nothing.
-  await page.goto('/settings/data');
+  await openApp(page, '/settings/data');
   await expect(importButton).toBeEnabled();
   await page.getByLabel('Google Takeout export').setInputFiles(archive);
   await expect(
@@ -108,7 +108,7 @@ test('an import keeps going when the page is left, and shows its progress on ret
     await route.continue();
   });
 
-  await page.goto('/settings/data');
+  await openApp(page, '/settings/data');
   await expect(page.getByRole('button', { name: 'Import from Google Keep' })).toBeEnabled();
   await page.getByLabel('Google Takeout export').setInputFiles({
     name: 'takeout.zip',
@@ -121,11 +121,11 @@ test('an import keeps going when the page is left, and shows its progress on ret
   await expect(page.getByText('0 of 120 notes saved on your server')).toBeVisible();
 
   // The notes show at once, while the server is still taking them.
-  await page.goto('/');
+  await openApp(page, '/');
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(card(page, 'Imported 119')).toBeVisible();
 
-  await page.goto('/settings/data');
+  await openApp(page, '/settings/data');
   await expect(progress).toBeVisible();
   await expect(page.getByRole('button', { name: 'Import from Google Keep' })).toBeDisabled();
   await expect(page.getByRole('status')).toContainText('120 notes imported from Google Keep', {
@@ -185,7 +185,7 @@ test('Keep attachments fill the catalog without inline blocks and reimports pres
 }) => {
   test.skip(isMobile, layoutIndependent);
   await signUp(page);
-  await page.goto('/settings/data');
+  await openApp(page, '/settings/data');
   const importButton = page.getByRole('button', { name: 'Import from Google Keep' });
   await expect(importButton).toBeEnabled();
   // An earlier import with no media files.
@@ -215,7 +215,7 @@ test('Keep attachments fill the catalog without inline blocks and reimports pres
       ],
     },
   });
-  await page.goto('/settings/data');
+  await openApp(page, '/settings/data');
   await expect(importButton).toBeEnabled();
   const archive = await mediaTakeout();
   await page.getByLabel('Google Takeout export').setInputFiles(archive);
@@ -256,7 +256,7 @@ test('Keep attachments fill the catalog without inline blocks and reimports pres
   await expect(
     page.locator('article').filter({ has: page.getByRole('img', { name: 'only.png' }) }),
   ).toBeVisible();
-  await page.goto('/settings/data');
+  await openApp(page, '/settings/data');
   await expect(importButton).toBeEnabled();
   await page.getByLabel('Google Takeout export').setInputFiles(archive);
   await expect(
@@ -267,14 +267,14 @@ test('Keep attachments fill the catalog without inline blocks and reimports pres
 test('prepared Keep attachment uploads survive an offline reload', async ({ page, isMobile }) => {
   test.skip(isMobile, layoutIndependent);
   await signUp(page);
-  await page.goto('/settings/data');
+  await openApp(page, '/settings/data');
   await expect(page.getByRole('button', { name: 'Import from Google Keep' })).toBeEnabled();
   await page.getByLabel('Google Takeout export').setInputFiles(await mediaTakeout());
   await page.route('**/api/**', (route) => route.abort());
   await page.getByRole('dialog').getByRole('button', { name: 'Import' }).click();
   await expect(page.getByText('0 of 3 attachments saved on your server')).toBeVisible();
   await expect(page.getByText(/Preparing .* on this device/)).toHaveCount(0);
-  await page.reload();
+  await reloadApp(page);
   await expect(page.getByText('0 of 3 attachments saved on your server')).toBeVisible();
   await page.goto('/');
   await card(page, 'Keep media').getByRole('button', { name: 'Open note' }).click();

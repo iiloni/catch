@@ -6,7 +6,7 @@ import {
 } from '../packages/shared/src/invites';
 import { resetUserPasswordResponseSchema, usersResponseSchema } from '../packages/shared/src/users';
 import { type APIRequestContext, type APIResponse, expect, test } from './fixtures';
-import { bearerToken, signIn, signUp } from './helpers';
+import { bearerToken, openApp, reloadApp, signIn, signUp } from './helpers';
 
 const authResponse = z.object({ user: z.object({ id: z.string() }) });
 
@@ -96,7 +96,7 @@ test('admins confirm password reset and deletion, and users can replace the temp
   await page.getByLabel('Password').fill('adminadmin');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Gallery' })).toBeVisible();
-  await page.goto('/settings/admin/users');
+  await openApp(page, '/settings/admin/users');
   await expect(page.getByRole('button', { name: 'Actions for admin@example.com' })).toBeDisabled();
   await page.getByRole('searchbox', { name: 'Search users' }).fill(target.email);
   const actions = page.getByRole('button', { name: `Actions for ${target.email}` });
@@ -387,18 +387,18 @@ test('regular users cannot see Admin or access its pages and APIs', async ({
   isMobile,
 }) => {
   await signUp(page);
-  await page.goto('/settings/general');
+  await openApp(page, '/settings/general');
   if (isMobile) await page.getByRole('button', { name: 'Settings page: General' }).click();
   const nav = page.getByRole('navigation', { name: 'Settings pages' });
   await expect(nav.getByRole('region', { name: 'User', exact: true })).toBeVisible();
   await expect(nav.getByRole('region', { name: 'Admin', exact: true })).toHaveCount(0);
   await expect(nav.getByText('Users', { exact: true })).toHaveCount(0);
-  await page.goto('/settings/admin/users');
+  await openApp(page, '/settings/admin/users');
   await expect(page).toHaveURL(/\/settings\/general$/);
   await expect(page.getByRole('table', { name: 'Users' })).toHaveCount(0);
   // Firefox reports a navigation that interrupts the page's own loading as failed.
   await expect(page.getByText('Appearance', { exact: true })).toBeVisible();
-  await page.goto('/settings/admin/backups');
+  await openApp(page, '/settings/admin/backups');
   await expect(page).toHaveURL(/\/settings\/general$/);
   await expect(page.getByText('Server backups')).toBeHidden();
   const token = await page.evaluate(() => localStorage.getItem('catch-auth-token'));
@@ -606,7 +606,7 @@ test('a demoted admin loses the open Users page and its navigation', async ({
   const path = `/api/admin/users/${target.user.id}/role`;
   expect((await request.patch(path, { headers, data: { role: 'admin' } })).ok()).toBeTruthy();
   await signIn(page, target.email);
-  await page.goto('/settings/admin/users');
+  await openApp(page, '/settings/admin/users');
   await expect(page.getByRole('table', { name: 'Users' })).toBeVisible();
   expect((await request.patch(path, { headers, data: { role: 'user' } })).ok()).toBeTruthy();
   await page.getByRole('button', { name: 'Refresh users' }).click();
@@ -617,7 +617,7 @@ test('a demoted admin loses the open Users page and its navigation', async ({
       .getByRole('navigation', { name: 'Settings pages' })
       .getByRole('region', { name: 'Admin', exact: true }),
   ).toHaveCount(0);
-  await page.goto('/settings/admin/users');
+  await openApp(page, '/settings/admin/users');
   await expect(page).toHaveURL(/\/settings\/general$/);
 });
 
@@ -685,7 +685,7 @@ test('an admin invites someone, and the link makes one account', async ({
   async function join(address: string) {
     const context = await browser.newContext();
     const guest = await context.newPage();
-    await guest.goto(link);
+    await openApp(guest, link);
     await expect(guest.getByText('You have been invited to this Catch server.')).toBeVisible();
     await guest.getByLabel('Name').fill('Invited');
     await guest.getByLabel('Email').fill(address);
@@ -725,16 +725,16 @@ test('an admin invites someone, and the link makes one account', async ({
     await expect(guest.getByText('This invite has been used or has expired.')).toBeVisible();
 
     // Opened over a sign-in page that is already showing, the link changes only the fragment.
-    await guest.goto('/login');
+    await openApp(guest, '/login');
     await expect(guest.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
-    await guest.goto(link);
+    await openApp(guest, link);
     await expect(guest.getByText('You have been invited to this Catch server.')).toBeVisible();
     await expect(guest.getByRole('button', { name: 'Create account' })).toBeVisible();
   } finally {
     await pasted.close();
   }
 
-  await page.reload();
+  await reloadApp(page);
   await expect(page.getByText(`by ${email}`)).toBeVisible();
   await page.getByRole('button', { name: `Remove invite for ${who}` }).click();
   await expect(page.getByText(who)).toHaveCount(0);

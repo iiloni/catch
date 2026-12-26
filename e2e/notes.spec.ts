@@ -12,6 +12,7 @@ import {
   openDeck,
   openGalleryPage,
   openNote,
+  reloadApp,
   seedNotes,
   settledBox,
   signUp,
@@ -1072,7 +1073,7 @@ test('deck drag reorders within a column and places notes in another', async ({
   await expect.poll(() => order(progressColumn)).toEqual(['Two']);
   await dragAbove('One', progressColumn, 'Two');
   await expect.poll(() => order(progressColumn)).toEqual(['One', 'Two']);
-  await page.reload();
+  await reloadApp(page);
   await expect.poll(() => order(newColumn)).toEqual(['Three']);
   await expect.poll(() => order(progressColumn)).toEqual(['One', 'Two']);
 });
@@ -1090,7 +1091,7 @@ test('pinned deck notes lead their column and unpinning restores their position'
   const dialog = await noteAction(page, 'One', 'Pin');
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect.poll(order).toEqual(['One', 'Three', 'Two']);
-  await page.reload();
+  await reloadApp(page);
   await expect.poll(order).toEqual(['One', 'Three', 'Two']);
 
   const unpin = await noteAction(page, 'One', 'Unpin');
@@ -1154,7 +1155,7 @@ test('deck drags keep pinned notes first within and across columns, including mi
   await expect
     .poll(() => order(destination))
     .toEqual(['Dest pin', 'Pin two', 'Pin one', 'Plain two', 'Dest plain']);
-  await page.reload();
+  await reloadApp(page);
   await expect
     .poll(() => order(destination))
     .toEqual(['Dest pin', 'Pin two', 'Pin one', 'Plain two', 'Dest plain']);
@@ -1190,7 +1191,7 @@ test('a long press reorders deck notes on touch', async ({ page, isMobile }) => 
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await expect.poll(order).toEqual(['One', 'Three', 'Two']);
   await expect(page.getByRole('toolbar', { name: 'Selected notes' })).toBeHidden();
-  await page.reload();
+  await reloadApp(page);
   await expect.poll(order).toEqual(['One', 'Three', 'Two']);
 });
 
@@ -1339,7 +1340,7 @@ test('gallery notes are rearranged by dragging', async ({ page, isMobile }) => {
   await expect.poll(() => galleryOrder(page)).toEqual(['One', 'Three', 'Two']);
   // Letting go does not open the note.
   await expect(page.getByRole('dialog')).toBeHidden();
-  await page.reload();
+  await reloadApp(page);
   await expect.poll(() => galleryOrder(page)).toEqual(['One', 'Three', 'Two']);
 });
 
@@ -1368,7 +1369,7 @@ test('a long press picks up a gallery note to move it', async ({ page, isMobile 
   await expect.poll(() => galleryOrder(page)).toEqual(['One', 'Three', 'Two']);
   await expect(page.getByRole('dialog')).toBeHidden();
   await expect(page.getByRole('toolbar', { name: 'Selected notes' })).toBeHidden();
-  await page.reload();
+  await reloadApp(page);
   await expect.poll(() => galleryOrder(page)).toEqual(['One', 'Three', 'Two']);
 });
 
@@ -1574,7 +1575,7 @@ test('selected notes move between the gallery and deck columns through a picker'
   await page.getByRole('link', { name: 'Gallery' }).click();
   await expect(card(page, 'One')).toBeVisible();
   await expect(card(page, 'Two')).toBeVisible();
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'One')).toBeVisible();
   await expect(card(page, 'Two')).toBeVisible();
 });
@@ -1730,7 +1731,7 @@ test('selected deck notes move together as a stack, or stay put when cancelled',
       boardCell(page, title).getByRole('button', { name: 'Select note' }),
     ).toHaveAttribute('aria-pressed', 'true');
   }
-  await page.reload();
+  await reloadApp(page);
   await expect.poll(() => order(holdColumn)).toEqual(['Three', 'One']);
 
   await boardCell(page, 'Three').hover();

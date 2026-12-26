@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { openNote, seedNotes, signUp } from './helpers';
+import { openApp, openNote, seedNotes, signUp } from './helpers';
 
 test('signing in returns to the linked note, including after a failed attempt and reload', async ({
   page,
@@ -17,7 +17,7 @@ test('signing in returns to the linked note, including after a failed attempt an
   await page.goto('/settings/account');
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page).toHaveURL(/\/login$/);
-  await page.goto(destination);
+  await openApp(page, destination);
   await expect(page).toHaveURL(/\/login\?/);
   expect(new URL(page.url()).searchParams.get('redirect')).toBe(destination);
   // Firefox reports a reload that interrupts the sign-in page's own loading as failed.
@@ -40,7 +40,7 @@ test('creating an account returns to the original page with its query and fragme
   page,
 }) => {
   const destination = '/archive?source=shared+link#saved';
-  await page.goto(destination);
+  await openApp(page, destination);
   await expect(page).toHaveURL(/\/login\?/);
   expect(new URL(page.url()).searchParams.get('redirect')).toBe(destination);
   await page.getByRole('button', { name: 'Need an account? Sign up' }).click();

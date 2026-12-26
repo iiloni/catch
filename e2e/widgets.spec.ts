@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { card, caretToEnd, seedNotes, signUp } from './helpers';
+import { APP_LOAD_TIMEOUT, card, caretToEnd, reloadApp, seedNotes, signUp } from './helpers';
 
 // Exercise the real routing, editor, autosave and outbox with the native bridge boundary mocked.
 async function widgetBridge(page: Page) {
@@ -214,7 +214,7 @@ test('a widget replaces an edited note and retains its last keystrokes', async (
   await editor.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(editor).toBeHidden();
   await stored(page);
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'First widget note with unsaved changes')).toBeVisible();
 });
 
@@ -238,7 +238,7 @@ test('a widget saves the composer and capture can replace an open note', async (
   await page.keyboard.press('Escape');
   await expect(popup).toBeHidden();
   await stored(page);
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Draft saved by widget')).toBeVisible();
 });
 
@@ -255,7 +255,7 @@ for (const source of ['card', 'widget', 'card with a restored caret'] as const) 
       await page.reload();
     }
     const editor = page.getByRole('dialog', { name: 'Edit note' });
-    await expect(editor.getByRole('textbox')).toBeVisible();
+    await expect(editor.getByRole('textbox')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
     if (source === 'card with a restored caret') {
       await editor.getByRole('textbox').evaluate((element) => {
         // Reproduce the focus selection restore undoing the first End, without a timer race.
@@ -295,7 +295,7 @@ for (const source of ['card', 'widget', 'card with a restored caret'] as const) 
       contentType: 'image/png',
     });
     await stored(page);
-    await page.reload();
+    await reloadApp(page);
     await expect(search).toBeVisible();
     await search.fill('saved before search');
     await expect(
@@ -309,7 +309,7 @@ for (const action of ['compose', 'search'] as const) {
     await widgetBridge(page);
     await signUp(page);
     await stageTap(page, action, undefined, false);
-    await page.reload();
+    await reloadApp(page);
     const input =
       action === 'compose'
         ? page.getByRole('region', { name: 'New note', exact: true }).getByRole('textbox')
@@ -425,7 +425,7 @@ test('widget images encode bounded attachment and link thumbnails and work from 
   const linked = await encode('link', asset);
   expect(linked).toMatchObject({ width: 320, height: 213, key: `link:${asset}` });
   expect(linked.length).toBeLessThanOrEqual(64000);
-  await page.reload();
+  await reloadApp(page);
   await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
   await context.setOffline(true);
   try {
