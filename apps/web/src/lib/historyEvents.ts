@@ -23,6 +23,9 @@ export const historyOriginId = uuidv7();
 
 export const historyVaultLocked = new Set<() => void>();
 
+/** This tab has the outbox now, which another one left. Not called for the one it starts with. */
+export const outboxTakenOver = new Set<() => void>();
+
 export const historyUploaded = new Set<
   (noteId: string, captureId: string, version: HistoryVersion) => void
 >();

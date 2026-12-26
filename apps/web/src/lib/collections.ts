@@ -10,8 +10,10 @@ import {
   createNoteShareSchema,
   createTagSchema,
   createVaultNoteSchema,
+  type HistoryCapture,
   historyArchiveSchema,
   historyCaptureResultSchema,
+  historyListSchema,
   historySummarySchema,
   type LinkPreview,
   linkPreviewSchema,
@@ -80,7 +82,12 @@ import {
 import { getAuthToken, resolveSignedInUser } from './auth';
 import { BlockedError, describeWrite, madeAnew, ownAnswer, withoutGone } from './blockedWrites';
 import { CompatibilityError } from './compatibility';
-import { historyOriginId, historyUploaded, takeHistoryContentKey } from './historyEvents';
+import {
+  historyOriginId,
+  historyUploaded,
+  outboxTakenOver,
+  takeHistoryContentKey,
+} from './historyEvents';
 import {
   cacheHistoryVersion,
   deleteHistoryStorage,
@@ -1021,6 +1028,7 @@ const executor = startOfflineExecutor({
     updateSyncStatus({ sharedTab: !isLeader });
     // The tab that has the outbox now finds out for itself.
     if (!isLeader) noteHeldUp(null);
+    else for (const listener of outboxTakenOver) listener();
   },
 });
 /** A write that was slow to be decided on may show under ones that were queued since. */
@@ -1591,13 +1599,41 @@ function historyErrorCode(error: unknown) {
     return null;
   }
 }
+/**
+ * The version the server has with this one's content. One it kept from a sealed note is known by
+ * its ciphertext instead, so there how it reads has to do.
+ */
+async function versionWithContentOf(capture: HistoryCapture) {
+  let cursor: number | undefined;
+  do {
+    const answer = historyListSchema.safeParse(await api.history(capture.noteId, cursor));
+    // A sign-in page or a gateway answered in the server's place.
+    if (!answer.success) throw new BlockedError();
+    const list = answer.data;
+    if (list.summary.epoch !== capture.epoch) return null;
+    const same = list.versions.find(
+      (version) =>
+        version.contentKey === capture.contentKey ||
+        (version.representation === 'vault-note' &&
+          version.readingKey !== null &&
+          version.readingKey === capture.readingKey),
+    );
+    if (same) return same;
+    cursor = list.nextCursor ?? undefined;
+  } while (cursor);
+  return null;
+}
 async function sendHistoryCapture(id: string): Promise<TxidResponse> {
   let record = await getHistoryRecord(id);
   if (!record?.capture || record.rejected) return { txid: null };
   try {
     let result: Awaited<ReturnType<typeof api.captureHistory>>;
+    // Sent this late, a text the server already has would be listed again, as the newest.
+    const known = record.recovered ? await versionWithContentOf(record.capture) : null;
     try {
-      result = await api.captureHistory(record.noteId, record.capture);
+      result = known
+        ? { txid: null, versionId: known.id, version: known }
+        : await api.captureHistory(record.noteId, record.capture);
     } catch (error) {
       if (historyErrorCode(error) !== 'HISTORY_PARENT_MISSING' || !record.fallback) throw error;
       record = { ...record, capture: record.fallback };
