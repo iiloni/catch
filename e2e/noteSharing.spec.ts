@@ -627,6 +627,63 @@ test('share tab highlight stays inside a resizing card popover', async ({ page, 
   });
 });
 
+for (const { place, height } of [
+  { place: 'above', height: 700 },
+  { place: 'below', height: 900 },
+]) {
+  test(`share menu ${place} its card stays put while its tabs are switched`, async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(isMobile, 'Card toolbars are available with a mouse; content sharing covers touch.');
+    await page.setViewportSize({ width: 1036, height });
+    await signUp(page);
+    await seedNotes(page, [{ title: 'Trip plan', body: 'Pack the tent\n'.repeat(12) }]);
+    const note = card(page, 'Trip plan');
+    await note.hover();
+    await note.getByRole('button', { name: 'Share', exact: true }).click();
+    const menu = page.getByRole('dialog', { name: 'Share', exact: true });
+    const tabs = menu.getByRole('tablist', { name: 'Share type' });
+    await settledBox(tabs);
+    await menu.evaluate((element) => {
+      const sides = new Set<string | null>();
+      Reflect.set(window, 'shareMenuSides', sides);
+      const sample = () => {
+        sides.add(element.getAttribute('data-side'));
+        if (element.isConnected) requestAnimationFrame(sample);
+      };
+      sample();
+    });
+
+    // Each click lands where its tab was before the last switch, as from someone quicker than
+    // the menu, at several points of its resize.
+    for (const pause of [60, 180, 300, 450]) {
+      const link = await tabs.getByRole('tab', { name: 'Catch link', exact: true }).boundingBox();
+      const content = await tabs
+        .getByRole('tab', { name: 'Note content', exact: true })
+        .boundingBox();
+      if (!link || !content) throw new Error('The share menu closed');
+      for (const box of [content, link, content, link]) {
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await page.waitForTimeout(pause);
+        await expect(menu).toHaveAttribute('data-state', 'open');
+      }
+    }
+    expect(await page.evaluate(() => [...Reflect.get(window, 'shareMenuSides')])).toEqual([
+      place === 'above' ? 'top' : 'bottom',
+    ]);
+
+    // The room kept for the taller view is not part of the menu.
+    await tabs.getByRole('tab', { name: 'Catch link', exact: true }).click();
+    const box = await settledBox(menu);
+    await page.mouse.click(
+      box.x + box.width / 2,
+      place === 'above' ? box.y - 6 : box.y + box.height + 6,
+    );
+    await expect(menu).toBeHidden();
+  });
+}
+
 test('note content shares a Markdown copy without making a Catch link', async ({
   page,
   isMobile,
