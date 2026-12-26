@@ -42,7 +42,9 @@ other than display.
 database role is usually the cluster's superuser, which can run programs on the database
 host. When it is, a restore makes a role for itself that owns the scratch database and
 nothing else, and that role loads the dump, migrates it and reads the rows back out. The
-server's own role only creates and drops the two and loads the resulting rows.
+server's own role only creates and drops the two and loads the resulting rows. A role that is not a
+superuser cannot make another, so there the dump runs with that role's rights over the live
+database too: `docs/backups.md` says to restore only files one trusts.
 
 **Restore replaces rows, not tables.** The dump is restored into a scratch database, migrated
 to the current schema there, and its data is then loaded into the live database in a single
@@ -57,10 +59,11 @@ older image on an empty database and restoring there.
 
 **The server refuses requests while it restores.** Every `/api` route except the health check
 answers `503` with `Retry-After` during a restore, so no write lands in tables about to be
-truncated and no shape is snapshotted halfway. The outbox treats that like any other outage
-and retries. The database of a moment before is kept as a `pre-restore` backup, attachment
-files are only ever added, and the session of the admin who started the restore is put back
-so the result can be shown to them.
+truncated and no shape is snapshotted halfway. The outbox treats that like any other outage and
+retries. The database of a moment before is kept as a `pre-restore` backup, made once the
+archive has loaded, so that restores that fail do not push out those from before restores that
+worked. Attachment files are only ever added, and the session of the admin who started the
+restore is put back so the result can be shown to them.
 
 **Admin API and one page.** Backups follow ADR 0011: the page is Settings > Admin > Backups,
 and the routes are under `/api/admin/backups`, inside the admin routes and behind their
@@ -80,7 +83,8 @@ admin made. Names sort by time (UTC) and can be listed and pruned without openin
 `schedule.json` in the backups directory. A restore therefore does not bring back the
 schedule of the day the backup was made, and the feature needs no migration. The schedule
 stores a local time and an IANA zone and compares calendar dates, which also catches up
-after downtime.
+after downtime. What startup has to remember about updates is in `update.json` and
+`.last-version` there.
 
 **The server backs itself up before it migrates.** `db/migrate` runs first on every start. When
 migrations are pending, or the release differs from the one that ran last, it writes a
@@ -105,8 +109,9 @@ start.
   The page says which case it is in.
 - Backups are not encrypted and include password hashes. Access is admin-only, files are
   written owner-only, and encryption is left to where they are copied.
-- A restore needs free space for a scratch copy of the database and briefly makes the whole
-  server unavailable. Writes a device queued before the restore are sent after it and apply
+- A restore needs free space for several copies of the database, which it checks for before it
+  starts, and briefly makes the whole server unavailable. A scratch copy that a killed restore
+  left is dropped at the next start or restore. Writes a device queued before the restore are sent after it and apply
   to the restored data.
 - A restore rolls back every user. Per-user export and import remain separate, future work.
 - One backup or restore runs at a time, tracked in the server process. Running more than one

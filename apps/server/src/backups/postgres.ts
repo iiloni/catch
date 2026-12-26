@@ -289,6 +289,8 @@ export async function restoreDatabase(
         }`,
       );
     }
+    // Without a superuser to make a sandbox role, the dump is loaded as the live database's
+    // owner, and SQL written to do harm can reach that database. docs/backups.md says so.
     await run(
       'pg_restore',
       ['--no-owner', '--no-privileges', '--exit-on-error', '--dbname', scratchName, dumpFile],

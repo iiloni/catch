@@ -32,4 +32,4 @@ Decision: ADR 0012; for operators, [backups.md](../backups.md). Settings > Admin
 `backups/operations.ts` does the work for the running server (`backups/service.ts`, with the
 schedule) and for the command line (`backups/cli.ts`, which `scripts/backup.sh` and
 `scripts/update.sh` wrap). `db/migrate.ts` makes the `update` backup before migrating
-(`backups/beforeUpdate.ts`).
+(`backups/beforeUpdate.ts`). `lib/slowRequests.ts` gives uploads an hour to arrive.
