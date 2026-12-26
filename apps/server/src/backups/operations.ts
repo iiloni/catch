@@ -84,7 +84,7 @@ export async function createBackup(config: BackupConfig, options: CreateOptions)
     await room(totalSize(await listFiles()));
 
     const dumpFile = join(work, DATABASE);
-    await dumpDatabase(config.databaseUrl, dumpFile);
+    await dumpDatabase(config.databaseUrl, dumpFile, () => room(0));
     // Listed again after the dump, so that none it names is left out.
     const files = await listFiles();
     // The archive has the dump again, beside the files.

@@ -84,7 +84,10 @@ const WITHOUT_SESSIONS = '--exclude-table-data=public.session';
 const UNSAFE_ROLE =
   'The database user can make roles or reach the database host’s files or programs, which a backup could misuse. Restore with a superuser, or with a user that has none of those powers.';
 
-function run(command: string, args: string[], url: string) {
+const WATCH_MS = 200;
+
+/** Runs a command, and stops it once `allowed` rejects, with what that says. */
+function run(command: string, args: string[], url: string, allowed?: () => Promise<unknown>) {
   return new Promise<void>((resolve, reject) => {
     const child = spawn(command, args, {
       env: connectionEnv(url),
@@ -94,6 +97,15 @@ function run(command: string, args: string[], url: string) {
     child.stderr.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2000);
     });
+    let stopped: { reason: unknown } | null = null;
+    const watch =
+      allowed &&
+      setInterval(() => {
+        allowed().catch((reason: unknown) => {
+          stopped ??= { reason };
+          child.kill();
+        });
+      }, WATCH_MS);
     child.on('error', (error: NodeJS.ErrnoException) =>
       reject(
         new BackupError(
@@ -103,13 +115,15 @@ function run(command: string, args: string[], url: string) {
         ),
       ),
     );
-    child.on('close', (code) =>
-      code === 0
-        ? resolve()
-        : reject(
-            new CommandError(`${command} failed: ${stderr.trim() || `exit code ${code}`}`, code),
-          ),
-    );
+    child.on('close', (code) => {
+      clearInterval(watch);
+      if (stopped) reject(stopped.reason);
+      else if (code === 0) resolve();
+      else
+        reject(
+          new CommandError(`${command} failed: ${stderr.trim() || `exit code ${code}`}`, code),
+        );
+    });
   });
 }
 
@@ -176,8 +190,11 @@ export async function latestKnownMigration(migrationsFolder: string) {
   return Math.max(0, ...journal.entries.map((entry) => entry.when));
 }
 
-/** Dumps the whole database in pg_dump's custom format, which is compressed. */
-export async function dumpDatabase(url: string, file: string) {
+/**
+ * Dumps the whole database in pg_dump's custom format, which is compressed. How large that gets is
+ * not known ahead, so `hasRoom` is asked all along, and stops it by rejecting.
+ */
+export async function dumpDatabase(url: string, file: string, hasRoom?: () => Promise<unknown>) {
   await run(
     'pg_dump',
     [
@@ -193,6 +210,7 @@ export async function dumpDatabase(url: string, file: string) {
       file,
     ],
     url,
+    hasRoom,
   );
   // Reading the dump's table of contents catches one that pg_dump left unfinished.
   await run('pg_restore', ['--list', '--file', '/dev/null', file], url);

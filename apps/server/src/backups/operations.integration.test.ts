@@ -600,8 +600,19 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     // Fits until the dump is there, and then no longer.
     free(33);
     vi.mocked(statfs).mockResolvedValueOnce({ bavail: 33, bsize: MB, blocks: 1000 } as never);
-    vi.mocked(statfs).mockResolvedValueOnce({ bavail: 32, bsize: MB, blocks: 1000 } as never);
+    free(32);
     await expect(createBackup(config, databaseOnly)).rejects.toThrow(/not enough free space/);
+    expect(await listBackups(config)).toEqual([]);
+  }, 30_000);
+
+  it('stops a dump that is about to fill the disk', async () => {
+    // It would take as long as this is held, and fail with that.
+    const writer = await hold('LOCK TABLE tags IN ACCESS EXCLUSIVE MODE');
+    vi.mocked(statfs).mockResolvedValueOnce({ bavail: 100, bsize: MB, blocks: 1000 } as never);
+    free(31);
+    await expect(createBackup(config, databaseOnly))
+      .rejects.toThrow(/not enough free space/)
+      .finally(() => writer.end());
     expect(await listBackups(config)).toEqual([]);
   }, 30_000);
 
