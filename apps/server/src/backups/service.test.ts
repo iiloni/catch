@@ -1,8 +1,9 @@
 import { type BackupItem, DEFAULT_BACKUP_SCHEDULE } from '@catch/shared';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../db/client';
 import { BackupError } from './errors';
 import { createBackup, type RestoreOutcome, restoreBackup } from './operations';
+import { dropLeftScratch } from './postgres';
 import {
   backupOverview,
   isBusy,
@@ -10,11 +11,13 @@ import {
   runDueBackup,
   runRestore,
   saveSchedule,
+  startBackupSchedule,
 } from './service';
 import { destinationStatus, listBackups, readSchedule, writeSchedule } from './store';
 
 vi.mock('../linkPreviews', () => ({ resumePendingPreviews: vi.fn(async () => undefined) }));
 vi.mock('./operations', () => ({ createBackup: vi.fn(), restoreBackup: vi.fn() }));
+vi.mock('./postgres', () => ({ dropLeftScratch: vi.fn(async () => {}) }));
 vi.mock('./store', async (actual) => ({
   ...(await actual<typeof import('./store')>()),
   listBackups: vi.fn(),
@@ -156,5 +159,24 @@ describe('the daily schedule', () => {
     vi.mocked(listBackups).mockResolvedValueOnce([]);
     expect((await backupOverview()).lastBackup?.error).toBe('The server cannot write there.');
     await expect(runDueBackup(new Date('2026-10-05T23:30:00Z'))).rejects.toThrow(/cannot write/);
+  });
+});
+
+describe('what a killed restore left', () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }));
+  afterEach(() => void vi.useRealTimers());
+
+  it('is looked for again once Postgres has noticed that the restore is gone', async () => {
+    vi.mocked(readSchedule).mockResolvedValue({
+      schedule: DEFAULT_BACKUP_SCHEDULE,
+      lastRunDate: null,
+      ran: false,
+    });
+    startBackupSchedule();
+    expect(dropLeftScratch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    expect(dropLeftScratch).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(vi.mocked(dropLeftScratch).mock.calls.length).toBeLessThan(10);
   });
 });

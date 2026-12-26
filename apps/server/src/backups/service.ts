@@ -176,16 +176,22 @@ export async function runDueBackup(now = new Date()) {
 
 /** Checks the schedule each minute. A missed day is caught up when the server next runs. */
 export function startBackupSchedule() {
+  // Postgres can take a minute to notice that a killed restore is gone, and until then its copy of
+  // the data counts as in use.
+  let sweeps = 5;
   const tick = () => {
     // A restore killed by a restart left its copy of the data only just before this start.
     if (!isBusy()) clearStaleWork(backupConfig.backupsDir).catch(() => {});
+    if (!isBusy() && sweeps > 0) {
+      sweeps -= 1;
+      dropLeftScratch(backupConfig.databaseUrl).catch((error: unknown) =>
+        console.error('Could not remove what an interrupted restore left', error),
+      );
+    }
     return runDueBackup().catch((error: unknown) =>
       console.error('Scheduled backup failed', error),
     );
   };
-  dropLeftScratch(backupConfig.databaseUrl).catch((error: unknown) =>
-    console.error('Could not remove what an interrupted restore left', error),
-  );
   setInterval(tick, 60_000).unref();
   void tick();
 }
