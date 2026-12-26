@@ -28,13 +28,11 @@ function keepBusy() {
 const loseServer = (page: Page) =>
   page.route('**/api/**', (route) => route.abort('connectionfailed'));
 
-test.beforeEach(({ isMobile }) => {
-  test.skip(isMobile, 'What the device stores does not depend on the layout.');
-});
-
 test('changes made offline right before a reload are kept, however busy the page is', async ({
   page,
+  isMobile,
 }) => {
+  test.skip(isMobile, 'What the device stores does not depend on the layout.');
   await signUp(page);
   await seedNotes(page, ['Bake bread']);
   await waitForSyncedRow(page, 'Bake bread');
@@ -69,13 +67,14 @@ test('text typed in a note right before a reload is kept', async ({ page }) => {
   await page.keyboard.type(' for two');
   await expect(dialog.getByText('Shopping for two')).toBeVisible();
   await page.evaluate(keepBusy);
-  await page.reload();
+  await reloadApp(page);
   await expect(page.getByText('Shopping for two').first()).toBeVisible({
     timeout: APP_LOAD_TIMEOUT,
   });
 });
 
-test('text typed in a vault note right before a reload is kept', async ({ page }) => {
+test('text typed in a vault note right before a reload is kept', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'What the device stores does not depend on the layout.');
   await signUp(page);
   await page.evaluate(async () => {
     const { createVault, enterVault } = await import('/src/lib/vault.ts');
@@ -96,7 +95,7 @@ test('text typed in a vault note right before a reload is kept', async ({ page }
   await page.keyboard.type(' by the stairs');
   await expect(dialog.getByText('Locker by the stairs')).toBeVisible();
   await page.evaluate(keepBusy);
-  await page.reload();
+  await reloadApp(page);
   await expect(page.getByText('Locker by the stairs').first()).toBeVisible({
     timeout: APP_LOAD_TIMEOUT,
   });

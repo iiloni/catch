@@ -175,6 +175,8 @@ hidden, which a reload does first, and the page never hears of that save. There 
 - A change made while the account signs out in another tab waits until that is settled.
 - `forget`, which may delete only what it finds unchanged, is committed in the answer to its read. It
   runs as a page opens, and a change made in that moment waits for it.
+- If the browser has closed the outbox's connection, as under storage pressure, the next change waits
+  until it is open again.
 - A webview from before 2019 has no `commit()`, and works as before.
 
 **A write the server has taken leaves the queue, and shows until its rows are saved.** Kept in the
