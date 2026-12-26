@@ -10,7 +10,7 @@ import { z } from 'zod';
 import type { AppEnv } from '../context';
 import { db } from '../db/client';
 import { boardColumns, notes } from '../db/schema';
-import { lastWriter } from '../lib/lastWriter';
+import { differs, lastWriter } from '../lib/lastWriter';
 import { requireUser } from '../lib/requireUser';
 import { lockTagTree } from '../lib/tagTreeLock';
 
@@ -48,12 +48,17 @@ export const boardColumnRoutes = new Hono<AppEnv>()
     const { id } = c.req.valid('param');
     const body = c.req.valid('json');
     const txid = await db.transaction(async (tx) => {
-      const updated = await tx
+      const mine = and(eq(boardColumns.userId, userId), eq(boardColumns.id, id));
+      const [column] = await tx
+        .select({ id: boardColumns.id })
+        .from(boardColumns)
+        .where(mine)
+        .for('update');
+      if (!column) return null;
+      await tx
         .update(boardColumns)
         .set(body)
-        .where(and(eq(boardColumns.userId, userId), eq(boardColumns.id, id)))
-        .returning({ id: boardColumns.id });
-      if (updated.length === 0) return null;
+        .where(and(mine, differs(boardColumns, body)));
       const [row] = await tx.execute<{ txid: string }>(
         sql`SELECT pg_current_xact_id()::xid::text AS txid`,
       );

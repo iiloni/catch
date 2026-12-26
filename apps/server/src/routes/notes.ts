@@ -21,7 +21,7 @@ import {
   HistoryFailure,
   preserveOrdinary,
 } from '../history/store';
-import { lastWriter } from '../lib/lastWriter';
+import { differs, lastWriter } from '../lib/lastWriter';
 import { requireUser } from '../lib/requireUser';
 import { refreshSharedNote } from '../lib/sharing';
 import { lockTagTree } from '../lib/tagTreeLock';
@@ -163,6 +163,7 @@ export const notesRoutes = new Hono<AppEnv>()
         const applied = await beforeContentWrite(tx, control, current, history, body);
         if (applied) return { txid: null, ...applied, links: [], readers: [] };
       }
+      const mine = and(eq(notes.id, id), eq(notes.userId, user.id));
       const updated = await tx
         .update(notes)
         .set({
@@ -170,9 +171,13 @@ export const notesRoutes = new Hono<AppEnv>()
           ...(body.content ? { searchText: blocksToPlainText(body.content) } : {}),
           ...(notAnEdit ? { updatedAt: sql`${notes.updatedAt}` } : {}),
         })
-        .where(and(eq(notes.id, id), eq(notes.userId, user.id)))
+        // An edit always changes the note, by its time.
+        .where(notAnEdit ? and(mine, differs(notes, body)) : mine)
         .returning({ id: notes.id });
-      if (updated.length === 0) return null;
+      if (updated.length === 0) {
+        const [unchanged] = await tx.select({ id: notes.id }).from(notes).where(mine);
+        if (!unchanged) return null;
+      }
       // A plain color edit, including one queued before tags existed, replaces the primary.
       // New tag selections follow this request with their explicit assignment write.
       if (body.color !== undefined) {

@@ -8,13 +8,13 @@ import {
   updateTagSchema,
 } from '@catch/shared';
 import { zValidator } from '@hono/zod-validator';
-import { and, eq, getTableColumns, inArray, isNotNull, notExists, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, isNotNull, ne, notExists, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../context';
 import { db } from '../db/client';
 import { notes, noteTags, tags } from '../db/schema';
-import { lastWriter } from '../lib/lastWriter';
+import { differs, lastWriter } from '../lib/lastWriter';
 import { requireUser } from '../lib/requireUser';
 import { lockOwnerSharedNotes, refreshOwnerSharedNotes, refreshSharedNote } from '../lib/sharing';
 import { lockTagTree } from '../lib/tagTreeLock';
@@ -170,7 +170,7 @@ export const tagRoutes = new Hono<AppEnv>()
       await tx
         .update(tags)
         .set(body)
-        .where(and(eq(tags.id, id), eq(tags.userId, userId)));
+        .where(and(eq(tags.id, id), eq(tags.userId, userId), differs(tags, body)));
       if (body.parentId !== undefined) {
         const next = rows.map((tag) => (tag.id === id ? candidate : tag));
         const assignments = await tx.select().from(noteTags).where(eq(noteTags.userId, userId));
@@ -266,7 +266,14 @@ export const noteTagRoutes = new Hono<AppEnv>()
         await tx
           .update(notes)
           .set({ color: 'default', updatedAt: sql`${notes.updatedAt}` })
-          .where(and(eq(notes.id, id), eq(notes.userId, userId)));
+          .where(
+            and(
+              eq(notes.id, id),
+              eq(notes.userId, userId),
+              // Most have no color of their own, and stay as they are (`lastWriter`).
+              ne(notes.color, 'default'),
+            ),
+          );
       }
       const unchanged =
         current?.primaryTagId === primaryTagId &&

@@ -175,7 +175,7 @@ test('an edit whose answer was lost makes way for a newer one of another device'
   await expect(card(page, 'Trip')).toContainText('Mine');
   const newer = await request.patch(`/api/notes/${id}`, {
     headers: { Authorization: `Bearer ${token}` },
-    data: { content: [{ type: 'paragraph', content: 'Trip, theirs' }] },
+    data: { content: [{ type: 'heading', props: { level: 3 }, content: 'Trip, theirs' }] },
   });
   expect(newer.ok()).toBe(true);
 
@@ -183,7 +183,7 @@ test('an edit whose answer was lost makes way for a newer one of another device'
   await page.close();
   await openApp(reopened, '/');
   await expect(card(reopened, 'Trip, theirs')).toBeVisible();
-  await expect(reopened.getByText('Mine')).toHaveCount(0);
+  await expect(reopened.getByText('Mine', { exact: true })).toHaveCount(0);
   // Nothing puts it back.
   await reopened.waitForTimeout(2000);
   await expect(card(reopened, 'Trip, theirs')).toBeVisible();

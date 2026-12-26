@@ -195,6 +195,77 @@ describe.skipIf(!serverUrl)('a change that is sent again', () => {
     });
   });
 
+  it('names no change of the time zone, which no device hears of', async () => {
+    const reminder = {
+      kind: 'time',
+      startsAt: '2037-01-01T08:00',
+      timeZone: 'UTC',
+      floating: true,
+      recurrence: null,
+      snoozedUntil: null,
+    };
+    const move = (timeZone: string) =>
+      app.request('/reminders/time-zone', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timeZone, changed: true }),
+      });
+    await database.delete(schema.reminderSettings);
+    await move('Europe/Rome');
+    const set = await change('PUT', `/reminders/${NOTE}`, reminder);
+    expect(await send('PUT', `/reminders/${NOTE}`, reminder)).toEqual({
+      txid: null,
+      appliedTxid: set,
+    });
+    await move('Asia/Tokyo');
+    expect(await send('PUT', `/reminders/${NOTE}`, reminder)).toEqual({ txid: null });
+    // Nor does it once the settings were saved again.
+    await app.request('/reminders/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snoozeMinutes: 20, timeZone: 'Asia/Tokyo' }),
+    });
+    expect(await send('PUT', `/reminders/${NOTE}`, reminder)).toEqual({ txid: null });
+    // One that does not follow the user is not touched.
+    const fixed = { ...reminder, floating: false };
+    const again = await change('PUT', `/reminders/${NOTE}`, fixed);
+    await move('Europe/Rome');
+    expect(await send('PUT', `/reminders/${NOTE}`, fixed)).toEqual({
+      txid: null,
+      appliedTxid: again,
+    });
+  });
+
+  it('names no change that left the row as it was', async () => {
+    const note = { id: FIRST, content: paragraph('New'), position: 'a1' };
+    const made = await change('POST', '/notes', note);
+    await change('PATCH', `/note-tags/${FIRST}`, { primaryTagId: WORK });
+    await change('PATCH', `/notes/${FIRST}`, { position: 'a1', hiddenLinks: [] });
+    await change('PATCH', `/notes/${FIRST}`, { galleryPreviewUrl: null });
+    expect(await send('POST', '/notes', note)).toEqual({ txid: null, appliedTxid: made });
+    const moved = await change('PATCH', `/notes/${FIRST}`, { position: 'a2' });
+    expect(await send('POST', '/notes', note)).toEqual({ txid: null, appliedTxid: moved });
+
+    const tag = { id: id('4'), name: 'Kitchen', parentId: null, icon: null, color: null };
+    const tagged = await change('POST', '/tags', tag);
+    await change('PATCH', `/tags/${tag.id}`, { name: 'Kitchen', color: null });
+    expect(await send('POST', '/tags', tag)).toEqual({ txid: null, appliedTxid: tagged });
+
+    const column = { id: 'later', name: 'Later', color: 'teal', position: 'a0' };
+    const added = await change('POST', '/board-columns', column);
+    await change('PATCH', '/board-columns/later', { name: 'Later', position: 'a0' });
+    expect(await send('POST', '/board-columns', column)).toEqual({
+      txid: null,
+      appliedTxid: added,
+    });
+    const gone = await app.request('/board-columns/none', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Later' }),
+    });
+    expect(gone.status).toBe(404);
+  });
+
   describe('to a note’s tags', () => {
     const setTags = (body: object) => send('PATCH', `/note-tags/${NOTE}`, body);
     const assigned = async () => {

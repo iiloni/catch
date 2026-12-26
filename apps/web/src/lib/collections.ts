@@ -618,7 +618,8 @@ async function splitTaken(
 ) {
   const [first] = taken;
   if (!first || isSigningOut()) return;
-  const part = `${transaction.id}:${first.txid}`;
+  // By a row, which is in one part only. One transaction may be named for several parts.
+  const part = `${transaction.id}:${first.mutation.globalKey}`;
   const kept = takenWrites.take(part, taken, false);
   // Shown under the write before it is taken out of it, so that it never leaves the screen.
   takenWrites.show(part);

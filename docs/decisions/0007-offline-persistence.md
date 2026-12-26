@@ -195,8 +195,12 @@ someone else by then. That one streams too, and the row has the change from then
 
 - A row written inside a savepoint would have a number that never streams. No route uses one, and
   `replays.integration.test.ts` compares each answer with that of the first try.
-- A row that was written without a change would too, so setting a note's tags to what they are, or a
-  color on a note without a main tag, no longer writes `note_tags`.
+- A row that was written without a change would too, so a request that sets what is there already leaves
+  the row alone (`differs`), as does a color on a note without a main tag, or a main tag on a note
+  without a color.
+- So would a reminder that was only rescheduled for another time zone, since `fire_at` is not synced. That
+  writes the reminder settings in the same transaction, so one that follows the user names none when the
+  settings were written no earlier than it.
 - Freezing a row keeps its `xmin`.
 - A restored row has that of the restore, which empties the tables and so makes Electric start a new log.
   The first snapshot of that has the transaction, and settles the change.

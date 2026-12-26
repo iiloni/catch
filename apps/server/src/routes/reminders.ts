@@ -148,12 +148,12 @@ export const reminderRoutes = new Hono<AppEnv>()
       // Locked, so a zone change rescheduling the user's reminders is not overwritten by a
       // save that read the old zone.
       const [settings] = await tx
-        .select({ timeZone: reminderSettings.timeZone })
+        .select({ timeZone: reminderSettings.timeZone, writer: lastWriter(reminderSettings) })
         .from(reminderSettings)
         .where(eq(reminderSettings.userId, userId))
         .for('update');
       const [existing] = await tx
-        .select({ ...getTableColumns(reminders), appliedTxid: lastWriter(reminders) })
+        .select({ ...getTableColumns(reminders), writer: lastWriter(reminders) })
         .from(reminders)
         .where(and(eq(reminders.noteId, noteId), eq(reminders.userId, userId)));
       // A queued write sent again after the server took it must not work its times out
@@ -167,7 +167,10 @@ export const reminderRoutes = new Hono<AppEnv>()
         sameRecurrence(existing.recurrence, body.recurrence) &&
         (existing.snoozedUntil?.getTime() ?? null) === (body.snoozedUntil?.getTime() ?? null)
       ) {
-        return { txid: null, appliedTxid: existing.appliedTxid };
+        // A change of the zone reschedules a floating one in columns that are not synced, so its
+        // transaction never streams. It writes the settings too: any save of them since may be one.
+        const mayBeZone = existing.floating && settings && settings.writer >= existing.writer;
+        return { txid: null, ...(!mayBeZone && { appliedTxid: existing.writer }) };
       }
       const zone = reminderZone(body, settings?.timeZone);
       const timing = {

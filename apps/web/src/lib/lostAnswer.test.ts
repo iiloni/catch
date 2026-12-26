@@ -11,6 +11,7 @@ import { z } from 'zod';
 
 const USER = 'user-1';
 const NOTE = '0199a0a0-0000-7000-8000-00000000000a';
+const OTHERS = ['0199a0a0-0000-7000-8000-00000000000b', '0199a0a0-0000-7000-8000-00000000000c'];
 
 const mocks = vi.hoisted(() => ({
   updateNote: vi.fn<(id: string, body: object) => Promise<unknown>>(),
@@ -52,7 +53,7 @@ vi.mock('./shapeFetch', () => ({
       return new Promise<Response>((resolve) => {
         ask = resolve;
       });
-    return answer('10_0', 'insert', 'old', []);
+    return answer('10_0', 'insert', 'old', [], [NOTE, ...OTHERS]);
   },
 }));
 
@@ -62,9 +63,8 @@ let cursor = 1;
 const at = (offset: string) => ({ handle: 'log', offset });
 const paragraph = (text: string) => [{ type: 'paragraph', content: text }];
 
-function answer(offset: string, operation: string, text: string, txids: number[]) {
+function answer(offset: string, operation: string, text: string, txids: number[], ids = [NOTE]) {
   const row = {
-    id: NOTE,
     user_id: USER,
     content: JSON.stringify(paragraph(text)),
     color: 'default',
@@ -79,7 +79,11 @@ function answer(offset: string, operation: string, text: string, txids: number[]
     updated_at: '2026-01-01 00:00:00+00',
   };
   const messages = [
-    { key: `"${NOTE}"`, value: row, headers: { operation, txids } },
+    ...ids.map((id) => ({
+      key: `"${id}"`,
+      value: { id, ...row },
+      headers: { operation, txids },
+    })),
     { headers: { control: 'up-to-date' } },
   ];
   return new Response(JSON.stringify(messages), {
@@ -319,6 +323,26 @@ it('counts from its own first try when it waited for an edit before it', async (
   await isSent();
   expect(text()).toBe('mine, more');
   await vi.waitFor(async () => expect(await kept()).toEqual([[{ txid: 7, sentAt: at('12_0') }]]));
+});
+
+it('keeps every part of a write that one transaction changed again since', async () => {
+  const applied = { txid: null, appliedTxid: 7 };
+  mocks.updateNote.mockResolvedValueOnce(applied).mockImplementationOnce(lose);
+  const write = lib.write(() => {
+    for (const id of [NOTE, ...OTHERS])
+      lib.notesCollection.update(id, (draft) => {
+        Object.assign(draft, { content: paragraph('mine') });
+      });
+  });
+  write.isPersisted.promise.catch(() => {});
+  await vi.waitFor(async () => expect(await kept()).toHaveLength(1));
+  await isLost();
+  mocks.updateNote.mockResolvedValueOnce(applied).mockImplementation(lose);
+  retry();
+  await vi.waitFor(() => expect(tries()).toBe(4));
+  await vi.waitFor(async () => expect(await kept()).toHaveLength(2));
+  await load();
+  for (const id of [NOTE, ...OTHERS]) expect(textOf(lib.notesCollection.get(id))).toBe('mine');
 });
 
 it.each([
