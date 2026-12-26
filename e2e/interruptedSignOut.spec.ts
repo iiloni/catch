@@ -4,7 +4,9 @@ import {
   card,
   caretToEnd,
   createNote,
+  openApp,
   openNote,
+  reloadApp,
   seedNotes,
   signIn,
   signUp,
@@ -43,7 +45,7 @@ async function startSigningOut(page: Page, { giveUp = false } = {}) {
         ? new Promise(() => {})
         : send(input, init);
   }, giveUp);
-  await tab.goto('/settings/account');
+  await openApp(tab, '/settings/account');
   await tab.getByRole('button', { name: 'Sign out', exact: true }).click({
     timeout: APP_LOAD_TIMEOUT,
   });
@@ -94,7 +96,7 @@ test('an edit made after another tab closed while signing out is kept', async ({
 
   // What is on the screen is on the device too.
   await expect.poll(() => stored(page)).toBeGreaterThan(1);
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Shopping and bread')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   await expect(card(page, 'Written after')).toBeVisible();
 
@@ -124,7 +126,7 @@ test('a note made while another tab signs out is kept if that is cut short', asy
   await expect(waiting(page)).toBeVisible();
   await expect(page.getByText('A change could not be saved')).toBeHidden();
 
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Written meanwhile')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   await goOnline(page);
   await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
@@ -149,7 +151,7 @@ test('what an open tab has queued stays when signing its account out from anothe
     data: { email, name: '', password: 'password123' },
   });
   expect(response.ok()).toBeTruthy();
-  await other.goto('/');
+  await openApp(other, '/');
   const avatar = (name: string) =>
     other.getByRole('button', { name: `Account: ${name}`, exact: true });
   await avatar(leaving).click({ timeout: APP_LOAD_TIMEOUT });
@@ -187,7 +189,7 @@ test('what an open tab has queued stays when signing its account out from anothe
 
   await expect.poll(() => marked(page)).toBe(false);
   await createNote(page, 'Written after');
-  await page.reload();
+  await reloadApp(page);
   await expect(card(page, 'Still queued')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   await expect(card(page, 'Written after')).toBeVisible();
   await goOnline(page);
@@ -245,7 +247,7 @@ test('signing in again beside a tab with an open composer loads, and keeps what 
   ).toBeFocused();
 
   const tab = await page.context().newPage();
-  await tab.goto('/settings/account');
+  await openApp(tab, '/settings/account');
   await tab.getByRole('button', { name: 'Sign out', exact: true }).click({
     timeout: APP_LOAD_TIMEOUT,
   });
