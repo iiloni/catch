@@ -1,5 +1,14 @@
 import { expect, test } from './fixtures';
-import { card, caretToEnd, createNote, openNote, reloadApp, signIn, signUp } from './helpers';
+import {
+  APP_LOAD_TIMEOUT,
+  card,
+  caretToEnd,
+  createNote,
+  openNote,
+  reloadApp,
+  signIn,
+  signUp,
+} from './helpers';
 
 test('a refused session keeps cached notes editable and queued writes survive signing in', async ({
   page,
@@ -16,7 +25,10 @@ test('a refused session keeps cached notes editable and queued writes survive si
   });
   await createNote(page, 'Queued note');
   await reloadApp(page);
-  await expect(page.getByRole('button', { name: /^Signed out/ })).toBeVisible();
+  // It shows once a request was refused, and the first goes out only after the app has loaded.
+  await expect(page.getByRole('button', { name: /^Signed out/ })).toBeVisible({
+    timeout: APP_LOAD_TIMEOUT,
+  });
   await expect(card(page, 'Saved note')).toBeVisible();
   await expect(card(page, 'Queued note')).toBeVisible();
 
