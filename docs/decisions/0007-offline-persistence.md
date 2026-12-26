@@ -141,22 +141,21 @@ tag leaving its notes, may not happen there, so it shows only until the stream g
 The place is not known (`sentAt` is null) for a write sent before the device has read anything, as
 right after signing in. It is not held up for that. The first snapshot settles it: Electric says
 which transactions a snapshot has, so the page forgets the write if it is in there, and otherwise
-gives it the snapshot's place, since it is newer. A log that starts again is read the same way. A page
-that finds such a record before any rows were saved shows it: what the device has is older. If rows
-were saved in the meantime, by another tab or by a page that closed before it could note the place,
-nothing says whether they have the write. Then a row that is there stands, since it may be newer
-than the write, and the record is dropped; an edit can be off the screen until the device syncs. A
-row that is not there shows, so that a new note does not vanish. Had it been deleted for good on
-another device in those moments, it would show until 30 seconds after the stream has caught up.
-Earlier builds kept the same null and dropped the record as they opened. Those left on a device are
+gives it the snapshot's place once that is saved, since it is newer. A log that starts again is read
+the same way. A page that finds a record whose place among the saved rows is not known goes by the
+row. One that is not there shows, so that a new note does not vanish before the first sync. One that is
+there stands, since it may be newer than the write, and the record is dropped. That takes rows saved
+in the meantime, by another tab or by a page that closed before it could note the place, and an edit
+can then be off the screen until the device syncs. Had the row been deleted for good in those
+moments, it would show until the stream has caught up without it. Earlier builds kept the same null and dropped the record as they opened. Those left on a device are
 read by these rules, and an older build still reads what this one saves.
 
 A queued write holds the whole row as its page had it, so it also gets the fields a taken one set,
 on the device too. When the server refuses it, those are what its row goes back to. Taken
 writes do not count as unsynced changes when signing out, which deletes them with the account's
 outbox. Neither they nor queued writes are
-stored once an account is signing out, since that could make its deleted outbox anew. If a sign-out is cut short after it deleted the rows, a record that is left has no rows it
-fits, and is dropped.
+stored once an account is signing out, since that could make its deleted outbox anew. If a sign-out is cut short after it deleted the rows, a record that is left is seen only by
+the same user, whose first sync settles it.
 
 **Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401
 waits for the user to sign in again (the indicator offers it; the device keeps its data and

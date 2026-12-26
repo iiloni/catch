@@ -313,13 +313,14 @@ test('a tag, a column and an edit made before the first sync show after a restar
     ];
     const { id } = createNote({ userId, content: heading('First text') });
     updateNote(id, { content: heading('Second text') });
-    const tagId = crypto.randomUUID();
+    // Ids are UUIDv7, as the note's is.
+    const tagId = `${id.slice(0, -4)}aaaa`;
     collections.write(() => {
       const tag = { id: tagId, userId, name: 'Health', color: null, icon: null, parentId: null };
       collections.tagsCollection.insert(tag);
       const assignment = { id, userId, primaryTagId: tagId, secondaryTagIds: [] };
       collections.noteTagsCollection.insert(assignment);
-      const column = { id: crypto.randomUUID(), userId, name: 'Later', color: 'blue' };
+      const column = { id: `${id.slice(0, -4)}bbbb`, userId, name: 'Later', color: 'blue' };
       collections.boardColumnsCollection.insert({ ...column, position: 'a0' });
     });
   });

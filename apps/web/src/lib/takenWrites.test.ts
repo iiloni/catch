@@ -461,23 +461,11 @@ describe('a change that was sent before anything was read', () => {
     expect(await textOffline(kept)).toBeUndefined();
   });
 
-  it.each(['update', 'delete'] as const)(
-    'shows the %s of a row whose log is lost',
-    async (type) => {
-      const kept = device();
-      // The log was given up on, and the page closed before the next one was read.
-      await kept.open().take('w', 'mine', 7, type);
-      expect(await textOffline(kept)).toBe(type === 'update' ? 'mine' : undefined);
-    },
-  );
-
-  it('is forgotten once the first snapshot has it', async () => {
-    const { kept, page } = await early(['mine', 7, 'insert']);
-    page.stream(at('0_0'), { id: 'a', text: 'theirs, after' }, 7, 8);
-    await settle();
-    expect(page.text()).toBe('theirs, after');
-    expect(kept.taken.size).toBe(0);
-    expect(await textOffline(kept)).toBe('theirs, after');
+  it('leaves it to a row whose place in the log is lost, which may be newer', async () => {
+    const { kept } = await early(['mine', 7]);
+    // Another tab saved it, and then gave up on the log.
+    kept.saved.row = { id: 'a', text: 'newer' };
+    expect(await textOffline(kept)).toBe('newer');
   });
 
   it.each([
@@ -545,6 +533,18 @@ describe('a change that was sent before anything was read', () => {
     expect(kept.taken.size).toBe(2);
   });
 
+  it('does not bring back a row that was deleted since, once the stream says so', async () => {
+    const { kept } = await early(['mine', 7, 'insert']);
+    // Another tab saved that it was made and deleted.
+    kept.saved.position = at('12_0');
+    const page = kept.open();
+    await page.writes.restore();
+    page.stream(at('12_0'), null);
+    await settle();
+    expect(page.text()).toBeUndefined();
+    expect(kept.taken.size).toBe(0);
+  });
+
   it('takes the place of the rows another tab has saved by then', async () => {
     const kept = device();
     kept.saved.row = null;
@@ -579,18 +579,41 @@ describe('a change that was sent before anything was read', () => {
     expect(kept.taken.size).toBe(0);
   });
 
-  it('shows what the server did by itself until the log goes on from the first snapshot', async () => {
+  it('ends with the first snapshot if the server only may have made it', async () => {
     const kept = device();
     const page = kept.open();
     await page.take('w', 'mine', 7, 'update', true);
-    page.stream(at('0_0'), { id: 'a', text: 'old' });
-    await settle();
-    expect(await textOffline(kept)).toBe('mine');
+    page.writes.show('w');
     page.stream(at('11_0'), { id: 'a', text: 'theirs' }, 8);
     await settle();
     expect(page.text()).toBe('theirs');
     expect(kept.taken.size).toBe(0);
   });
+});
+
+it('keeps its place in the log of the saved rows while those of another cannot be saved', async () => {
+  const kept = await closedInBetween();
+  kept.failSaves();
+  const page = kept.open();
+  await page.writes.restore();
+  page.stream(at('0_0', 'other'), { id: 'a', text: 'old' });
+  await settle();
+  expect(page.text()).toBe('mine');
+  expect(await textOffline(kept)).toBe('mine');
+});
+
+it('leaves it to rows further along that its collection starts again from', async () => {
+  const kept = await closedInBetween();
+  const page = kept.open();
+  await page.writes.restore();
+  expect(page.text()).toBe('mine');
+  // Another tab saved it, and a newer edit.
+  Object.assign(kept.saved, { row: { id: 'a', text: 'newer' }, position: at('20_0') });
+  await page.restart();
+  page.stream(at('21_0'), { id: 'a', text: 'newer' }, 9);
+  await settle();
+  expect(page.text()).toBe('newer');
+  expect(kept.taken.size).toBe(0);
 });
 
 it('is still newer than what was saved while it was on its way', async () => {
