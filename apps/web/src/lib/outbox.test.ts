@@ -680,6 +680,22 @@ describe('a server that comes back while the device keeps its connection', {
     },
   );
 
+  it('gets what an earlier page left again although the full device could not store the first try', async () => {
+    await waitLong();
+    vi.clearAllTimers();
+    const { ApiError } = await import('./api');
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    takes().mockRejectedValueOnce(new ApiError(500, 'No'));
+    await open();
+    // It has failed often by now, so its next try is up to 78 seconds away.
+    await pass(80_000);
+    expect(full).toHaveBeenCalled();
+    expect(sent()).toEqual(['Kitchen', 'Kitchen', 'Garden']);
+  });
+
   it('gets a change no more once another tab has deleted the outbox', async () => {
     await waitLong();
     (await import('./localStore')).deleteOutbox(USER);
@@ -833,6 +849,74 @@ describe('a server that comes back while the device keeps its connection', {
     }
     expect(sent()).toEqual(['Kitchen', 'Garden']);
     expect(await stored()).toEqual([]);
+  });
+
+  /**
+   * Has this tab send a write of two changes without the outbox, and take the outbox over while the
+   * first of them is on its way.
+   */
+  async function takesOverWhileSending() {
+    isTaken = true;
+    await open();
+    let answer = () => {};
+    takes().mockImplementationOnce(async () => {
+      await request();
+      return new Promise((resolve) => {
+        answer = () => resolve({ txid: null });
+      });
+    });
+    const { uuidv7 } = await import('uuidv7');
+    const base = { userId: USER, parentId: null, icon: null, color: null };
+    collections
+      .write(() => {
+        for (const name of ['Direct', 'Also direct'])
+          collections.tagsCollection.insert({ ...base, id: uuidv7(), name });
+      })
+      .isPersisted.promise.catch(() => {});
+    await pass(100);
+    expect(sent()).toEqual(['Direct']);
+    isTaken = false;
+    inLine.shift()?.({});
+    await pass(11_000);
+    expect(status.getSyncStatus().sharedTab).toBe(false);
+    return () => answer();
+  }
+
+  it('tries once more although a write sent without the outbox goes on meanwhile', async () => {
+    const answer = await takesOverWhileSending();
+    let lose = () => {};
+    mocks.createTag.mockImplementationOnce(async () => {
+      await request();
+      return new Promise((_, reject) => {
+        lose = () => reject(new TypeError('Failed to fetch'));
+      });
+    });
+    await create('Kitchen');
+    await pass(100);
+    failing.add('compatibility');
+    await check();
+    mocks.createTag.mockImplementationOnce(lost);
+    answer();
+    await pass(100);
+    expect(sent()).toEqual(['Direct', 'Kitchen', 'Also direct']);
+    failing.clear();
+    await check();
+    lose();
+    await pass(100);
+    expect(sent()).toEqual(['Direct', 'Kitchen', 'Also direct', 'Kitchen']);
+  });
+
+  it('still has its change blocked once a write sent without the outbox is through', async () => {
+    const answer = await takesOverWhileSending();
+    const { ApiError } = await import('./api');
+    mocks.createTag.mockRejectedValueOnce(new ApiError(403, 'Forbidden'));
+    await create('Kitchen');
+    await pass(100);
+    expect(status.getSyncStatus().blocked).not.toBeNull();
+    answer();
+    await pass(100);
+    expect(sent()).toEqual(['Direct', 'Kitchen', 'Also direct']);
+    expect(status.getSyncStatus().blocked).not.toBeNull();
   });
 
   it('gets nothing from a tab without the outbox, and all of it once that tab has it', async () => {

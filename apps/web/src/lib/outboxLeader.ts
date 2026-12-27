@@ -260,21 +260,36 @@ export function readOutboxFirst(
 /**
  * Has a write whose failed try the device cannot store, as when it is full, tried again all the same.
  * The library sets the time for that only once it has stored how often the write was tried, and would
- * otherwise leave it, and all that wait behind it, until something else has the outbox send. What is
- * stored stays as it was, which is as good for the next page. Call it once the executor has started.
+ * otherwise leave it, and all that wait behind it, until something else has the outbox send. A page
+ * that opens then finds the write as it was stored before, and sends that. Call it as soon as the
+ * executor is made: a write that an earlier page left is sent while the app still starts.
  */
 export function keepTrying(executor: OfflineExecutor, isSigningOut: () => boolean) {
   // biome-ignore lint/complexity/useLiteralKeys: private.
-  const outbox = executor['outbox'];
-  if (!outbox) return;
+  const load = executor['loadAndReplayTransactions'].bind(executor);
+  let isWrapped = false;
+  // Nothing is sent before this, and the library has made its store by then.
+  // biome-ignore lint/complexity/useLiteralKeys: private.
+  executor['loadAndReplayTransactions'] = () => {
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const outbox = executor['outbox'];
+    if (outbox && !isWrapped) {
+      isWrapped = true;
+      goOnUnstored(outbox, isSigningOut);
+    }
+    return load();
+  };
+}
+
+function goOnUnstored(outbox: NonNullable<OfflineExecutor['outbox']>, isSigningOut: () => boolean) {
   const update = outbox.update.bind(outbox);
-  outbox.update = async (id, changes) => {
+  outbox.update = async (id: string, changes: Partial<OfflineTransaction>) => {
     try {
       await update(id, changes);
     } catch (error) {
       // One that is gone was deleted by a sign-out, and is not sent on (`resumeOutbox`).
       const isGone = await outbox.get(id).then(
-        (kept) => !kept,
+        (kept: OfflineTransaction | null) => !kept,
         () => false,
       );
       if (isGone || isSigningOut()) throw error;

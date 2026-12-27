@@ -291,6 +291,29 @@ describe('client compatibility transport', () => {
       expect(back).toHaveBeenCalledTimes(4);
     });
 
+    it('never over a table that was back before a change got through', async () => {
+      vi.useFakeTimers();
+      const { answers, back, ask } = await listen();
+      (await import('./syncStatus')).addPendingWrite('queued');
+      const { noteWriteDone } = await import('./compatibility');
+      for (let times = 0; times < 2; times += 1) {
+        answers.notes = serverError;
+        await ask(NOTES);
+        answers.notes = works;
+        await ask(NOTES);
+      }
+      expect(back).toHaveBeenCalledOnce();
+      answers.tags = serverError;
+      await ask(TAGS);
+      noteWriteDone();
+      await ask(NOTES);
+      expect(back).toHaveBeenCalledOnce();
+      // One that is still away tells once it is back.
+      answers.tags = works;
+      await ask(TAGS);
+      expect(back).toHaveBeenCalledTimes(2);
+    });
+
     it('never over a table that syncs while another keeps failing', async () => {
       const { answers, back, ask } = await listen();
       answers.tags = noAnswer;

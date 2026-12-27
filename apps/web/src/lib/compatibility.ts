@@ -78,6 +78,8 @@ export function watchWritesSent() {
  */
 export function noteWriteDone() {
   clearTimeout(heldBack);
+  for (const [table, sentBefore] of awayTables)
+    if (sentBefore !== undefined) awayTables.delete(table);
   tableReturnedAt = checkReturnedAt = Number.NEGATIVE_INFINITY;
 }
 

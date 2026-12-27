@@ -483,9 +483,12 @@ async function pushWrites({
   const accepted = new Set<string>();
   let addImplied = () => {};
   const waits: { collection: WritableCollection; txid: number }[] = [];
-  hasSent = () => false;
-  /** Without the outbox, nothing sends it again. This tab may have the outbox by the time it fails. */
+  /**
+   * Without the outbox, nothing sends it again. This tab may have the outbox by the time it fails, and
+   * be sending a change from there, so what is noted of that one is left alone.
+   */
   const isQueued = executor.isOfflineEnabled;
+  if (isQueued) hasSent = () => false;
   /** What is not through yet. */
   let left: PendingMutation[] = [];
   try {
@@ -529,7 +532,7 @@ async function pushWrites({
     // also during a retry after only the first requests reached the server.
     for (const [index, { mutations, request }] of requests.entries()) {
       left = requests.slice(index).flatMap((each) => each.mutations);
-      hasSent = watchWritesSent();
+      if (isQueued) hasSent = watchWritesSent();
       const collection = writableOf(mutations[0]?.collection.id);
       const sentAt = await placeOf(collection);
       const sending = request();
@@ -562,11 +565,10 @@ async function pushWrites({
     const isDiscarded = discarded.has(transaction.id);
     const classified = classifyWriteError(error, isDiscarded);
     // What was sent directly is undone rather than tried again, so it holds nothing up.
-    noteHeldUp(
-      classified instanceof BlockedError && isQueued
-        ? { id: transaction.id, left, accepted }
-        : null,
-    );
+    if (isQueued)
+      noteHeldUp(
+        classified instanceof BlockedError ? { id: transaction.id, left, accepted } : null,
+      );
     addImplied();
     await splitTaken(transaction, taken);
     if (classified instanceof NonRetriableError) {
@@ -583,7 +585,7 @@ async function pushWrites({
     throw classified;
   }
   updateSyncStatus({ offline: false, signedOut: false });
-  noteHeldUp(null);
+  if (isQueued) noteHeldUp(null);
   settlePendingWrite(transaction.id);
   // Out of the outbox now rather than once it streams back: a page that closed in between would
   // send it again at its next start, over anything newer. That page shows it instead. What cannot
@@ -1115,6 +1117,7 @@ readOutboxFirst(executor, () => outboxStorage.open(), {
   restore: restoreTaken,
   shown: () => takenWrites.shown(),
 });
+keepTrying(executor, isSigningOut);
 
 const updateConnection = () => updateSyncStatus({ offline: !onlineDetector.isConnected() });
 updateConnection();
@@ -1128,7 +1131,6 @@ onlineDetector.onConnection(() => {
 
 // Restores the writes an earlier visit left in the outbox, so they show until they sync.
 await executor.waitForInit();
-keepTrying(executor, isSigningOut);
 // A tab without the outbox shows what the server has taken too, before anyone can edit the rows
 // from before that.
 if (!executor.isOfflineEnabled) await restoreTaken();
