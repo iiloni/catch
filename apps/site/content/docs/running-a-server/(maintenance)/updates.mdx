@@ -50,7 +50,7 @@ An update, `docker compose stop` and `docker compose restart` let the server sto
 
 Docker kills a container that takes longer than 10 seconds. In a Compose file of your own, leave `stop_grace_period` out or above that, and start the server with `exec` if you set a `command`.
 
-Do not stop the server while it makes its update backup or migrates. That stop takes 10 seconds and cuts the work off; the next start does it again.
+Do not stop the server while it starts, when it makes its update backup and migrates. That stop takes 10 seconds and cuts the work off; the next start does it again.
 
 ## Update the clients
 

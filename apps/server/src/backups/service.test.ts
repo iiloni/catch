@@ -357,9 +357,27 @@ describe('stopping the server', () => {
     const stopping = schedule.stop();
     look.resolve();
     await stopping;
+    await pause();
     expect(createBackup).not.toHaveBeenCalled();
     expect(writeSchedule).not.toHaveBeenCalled();
+    // Nothing went wrong.
+    expect(logged).not.toHaveBeenCalled();
     logged.mockRestore();
+  });
+
+  it('takes back that the day had its backup when it stops just then', async () => {
+    const written = deferred<void>();
+    vi.mocked(writeSchedule).mockReturnValueOnce(written.promise);
+    // At another time than above: a run is tried once.
+    const state = { ...due, schedule: { ...due.schedule, time: '00:01' } };
+    vi.mocked(readSchedule).mockResolvedValueOnce(state);
+    const schedule = startBackupSchedule();
+    await vi.waitFor(() => expect(writeSchedule).toHaveBeenCalledTimes(1));
+    const stopping = schedule.stop();
+    written.resolve();
+    await stopping;
+    expect(createBackup).not.toHaveBeenCalled();
+    expect(vi.mocked(writeSchedule).mock.lastCall?.[1]).toEqual(state);
   });
 
   it('is not held up without one', async () => {

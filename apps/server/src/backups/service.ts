@@ -19,6 +19,7 @@ import {
   listBackups,
   pruneBackups,
   readSchedule,
+  type ScheduleState,
   writeSchedule,
 } from './store';
 
@@ -192,6 +193,7 @@ export async function saveSchedule(schedule: BackupSchedule, now = new Date()) {
 
 /** Set once the server stops: a backup started then would be cut off, and its day lost. */
 let ending = false;
+const NOT_BEGUN = new BackupError('The server stopped before the backup began.');
 /** The run last tried, for when a directory that cannot be written to cannot keep it either. */
 let attempted = '';
 
@@ -205,12 +207,15 @@ export async function runDueBackup(now = new Date()) {
   // Recorded first, so a backup that fails is reported once rather than retried each minute,
   // and only once the server is claimed, so a manual backup cannot take the day's turn.
   const name = await runBackup('scheduled', includeAttachments, keep, async () => {
-    // It can have waited until now for a look at what a restore left.
-    if (ending) throw new BackupError('The server is stopping. It is made at the next start.');
     // What is wrong with the directory is for the backup itself to say.
-    await writeSchedule(backupConfig.backupsDir, { ...state, lastRunDate: due, ran: true }).catch(
-      () => {},
-    );
+    const note = (next: ScheduleState) =>
+      writeSchedule(backupConfig.backupsDir, next).catch(() => {});
+    // It can have waited until now for a look at what a restore left.
+    if (ending) throw NOT_BEGUN;
+    await note({ ...state, lastRunDate: due, ran: true });
+    if (!ending) return;
+    await note(state);
+    throw NOT_BEGUN;
   });
   console.log(`Scheduled backup saved as ${name}`);
 }
@@ -221,9 +226,10 @@ export function startBackupSchedule() {
     // A restore killed by a restart left its copy of the data only just before this start.
     if (!isBusy()) clearStaleWork(backupConfig.backupsDir).catch(() => {});
     lookForLeftScratch();
-    return runDueBackup().catch((error: unknown) =>
-      console.error('Scheduled backup failed', error),
-    );
+    return runDueBackup().catch((error: unknown) => {
+      // The next start makes it.
+      if (error !== NOT_BEGUN) console.error('Scheduled backup failed', error);
+    });
   };
   looksLeft = LOOKS;
   ending = false;

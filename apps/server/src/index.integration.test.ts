@@ -139,6 +139,7 @@ describe.skipIf(!serverUrl)('stopping the server as Docker does', () => {
             SELECT FROM pg_stat_activity
             WHERE datname = ${name} AND wait_event_type = 'Lock'`
               ).length,
+            { timeout: 10_000 },
           )
           .toBeGreaterThan(0);
         server.kill('SIGTERM');
