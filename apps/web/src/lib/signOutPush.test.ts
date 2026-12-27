@@ -619,6 +619,15 @@ describe('reminders on the phone', () => {
       expect(ringing()).toEqual(['bob', 'ada']);
     });
 
+    it('are not held back for good when the app closes before it has given them back', async () => {
+      await phoneWith(false, bob, ada);
+      await cutBobShort();
+      // The next start got as far as taking the mark off.
+      localStorage.removeItem('catch-account-removed:bob');
+      await start();
+      expect(phone.accounts.bob).toEqual({ held: false });
+    });
+
     it('can be turned on again for an account that is not in use', async () => {
       await phoneWith(false, bob, ada);
       await cutBobShort();
@@ -661,6 +670,13 @@ describe('reminders on the phone', () => {
         expect(phone.rung).toBe(true);
       },
     );
+
+    it('leaves for the sign-in page although the phone does not answer', async () => {
+      await phoneWith(true, ada);
+      vi.spyOn(tab.native.nativeReminders, 'wanted').mockImplementation(never);
+      await leaveToSignIn();
+      expect(listed()).toEqual([]);
+    });
 
     it('are on again for one of several accounts', async () => {
       await phoneWith(true, bob, ada);

@@ -163,10 +163,13 @@ const resolving = new Set<string>();
  * since nobody turned them off.
  */
 async function resolveSignOut(userId: string) {
-  if (resolving.has(userId) || !(isLeaving(userId) || leftPush(userId))) return;
+  const isCutShort = isLeaving(userId) || leftPush(userId);
+  // The phone may still hold reminders back for an account whose marks are gone.
+  if (resolving.has(userId) || !(isCutShort || nativeReminders.available)) return;
   resolving.add(userId);
   try {
     if (!(await signOutSettled(userId))) return;
+    if (!isCutShort) return await nativeReminders.release(userId);
     if (userId === pageUser?.id)
       await resumeOutbox().catch((error: unknown) =>
         console.warn('The changes on this device could not be stored again.', error),
@@ -383,10 +386,9 @@ async function leaveCurrent(user: SignedInUser | null, account: Account | undefi
 /** Leaves for the sign-in page after the session has ended. */
 export function signInAgain() {
   // Keeps the device's notes and outbox: signing in as the same user picks them up again.
-  void pausePush(getSignedInUser()?.id)
-    .catch(() => undefined)
-    .finally(() => {
-      clearAuthToken();
-      window.location.assign('/login');
-    });
+  const paused = pausePush(getSignedInUser()?.id).catch(() => undefined);
+  void Promise.race([paused, after(PHONE_WAIT_MS)]).finally(() => {
+    clearAuthToken();
+    window.location.assign('/login');
+  });
 }

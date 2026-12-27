@@ -179,6 +179,53 @@ public class ReminderAlarmsTest {
     }
 
     @Test
+    public void keepsWhatRangForAnAccountThatIsBackAfterTheLastOneLeft() throws Exception {
+        String time = wall(-2);
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), new JSONArray());
+        sync(alarms(time));
+        ReminderAlarms.clear(context, ACCOUNT, true);
+        ReminderAlarms.clear(context, "bob", false);
+        // Alice has yet to sign in again, and it is still shown.
+        assertNotNull(notifications.getNotification(NOTE.hashCode()));
+        ReminderAlarms.dismiss(context, NOTE);
+
+        enable();
+        sync(alarms(time));
+        assertEquals(0, notifications.size());
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertFalse(ReminderAlarms.preferences(context).contains("rung"));
+    }
+
+    @Test
+    public void keepsASnoozeForAnAccountThatSignsInAgain() throws Exception {
+        sync(alarms(wall(-2)));
+        ReminderAlarms.snooze(context, ACCOUNT, NOTE, "Call the bank", "");
+        ReminderAlarms.clear(context, ACCOUNT, true);
+        enable();
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), new JSONArray());
+        ReminderAlarms.schedule(context);
+        assertEquals(0, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+
+        sync(alarms(wall(-2)));
+        assertEquals(0, notifications.size());
+        assertEquals(1, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertEquals("[]", ReminderAlarms.preferences(context).getString("snoozes", null));
+    }
+
+    @Test
+    public void takesAwayANotificationFromBeforeTheySaidWhoseTheyAre() throws Exception {
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), new JSONArray());
+        sync(alarms(wall(5)));
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        manager.notify(NOTE.hashCode(), new Notification());
+        manager.notify(7, new Notification());
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertNull(notifications.getNotification(NOTE.hashCode()));
+        assertNotNull(notifications.getNotification(7));
+    }
+
+    @Test
     public void notificationsTakeTheColourOfTheChosenAppIcon() throws Exception {
         boolean dev = context.getResources().getBoolean(R.bool.default_dev_icon);
         ReminderAlarms.test(context);

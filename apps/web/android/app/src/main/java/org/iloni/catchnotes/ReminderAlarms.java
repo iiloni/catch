@@ -45,6 +45,9 @@ final class ReminderAlarms {
     /** Set on an account that is signing out: it keeps what it has, and nothing of it rings. */
     static final String HELD = "held";
 
+    /** The accounts whose session ended and that are expected back: what rang for them is kept. */
+    private static final String RETURNING = "returning";
+
     private static final String PREFERENCES = "reminders";
     private static final String CHANNEL = "reminders";
     private static final int SNOOZE_MINUTES = 30;
@@ -118,7 +121,19 @@ final class ReminderAlarms {
             // An object cannot fail to be put.
         }
         saveAccounts(context, accounts);
+        setReturning(context, account, false);
         store(context, account, alarms);
+    }
+
+    private static Set<String> returning(Context context) {
+        return new HashSet<>(preferences(context).getStringSet(RETURNING, new HashSet<>()));
+    }
+
+    private static void setReturning(Context context, String account, boolean returns) {
+        Set<String> accounts = returning(context);
+        if (returns ? accounts.add(account) : accounts.remove(account)) {
+            preferences(context).edit().putStringSet(RETURNING, accounts).apply();
+        }
     }
 
     /**
@@ -465,7 +480,7 @@ final class ReminderAlarms {
     static synchronized void hold(Context context, String account, boolean held) {
         JSONObject accounts = accounts(context);
         JSONObject entry = account == null ? null : accounts.optJSONObject(account);
-        if (entry == null) return;
+        if (entry == null || entry.optBoolean(HELD) == held) return;
         try {
             entry.put(HELD, held);
         } catch (JSONException ignored) {
@@ -479,12 +494,20 @@ final class ReminderAlarms {
      * Signed out: nothing of the account is left to ring or to ask the server with. The
      * other accounts ring on. With nobody left, notifications are off for whoever is next. An
      * account that is `returning` signs in again: the phone still knows what has rung, or a
-     * reminder from before would ring twice, and leaves the notifications it shows.
+     * reminder from before would ring twice, keeps the snoozes the web app has not written, and
+     * leaves the notifications it shows.
      */
     static synchronized void clear(Context context, String account, boolean returning) {
         JSONObject accounts = accounts(context);
-        if (account == null) accounts = new JSONObject();
-        else accounts.remove(account);
+        Set<Integer> shown = notificationIds(accounts.optJSONObject(account == null ? LEGACY : account));
+        shown.addAll(notificationIds(accounts.optJSONObject(LEGACY)));
+        if (account == null) {
+            accounts = new JSONObject();
+            preferences(context).edit().remove(RETURNING).apply();
+        } else {
+            accounts.remove(account);
+            setReturning(context, account, returning);
+        }
         // The unnamed account of an older install is whoever is signing out now.
         accounts.remove(LEGACY);
         JSONArray snoozes = new JSONArray();
@@ -492,28 +515,43 @@ final class ReminderAlarms {
         for (int index = 0; account != null && index < before.length(); index++) {
             JSONObject snooze = before.optJSONObject(index);
             String owner = snooze == null ? "" : snooze.optString(ACCOUNT);
-            if (snooze != null && !owner.isEmpty() && !owner.equals(account)) snoozes.put(snooze);
+            if (snooze != null && !owner.isEmpty() && (returning || !owner.equals(account))) snoozes.put(snooze);
         }
         saveAccounts(context, accounts);
         SharedPreferences.Editor editor = preferences(context).edit().putString("snoozes", snoozes.toString());
         if (accounts.length() == 0) {
             editor.putBoolean("enabled", false);
-            if (!returning) editor.remove("rung").remove("walls");
+            // Kept by note, so it is all or nothing.
+            if (returning(context).isEmpty()) editor.remove("rung").remove("walls");
         }
         editor.apply();
-        if (!returning) dismissAll(context, accounts.length() == 0 ? null : account);
+        if (!returning) dismissAll(context, account, shown);
         schedule(context);
     }
 
-    /** Takes away the notifications of an account, or all of them for none. */
-    private static void dismissAll(Context context, String account) {
+    private static Set<Integer> notificationIds(JSONObject entry) {
+        Set<Integer> shown = new HashSet<>();
+        JSONArray alarms = entry == null ? null : entry.optJSONArray("alarms");
+        for (int index = 0; alarms != null && index < alarms.length(); index++) {
+            JSONObject alarm = alarms.optJSONObject(index);
+            if (alarm != null) shown.add(alarm.optString(NOTE).hashCode());
+        }
+        return shown;
+    }
+
+    /**
+     * Takes away the notifications of an account, or all of them for none. One posted before
+     * they said whose they are is known by its note, among those the account had alarms for.
+     */
+    private static void dismissAll(Context context, String account, Set<Integer> ids) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (account == null) {
             manager.cancelAll();
             return;
         }
         for (StatusBarNotification shown : manager.getActiveNotifications()) {
-            if (account.equals(shown.getNotification().extras.getString(ACCOUNT))) manager.cancel(shown.getId());
+            String owner = shown.getNotification().extras.getString(ACCOUNT, "");
+            if (owner.isEmpty() ? ids.contains(shown.getId()) : owner.equals(account)) manager.cancel(shown.getId());
         }
     }
 }
