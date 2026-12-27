@@ -122,6 +122,25 @@ it('resyncs an upgraded collection without resetting other collections during le
   }
 });
 
+it('reads the notes and another collection of the same version that start together', async () => {
+  useSqlite();
+  const local = await openLocalDatabase('same-version-test');
+  const options = { mode: 'sync-present', schemaVersion: 1 } as const;
+  const start = async (collectionId: string) => {
+    const adapter = local?.persistence.resolvePersistenceForCollection?.({
+      collectionId,
+      ...options,
+    }).adapter;
+    await adapter?.getStreamPosition?.(collectionId);
+    return adapter?.loadSubset(collectionId, {});
+  };
+  try {
+    expect(await Promise.all([start('tags'), start('notes')])).toEqual([[], []]);
+  } finally {
+    await local?.destroy();
+  }
+});
+
 describe('saving rows from several tabs', () => {
   const resume = (handle: string, offset: string, requiresTagState = false) => ({
     kind: 'resume' as const,

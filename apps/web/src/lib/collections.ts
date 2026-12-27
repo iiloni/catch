@@ -398,9 +398,6 @@ export const noteHistoryCollection = createCollection(
   ),
 );
 
-// Controls must stay hydrated even before the viewer opens: queued captures await this shape.
-if (user) noteHistoryCollection.subscribeChanges(() => {}, { includeInitialState: true });
-
 /** Settles once a change the vault's own requests made has synced back, or after a wait. */
 export const awaitVaultSync = (txid: number | null) =>
   txid === null
@@ -1134,6 +1131,14 @@ await executor.waitForInit();
 // A tab without the outbox shows what the server has taken too, before anyone can edit the rows
 // from before that.
 if (!executor.isOfflineEnabled) await restoreTaken();
+
+if (user) {
+  // The device reads one thing at a time, and nearly every page needs these first.
+  notesCollection.startSyncImmediate();
+  // Controls must stay hydrated even before the viewer opens: queued captures await this shape. Not
+  // before the page has what it waited for above.
+  noteHistoryCollection.subscribeChanges(() => {}, { includeInitialState: true });
+}
 
 /**
  * Applies the changes `mutate` makes to the collections optimistically and queues them for
