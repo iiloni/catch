@@ -83,6 +83,16 @@ const keptOffset = (page: Page, text: string) =>
     return (taken ? JSON.parse(taken.value).sent[0].sentAt.offset : null) as string | null;
   }, text);
 
+/** The changes that the device keeps to be sent. */
+const queuedTexts = (page: Page) =>
+  page.evaluate(async () => {
+    const { createOutboxStorage } = await import('/src/lib/localStore.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    const outbox = createOutboxStorage(getSignedInUser().id);
+    const keys = (await outbox.keys()).filter((key) => key.startsWith('tx:'));
+    return (await Promise.all(keys.map((key) => outbox.get(key)))) as (string | null)[];
+  });
+
 test('an edit shows after an offline restart though a slower tab read the log after a faster one', async ({
   page,
 }) => {
@@ -196,7 +206,9 @@ test('a change made while another tab compares its places is kept through a relo
     updateNote([...notesCollection.keys()][0], { content });
   });
   await reloadApp(page);
-  await expect(card(page, 'Bake rye')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  // Not the card: the other tab is in line for the outbox, and may have it by now. This one would
+  // not show what waits there then.
+  expect(await queuedTexts(page)).toContainEqual(expect.stringContaining('Bake rye'));
   // The other tab was still at it as the first one left the page. Otherwise this shows nothing.
   const left = await page.evaluate(() => performance.timeOrigin);
   const compared = await other.evaluate(() => (window as unknown as Comparing).comparison);
