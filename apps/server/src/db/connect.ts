@@ -1,0 +1,217 @@
+import { Socket } from 'node:net';
+import { setImmediate as nextTurn, setTimeout as pause } from 'node:timers/promises';
+import postgres from 'postgres';
+
+/**
+ * Opens connections to Postgres whose loss fails the queries on them, and nothing else. In three
+ * places the `postgres` package does more when a connection is cut:
+ *
+ * - Its own query for the types of arrays, right after it connects, throws where nobody can catch
+ *   it, which would stop the server. It is turned off here.
+ * - So does a query in a transaction whose connection is gone (`endCutTransactions`).
+ * - Until a connection that is gone says so, in the same turn of the event loop, it is still given
+ *   queries. They would be answered with nothing, as if they had been run, or hold the connection up
+ *   for good. The next can also fail with an error that was meant for the last (`holdWhileClosing`).
+ *
+ * So a query cannot send or read an array: pass a list as JSON. Do not use `sql.reserve()`: without
+ * that first query it never answers on a new connection.
+ */
+export function connect(url: string, options: postgres.Options<Record<string, never>> = {}) {
+  const sockets = new Sockets();
+  const sql = postgres(url, {
+    ...options,
+    fetch_types: false,
+    socket: (to: Address) => sockets.open(to),
+  } as postgres.Options<Record<string, never>>) as postgres.Sql;
+  const held = holdWhileClosing(sql, sockets);
+  endCutTransactions(sql, sockets);
+  return held;
+}
+
+type Address = { host: string[]; port: number[]; path: string | false };
+
+/** The connections' sockets, to tell when one is gone that the package still takes for open. */
+class Sockets {
+  private readonly all = new Set<Socket>();
+  private opened = 0;
+
+  /** As the package does it. It goes on at once, and what it writes waits until this is connected. */
+  open({ host, port, path }: Address) {
+    const socket = new Socket();
+    const at = this.opened++ % port.length;
+    this.all.add(socket);
+    // Not a listener: for TLS, the package takes them all away.
+    const emit = socket.emit.bind(socket) as (event: string, ...args: unknown[]) => boolean;
+    socket.emit = (event: string, ...args: unknown[]) => {
+      if (event === 'close') this.all.delete(socket);
+      return emit(event, ...args);
+    };
+    // Postgres never closes only its own side. What is written after that would reach nobody.
+    socket.once('end', () => socket.destroy());
+    // The package reads these for the name in a certificate, and in what it says went wrong.
+    Object.assign(socket, { host: host[at], port: port[at] });
+    // Not before the package listens to it, which it does within this turn of the event loop.
+    setImmediate(() => {
+      if (socket.destroyed) return;
+      if (path) socket.connect(path);
+      else socket.connect(port[at]!, host[at]!);
+    });
+    return socket;
+  }
+
+  get closing() {
+    return [...this.all].some((socket) => socket.destroyed);
+  }
+
+  /** Resolves once those that are gone have said so. That takes until the end of a turn. */
+  async closed() {
+    // From a timer, for the reason given in `endCutTransactions`.
+    while (this.closing) await nextTurn().then(() => pause(0));
+  }
+}
+
+/**
+ * Whether this says how the last query on a connection went, before that was cut. The package keeps
+ * the last error that nothing followed, and fails the first query with it once it has connected
+ * again. What Postgres turns a new connection away with is `FATAL` too, but never one of these.
+ */
+const isLeftOver = (error: unknown, query: Query) =>
+  query.state === null &&
+  error instanceof postgres.PostgresError &&
+  (error.severity !== 'FATAL' || /^57P0[12]$/.test(error.code));
+
+/**
+ * Has a query wait while a connection closes, which it could be given to, and sends it after all when
+ * it fails for another before it was sent.
+ */
+function holdWhileClosing(sql: postgres.Sql, sockets: Sockets) {
+  const held = <Result>(asked: Result) => {
+    if (!(asked instanceof Promise)) return asked;
+    const query = asked as unknown as Query;
+    const { handler, reject } = query;
+    const send = () =>
+      sockets.closing ? void sockets.closed().then(() => handler(query)) : handler(query);
+    query.handler = send;
+    query.reject = (error) => (isLeftOver(error, query) ? send() : reject(error));
+    return asked;
+  };
+  const unsafe = sql.unsafe.bind(sql);
+  // The package's `begin` asks through this too.
+  sql.unsafe = ((...args: Parameters<typeof unsafe>) => held(unsafe(...args))) as typeof unsafe;
+  return new Proxy(sql, {
+    apply: (target, self, args) =>
+      held(Reflect.apply(target as unknown as () => unknown, self, args)),
+  });
+}
+
+/**
+ * What the package's queries have besides being promises. It sends one by calling its `handler`, and
+ * its `state` says on which connection once it has.
+ */
+type Query = {
+  handler: (query: Query) => unknown;
+  reject: (error: unknown) => void;
+  state: unknown;
+};
+type Transaction = postgres.TransactionSql;
+type Run = (tx: Transaction) => unknown;
+
+/**
+ * Sends nothing more in a transaction once its connection is gone. The package would, be it only
+ * the `rollback` after a query that failed for that very reason, and then writes to a socket that
+ * is no longer there. `begin` itself fails as soon as the connection closes, whatever the
+ * transaction does, so one that has nothing left to roll back can be left unanswered.
+ */
+function endCutTransactions(sql: postgres.Sql, sockets: Sockets) {
+  const begin = sql.begin.bind(sql) as (...args: unknown[]) => Promise<unknown>;
+
+  sql.begin = ((...args: unknown[]) => {
+    let cut: { error: unknown } | undefined;
+    /** Set while it is open whether a query failed because the connection is gone. */
+    let doubt: Promise<void> | undefined;
+
+    // A query can fail a moment before its connection counts as closed: that is known after the
+    // turn of the event loop that is under way, and the end of the next. What comes then has to come
+    // from a timer. The package sends with `setImmediate`, and a query from one would wait for the
+    // next turn. A connection that closes before that never sends again, not even once it is back.
+    const failed = () => {
+      doubt ??= nextTurn()
+        .then(() => nextTurn())
+        .then(() => pause(0))
+        .then(() => sockets.closed())
+        .then(() => {
+          doubt = undefined;
+        });
+    };
+
+    /** Has a query sent only while the connection is there. */
+    const watched = <Result>(asked: Result) => {
+      // Not a query, but a name or a list to put in one.
+      if (!(asked instanceof Promise)) return asked;
+      const query = asked as unknown as Query;
+      const { handler, reject } = query;
+      query.reject = (error) => {
+        failed();
+        reject(error);
+      };
+      const send = () => (cut ? reject(cut.error) : handler(query));
+      query.handler = () => {
+        // Gone while the transaction was busy elsewhere, and no query has failed to say so.
+        if (sockets.closing) failed();
+        return doubt ? void doubt.then(send) : send();
+      };
+      return asked;
+    };
+
+    const guarded = (tx: Transaction) => {
+      const savepoint = tx.savepoint as (...args: unknown[]) => Promise<unknown>;
+      const own: Partial<Record<PropertyKey, unknown>> = {
+        unsafe: (...args: Parameters<Transaction['unsafe']>) => watched(tx.unsafe(...args)),
+        savepoint: async (...args: unknown[]) => {
+          const run = args.pop() as Run;
+          if (sockets.closing) failed();
+          await doubt;
+          if (cut) throw cut.error;
+          const nested = savepoint(...args, (inner: Transaction) => attempt(run, inner));
+          // The package's own queries for it can be what the lost connection fails.
+          nested.catch(failed);
+          // Its own end is left unanswered after a cut, and the transaction may have to clean up.
+          return Promise.race([nested, lost]);
+        },
+      };
+      return new Proxy(tx, {
+        apply: (target, self, args) =>
+          watched(Reflect.apply(target as unknown as () => unknown, self, args)),
+        get: (target, key) => own[key] ?? Reflect.get(target, key),
+      });
+    };
+
+    const attempt = async (run: Run, tx: Transaction) => {
+      try {
+        const result = run(guarded(tx));
+        return await (Array.isArray(result) ? Promise.all(result) : result);
+      } catch (error) {
+        failed();
+        throw error;
+      } finally {
+        if (sockets.closing) failed();
+        await doubt;
+        // What the package would do next is send `commit` or `rollback`.
+        if (cut) await new Promise(() => {});
+      }
+    };
+
+    const run = args.pop() as Run;
+    const transaction = begin(...args, (tx: Transaction) => attempt(run, tx));
+    // While `run` is still under way, only a lost connection ends the transaction.
+    const lost = transaction.then(
+      () => new Promise<never>(() => {}),
+      (error: unknown) => {
+        cut = { error };
+        throw error;
+      },
+    );
+    lost.catch(() => {});
+    return transaction;
+  }) as typeof sql.begin;
+}
