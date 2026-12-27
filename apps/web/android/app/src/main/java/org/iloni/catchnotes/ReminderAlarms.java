@@ -524,7 +524,8 @@ final class ReminderAlarms {
             // Kept by note, so it is all or nothing.
             if (returning(context).isEmpty()) editor.remove("rung").remove("walls");
         }
-        editor.apply();
+        // On disk before the web app forgets the account: after that, nobody would clear it again.
+        editor.commit();
         if (!returning) dismissAll(context, account, shown);
         schedule(context);
     }
