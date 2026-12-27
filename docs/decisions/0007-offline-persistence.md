@@ -275,12 +275,18 @@ random, so devices do not all return at once. A server that is still away gets n
   on, tables wake it every 30 seconds at most.
 - Nor does the check wake it more often than that, for a server that comes and goes. A return too soon
   after the last counts once the 30 seconds are over, if the server is still there. Only a return while
-  changes waited starts either limit, or one lost request could delay what is sent after an outage.
+  changes waited starts either limit, and the outbox being done with a change ends both, with a return
+  that waits to count. Otherwise an earlier return could delay what is sent after the next outage.
 - That does not make the other tables try again, for the same reason. The check does so itself, once.
 - It does not say that the device is online: a change that gets through does.
 - Only the tab with the outbox sends, in order. What a try has sent as the server comes back may have
-  left before that, so if the try fails there is one more at once, also when the device could not store
-  that it failed. A try whose own check found the server back has sent nothing yet, and gets no second.
+  left before that, so if the try fails there is one more of the same change at once. One that left
+  after the return gets no second try, also when that return counts only later. Nor does a change whose
+  own check found the server back, which has not left yet.
+- A device that is full, or whose storage fails, may be unable to store that a try failed. The change is
+  tried again all the same, after the same wait (`keepTrying` in `lib/outboxLeader.ts`): the library
+  would set no time for it, and it would hold up all that wait behind it. Nor does the outbox stop when a
+  change that is done cannot be removed. If that is still stored, the next page sends it once more.
 - Nothing is woken while the account is signing out, which deletes what waits. If that is cut short,
   the outbox tries again as the tab finds out (`resumeOutbox`).
 

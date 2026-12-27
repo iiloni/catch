@@ -62,7 +62,7 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
 - Bump a collection's `schemaVersion` in `collections.ts` whenever the columns its shape syncs
   change, or devices keep reading rows of the old shape from their local database.
 - TanStack DB is pre-1.0. Keep its usage inside `src/lib/collections.ts`, `src/lib/localStore.ts`,
-  `src/lib/outboxLeader.ts` (which wraps two private methods of the outbox library),
+  `src/lib/outboxLeader.ts` (which wraps private methods of the outbox library),
   `src/lib/takenWrites.ts` and `src/lib/shapeLog.ts` (which draw over its synced rows and wrap its
   sync) and route files so upgrades stay contained.
 - Tabs take turns with the database's files, a burst of statements at a time (ADR 0007). An upgrade of
@@ -73,9 +73,11 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
   itself may call `tryAgainSoon`: a table that syncs must not hurry one that keeps failing.
 - `onServerBack` (`lib/compatibility.ts`) ends the outbox's wait. Call it only for a return: the check
   works after it had not, or a table that had itself failed gets through, and for each of the two every
-  30 seconds at most. Anything more would have a blocked change sent in a loop. It must not lead to
-  `tryAgainSoon` or to `offline: false`: listen with `onConnection` (`lib/localStore.ts`) for those.
-  `e2e/serverReturn.spec.ts` checks it.
+  30 seconds at most while nothing gets through. Anything more would have a change that cannot get
+  through sent in a loop. `noteWriteDone` ends the 30 seconds: call it only as the outbox goes on to its
+  next change, which it also does when the device cannot store how a try went (`keepTrying`). A return
+  must not lead to `tryAgainSoon` or to `offline: false`: listen with `onConnection`
+  (`lib/localStore.ts`) for those. `e2e/serverReturn.spec.ts` checks it.
 - Every tab streams and saves rows by itself. `saveInOrder` (`localStore.ts`) keeps the saved rows
   those of the offset saved with them, which the taken writes rely on (ADR 0007). It marks that offset
   (`gapless`); one without a valid mark is not resumed from but downloaded anew. It needs every

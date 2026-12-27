@@ -81,7 +81,7 @@ import {
 } from './attachmentFiles';
 import { getAuthToken, resolveSignedInUser } from './auth';
 import { BlockedError, describeWrite, madeAnew, ownAnswer, withoutGone } from './blockedWrites';
-import { CompatibilityError, onServerBack, watchWritesSent } from './compatibility';
+import { CompatibilityError, noteWriteDone, onServerBack, watchWritesSent } from './compatibility';
 import {
   historyOriginId,
   historyUploaded,
@@ -109,6 +109,7 @@ import {
   dropDependants,
   dropRefused,
   keepTaken,
+  keepTrying,
   OutboxLeader,
   queuedWrites,
   readOutboxFirst,
@@ -482,9 +483,12 @@ async function pushWrites({
   const accepted = new Set<string>();
   let addImplied = () => {};
   const waits: { collection: WritableCollection; txid: number }[] = [];
-  hasSent = watchWritesSent();
-  /** Without the outbox, nothing sends it again. This tab may have the outbox by the time it fails. */
+  /**
+   * Without the outbox, nothing sends it again. This tab may have the outbox by the time it fails, and
+   * be sending a change from there, so what is noted of that one is left alone.
+   */
   const isQueued = executor.isOfflineEnabled;
+  if (isQueued) hasSent = () => false;
   /** What is not through yet. */
   let left: PendingMutation[] = [];
   try {
@@ -528,6 +532,7 @@ async function pushWrites({
     // also during a retry after only the first requests reached the server.
     for (const [index, { mutations, request }] of requests.entries()) {
       left = requests.slice(index).flatMap((each) => each.mutations);
+      if (isQueued) hasSent = watchWritesSent();
       const collection = writableOf(mutations[0]?.collection.id);
       const sentAt = await placeOf(collection);
       const sending = request();
@@ -560,11 +565,10 @@ async function pushWrites({
     const isDiscarded = discarded.has(transaction.id);
     const classified = classifyWriteError(error, isDiscarded);
     // What was sent directly is undone rather than tried again, so it holds nothing up.
-    noteHeldUp(
-      classified instanceof BlockedError && isQueued
-        ? { id: transaction.id, left, accepted }
-        : null,
-    );
+    if (isQueued)
+      noteHeldUp(
+        classified instanceof BlockedError ? { id: transaction.id, left, accepted } : null,
+      );
     addImplied();
     await splitTaken(transaction, taken);
     if (classified instanceof NonRetriableError) {
@@ -576,11 +580,12 @@ async function pushWrites({
           console.warn('What followed a discarded change could not be discarded.', problem),
         );
       settlePendingWrite(transaction.id);
+      if (isQueued) noteWriteDone();
     }
     throw classified;
   }
   updateSyncStatus({ offline: false, signedOut: false });
-  noteHeldUp(null);
+  if (isQueued) noteHeldUp(null);
   settlePendingWrite(transaction.id);
   // Out of the outbox now rather than once it streams back: a page that closed in between would
   // send it again at its next start, over anything newer. That page shows it instead. What cannot
@@ -594,6 +599,8 @@ async function pushWrites({
     ),
   );
   takenWrites.show(transaction.id);
+  // Not before: the next is sent only now, and the server can have come and gone in the meantime.
+  if (isQueued) noteWriteDone();
 }
 
 /** Keeps what the server has of a write that failed as taken, and leaves the rest of it queued. */
@@ -923,7 +930,7 @@ function serverReason(body: string) {
   }
 }
 
-/** Whether the outbox's last try has sent anything. */
+/** Whether the outbox's last try had sent the change it is at when the server was last back. */
 let hasSent = () => false;
 
 /** Has the outbox try once more after the try under way, if that fails. */
@@ -931,7 +938,7 @@ async function tryOnceMore() {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to send before the wait is over.
   const sender = executor['executor'];
   const [trying] = queuedWrites(executor);
-  // One that the device could not store as failed has set no time for its next try either.
+  // One that found the outbox gone has set no time for its next try either.
   await sender?.executeAll().catch(() => {});
   // The ones after it are first sent once it is through, to a server that is back.
   if (isSigningOut() || queuedWrites(executor)[0]?.id !== trying?.id) return;
@@ -1060,9 +1067,9 @@ if (user && isSigningOut() && !(await isSigningOutNow(user.id)))
     new Promise((resolve) => setTimeout(resolve, LEFT_SIGN_OUT_MS)),
   ]);
 
-// What a try has sent as the server comes back may have left before that, and fail. A try whose own
-// check found the server back has yet to send anything, and needs no second. Nor does the one that
-// the detector starts, so this comes before it.
+// What a try has sent as the server comes back may have left before that, and fail. A change whose own
+// check found the server back has yet to leave, and needs no second try. Nor does the one that the
+// detector starts, so this comes before it.
 onServerBack(() => {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to learn of it.
   const isTrying = Boolean(executor['executor']?.getRunningCount());
@@ -1110,6 +1117,7 @@ readOutboxFirst(executor, () => outboxStorage.open(), {
   restore: restoreTaken,
   shown: () => takenWrites.shown(),
 });
+keepTrying(executor, isSigningOut);
 
 const updateConnection = () => updateSyncStatus({ offline: !onlineDetector.isConnected() });
 updateConnection();
