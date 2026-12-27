@@ -7,6 +7,7 @@ import {
   RectangleEllipsis,
   Timer,
   Trash2,
+  TriangleAlert,
 } from 'lucide-react';
 import { type FormEvent, useId, useState } from 'react';
 import { toast } from 'sonner';
@@ -30,6 +31,7 @@ import {
 import { haptics } from '@/lib/haptics';
 import {
   changeVaultPassword,
+  deleteLeftKey,
   deleteVault,
   enableVaultBiometrics,
   enterVault,
@@ -40,6 +42,7 @@ import {
   setVaultPin,
   useVault,
   vaultBiometrics,
+  vaultKeyLeft,
   vaultNotes,
   vaultPin,
   vaultRemembered,
@@ -59,6 +62,7 @@ const DIALOG =
 export function VaultSettings() {
   const status = useVault();
   const remembered = vaultRemembered.use();
+  const keyLeft = vaultKeyLeft.use();
   const pin = vaultPin.use();
   const biometrics = vaultBiometrics.use();
   const availability = useBiometricAvailability();
@@ -140,6 +144,24 @@ export function VaultSettings() {
             {unlocked ? 'Lock now' : 'Unlock'}
           </Button>
         </SettingsRow>
+        {keyLeft && (
+          <SettingsRow
+            icon={TriangleAlert}
+            label="Could not delete the vault's key"
+            description={<span className="whitespace-normal">It may still be on this device</span>}
+          >
+            <Button
+              variant="outline"
+              className="h-11 rounded-full"
+              onClick={() => {
+                haptics.toggle();
+                void deleteLeftKey();
+              }}
+            >
+              Try again
+            </Button>
+          </SettingsRow>
+        )}
         <SettingsRow
           icon={Timer}
           label="Lock automatically"

@@ -3,6 +3,7 @@ import {
   APP_LOAD_TIMEOUT,
   card,
   caretToEnd,
+  openApp,
   openNote,
   reloadApp,
   seedNotes,
@@ -100,4 +101,95 @@ test('text typed in a vault note right before a reload is kept', async ({ page, 
   await expect(page.getByText('Locker by the stairs').first()).toBeVisible({
     timeout: APP_LOAD_TIMEOUT,
   });
+});
+
+/** Whether this device still has a key that opens the vault by itself. */
+const opensByItself = (page: Page) =>
+  page.evaluate(async () => {
+    const { loadVaultKey } = await import('/src/lib/vaultKeyStore.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    return (await loadVaultKey(getSignedInUser().id)) !== null;
+  });
+
+async function rememberedVault(page: Page) {
+  await signUp(page);
+  await page.evaluate(async () => {
+    const { createVault } = await import('/src/lib/vault.ts');
+    await createVault('correct horse battery', true);
+  });
+  await openApp(page, '/settings/vault');
+  await expect(page.getByRole('button', { name: 'Lock now' })).toBeVisible();
+  expect(await opensByItself(page)).toBe(true);
+}
+
+for (const { when, atOnce } of [
+  { when: 'right before a reload', atOnce: false },
+  // Before the device has even opened the database that the key is in.
+  { when: 'in the same moment as a reload', atOnce: true },
+])
+  test(`a remembered vault locked ${when} stays locked`, async ({ page, isMobile }) => {
+    test.skip(isMobile, 'What the device stores does not depend on the layout.');
+    await rememberedVault(page);
+    await page.evaluate(keepBusy);
+    const reloaded = page.waitForEvent('load');
+    await page
+      .getByRole('button', { name: 'Lock now' })
+      .evaluate((button: HTMLButtonElement, atOnce) => {
+        button.click();
+        if (atOnce) window.location.reload();
+      }, atOnce);
+    if (atOnce) await reloaded;
+    else await reloadApp(page);
+    await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible({
+      timeout: APP_LOAD_TIMEOUT,
+    });
+    await expect.poll(() => opensByItself(page)).toBe(false);
+    // Only this visit's lock is undone by the password: the vault is not locked for good.
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+    const gate = page.getByRole('dialog', { name: 'Vault' });
+    await gate.getByLabel('Vault password').fill('correct horse battery');
+    await gate.getByRole('switch', { name: 'Remember on this device' }).click();
+    await gate.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Lock now' })).toBeVisible();
+    await expect(gate).toBeHidden();
+    await reloadApp(page);
+    await expect(page.getByRole('button', { name: 'Lock now' })).toBeVisible();
+  });
+
+test('a vault key the device cannot delete is reported, and does not open the vault again', async ({
+  page,
+}) => {
+  await rememberedVault(page);
+  // As a failing device, across reloads, until the test has it work again.
+  await page.addInitScript(() => {
+    const remove = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (key) {
+      if (this.transaction.db.name.startsWith('catch-vault-') && !('deviceWorks' in window))
+        throw new DOMException('The device failed.', 'UnknownError');
+      return remove.call(this, key);
+    };
+  });
+  await reloadApp(page);
+  await page.getByRole('button', { name: 'Lock now' }).click();
+  await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
+  await expect(
+    page.getByText('The vault is locked, but its key may still be on this device.'),
+  ).toBeVisible();
+  await expect(page.getByText('It may still be on this device', { exact: true })).toBeVisible();
+  expect(await opensByItself(page)).toBe(true);
+
+  // Neither this tab nor a new one opens the vault with the key that is left.
+  await reloadApp(page);
+  await expect(page.getByText('It may still be on this device', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
+  const other = await page.context().newPage();
+  await openApp(other, '/settings/vault');
+  await expect(other.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
+  await other.close();
+
+  await page.evaluate(() => Object.assign(window, { deviceWorks: true }));
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.getByText('Vault key deleted from this device')).toBeVisible();
+  await expect(page.getByText('It may still be on this device', { exact: true })).toHaveCount(0);
+  expect(await opensByItself(page)).toBe(false);
 });

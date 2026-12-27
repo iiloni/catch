@@ -11,6 +11,7 @@ import type {
 } from '@catch/shared';
 import { canonicalHistory, historyReading } from '@catch/shared';
 import { useEffect } from 'react';
+import { toast } from 'sonner';
 import { ApiError, api } from './api';
 import { hideFromAppSwitcher } from './appSwitcher';
 import { closeSealedFiles, setSealedFiles } from './attachmentFiles';
@@ -57,6 +58,7 @@ import {
   forgetVaultDevice,
   forgetVaultKey,
   forgetVaultPin,
+  isMarkedLocked,
   type KeptVaultPin,
   keepVaultBiometric,
   keepVaultPin,
@@ -98,6 +100,11 @@ export const vaultNotes = createStore<readonly Note[]>([]);
 export const vaultUnreadable = createStore(0);
 /** Whether this device keeps the key, so the vault opens without its password. */
 export const vaultRemembered = createStore(false);
+/**
+ * Whether this device was to forget the key it remembered and could not delete it. The app does not
+ * open the vault with that key again, but it is still there for someone else to find.
+ */
+export const vaultKeyLeft = createStore(false);
 /**
  * The PIN this device opens the vault with in place of its password, if it has one: how many
  * digits it has and how many more wrong ones it takes before the device forgets it.
@@ -242,25 +249,34 @@ function publish(next: ReadonlyMap<string, Entry>, unreadable = vaultUnreadable.
   );
 }
 
-/**
- * Locks: forgets the key and the notes it opened. The device forgets the key it remembers;
- * a PIN set here stays for the next unlock, unless the vault it opens is gone (`everything`).
- */
 let dropping: Promise<void> | null = null;
-function dropKey(forget: 'remembered' | 'everything' = 'remembered'): Promise<void> {
+/** Locks: forgets the key and the notes it opened, once a save under way is finished. */
+function dropKey(): Promise<void> {
   dropping ??= dropKeyNow().finally(() => {
     dropping = null;
   });
-  return dropping.then(() => forgetOnDevice(forget));
+  return dropping;
 }
-async function forgetOnDevice(forget: 'remembered' | 'everything') {
+
+/** Locks a vault that is gone: the device forgets every way it had to open it. */
+async function dropVault() {
   const id = userId();
-  if (!id) return;
-  if (forget === 'remembered') return forgetVaultKey(id);
+  const forgotten = id ? forgetVaultDevice(id) : undefined;
+  await dropKey();
   clearPin();
   clearBiometrics();
-  await forgetVaultDevice(id);
+  // A key the device fails to delete opens nothing any longer.
+  vaultKeyLeft.set(false);
+  await forgotten;
 }
+
+/** Has the device forget the key it remembered, and notes when it could not. */
+async function forgetRemembered(id: string) {
+  const gone = await forgetVaultKey(id, { remembered: vaultRemembered.get() });
+  vaultKeyLeft.set(!gone);
+  return gone;
+}
+
 async function dropKeyNow() {
   // A save that fails must not leave the vault open: its owner reports it, and the key goes.
   if (key)
@@ -293,7 +309,7 @@ function refreshStatus() {
     // Until the first sync, no row may only mean this device has not heard of the vault.
     const known = vaultCollection.isReady() && !(key && keyVault === awaitingRow);
     // Deleted on another device.
-    if (key && known) void dropKey('everything');
+    if (key && known) void dropVault();
     const id = userId();
     if (known && id) {
       localStorage.removeItem(vaultSeenKey(id));
@@ -307,7 +323,7 @@ function refreshStatus() {
   localStorage.setItem(vaultSeenKey(vault.userId), 'true');
   // Deleted and set up again on another device: this key opens none of the new vault.
   const identity = vaultIdentity(vault);
-  if (key && keyVault !== identity) void dropKey('everything');
+  if (key && keyVault !== identity) void dropVault();
   else {
     if (pinVault && pinVault !== identity) void dropPin(vault.userId);
     if (biometricVault && biometricVault !== identity) void dropBiometrics(vault.userId);
@@ -410,14 +426,31 @@ function lockIfIdle() {
 async function setRemembered(remember: boolean) {
   const id = userId();
   if (!id) return;
-  if (remember && key && keyVault) {
-    // A vault that stays open has nothing for a PIN or a fingerprint to open. First, so one
-    // the device fails to forget leaves the vault as it was.
-    await forgetPin(id);
-    await forgetBiometrics(id);
-    await rememberVaultKey(id, { ...(await sealForDevice(key)), vault: keyVault });
-  } else await forgetVaultKey(id);
-  vaultRemembered.set(remember && key !== null);
+  const current = key;
+  if (!remember || !current || !keyVault) {
+    if (vaultRemembered.get()) await stopRemembering(id);
+    // Unlocked without remembering it. A key left from before is noted, and the unlocking stands.
+    else await forgetRemembered(id);
+    return;
+  }
+  const vault = keyVault;
+  // A vault that stays open has nothing for a PIN or a fingerprint to open. First, so one
+  // the device fails to forget leaves the vault as it was.
+  await forgetPin(id);
+  await forgetBiometrics(id);
+  const sealed = await sealForDevice(current);
+  // Locked meanwhile, and the device has been told to forget the key: storing it now would undo that.
+  if (key !== current || dropping) return;
+  await rememberVaultKey(id, { ...sealed, vault });
+  vaultKeyLeft.set(false);
+  vaultRemembered.set(key === current);
+}
+
+/** Throws, leaving the vault remembered, when the device could not delete the key. */
+async function stopRemembering(id: string) {
+  if (!(await forgetVaultKey(id, { remembered: true, orStay: true })))
+    throw new VaultError("This device could not delete the vault's key. Try again.");
+  vaultRemembered.set(false);
 }
 
 function clearPin() {
@@ -568,6 +601,11 @@ export function startVault() {
 async function restoreKey() {
   const id = userId();
   if (!id || key) return;
+  // Locked, and the page went before the device had deleted the key, or it could not.
+  if (isMarkedLocked(id)) {
+    await forgetRemembered(id);
+    return;
+  }
   const kept = await loadVaultKey(id);
   if (!kept || key) return;
   const vault = vaultRow();
@@ -576,9 +614,11 @@ async function restoreKey() {
       ? null
       : await openFromDevice(kept.deviceKey, kept.sealed);
   if (!raw || key) {
-    if (!raw) await forgetVaultKey(id);
+    if (!raw) await forgetVaultKey(id, { remembered: false });
     return;
   }
+  // Locked in another tab while this one read the key.
+  if (isMarkedLocked(id)) return;
   await adoptKey(raw, { recoveryKey: kept.vault });
   vaultRemembered.set(true);
 }
@@ -698,11 +738,35 @@ async function resealVault(id: string, vault: Vault, raw: Bytes, password: strin
 
 /**
  * Locks the vault and has this device forget the key it remembers. A PIN or fingerprint set
- * here stays.
+ * here stays. The page shows the vault as locked without waiting for the device, and says so
+ * if the key could not be deleted.
  */
 export async function lockVault() {
+  const id = userId();
+  // Asked for first: a reload while a save is finishing must not open the vault again.
+  const forgotten = id ? forgetRemembered(id) : true;
   await dropKey();
   refreshStatus();
+  if (!(await forgotten)) reportKeyLeft();
+}
+
+const reportKeyLeft = () =>
+  toast.error("Could not delete the vault's key", {
+    // One at a time, however often it fails.
+    id: 'vault-key-left',
+    description: key
+      ? 'It may still be on this device.'
+      : 'The vault is locked, but its key may still be on this device.',
+    duration: 10_000,
+    action: { label: 'Try again', onClick: () => void deleteLeftKey() },
+  });
+
+/** Tries again to delete a key the device could not delete as the vault locked. */
+export async function deleteLeftKey() {
+  const id = userId();
+  if (!id || !vaultKeyLeft.get()) return;
+  if (await forgetRemembered(id)) toast.success('Vault key deleted from this device');
+  else reportKeyLeft();
 }
 
 /**
@@ -723,13 +787,11 @@ export async function setVaultPin(pin: string) {
   const raw = current.slice();
   try {
     const sealed = await sealUnderPin(id, raw, pin);
+    // First: with a remembered key left behind, the vault would open without asking for the PIN.
+    if (vaultRemembered.get()) await stopRemembering(id);
     await keepVaultPin(id, { ...sealed, vault, length: pin.length, failures: 0 });
   } finally {
     raw.fill(0);
-  }
-  if (vaultRemembered.get()) {
-    await forgetVaultKey(id);
-    vaultRemembered.set(false);
   }
   pinVault = vault;
   vaultPin.set({ length: pin.length, left: PIN_ATTEMPTS });
@@ -816,14 +878,12 @@ export async function enableVaultBiometrics(prompt: BiometricPromptText) {
     raw.fill(0);
   }
   try {
+    // First, as for a PIN.
+    if (vaultRemembered.get()) await stopRemembering(id);
     await keepVaultBiometric(id, { ...sealed, vault });
   } catch (error) {
     await forgetBiometricKey(id).catch(() => {});
     throw error;
-  }
-  if (vaultRemembered.get()) {
-    await forgetVaultKey(id);
-    vaultRemembered.set(false);
   }
   biometricVault = vault;
   vaultBiometrics.set(true);
@@ -905,7 +965,7 @@ export async function deleteVault() {
   } catch (error) {
     throw requestFailure(error);
   }
-  await dropKey('everything');
+  await dropVault();
   refreshStatus();
 }
 
