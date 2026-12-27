@@ -16,8 +16,8 @@ type Message = {
   headers: { control?: string; lsn?: string; op_position?: number };
 };
 
-/** Where a tab leaves how its comparison ended. */
-type Comparing = { comparison: Promise<string> };
+/** Where a tab leaves when its comparison ended. */
+type Comparing = { comparison: Promise<number> };
 
 const heading = (title: string) => [{ type: 'heading', props: { level: 3 }, content: title }];
 
@@ -175,7 +175,7 @@ test('a change made while another tab compares its places is kept through a relo
     await taken.take('compared', 'made up');
     (window as unknown as Comparing).comparison = taken
       .revise('compared', (value: string) => value)
-      .then(() => 'compared');
+      .then(() => Date.now());
     const { get } = IDBObjectStore.prototype;
     await new Promise<void>((resolve) => {
       IDBObjectStore.prototype.get = function (...asked) {
@@ -197,6 +197,8 @@ test('a change made while another tab compares its places is kept through a relo
   });
   await reloadApp(page);
   await expect(card(page, 'Bake rye')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
-  // The other tab was still at it as the change was made, and then finished.
-  expect(await other.evaluate(() => (window as unknown as Comparing).comparison)).toBe('compared');
+  // The other tab was still at it as the first one left the page. Otherwise this shows nothing.
+  const left = await page.evaluate(() => performance.timeOrigin);
+  const compared = await other.evaluate(() => (window as unknown as Comparing).comparison);
+  expect(compared).toBeGreaterThan(left);
 });

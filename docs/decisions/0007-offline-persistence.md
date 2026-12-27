@@ -208,7 +208,7 @@ tag leaving its notes, may not happen there, so it shows only until the stream g
 Tabs that follow the same write share its record, and each reads the log at its own speed. So a tab
 that has read on compares its place with the one that is kept, change by change (`revise` in
 `lib/localStore.ts`), and a record that another tab has forgotten stays gone. The tabs take turns with a
-Web Lock, which no change waits for. Every place a tab has is right, so the choice cannot put the
+Web Lock for each record, which no change waits for. Every place a tab has is right, so the choice cannot put the
 write over something newer. It decides whether a page that opens offline can show the write.
 
 - In one log the later place wins, as the saved rows may be that far along.
@@ -378,7 +378,8 @@ stop waiting once the device's copy has something to show, or when offline
   them are right again once the device syncs. The same goes for a change that several tabs follow while
   one runs a build from before places were compared, as that one still sets the place back. It also goes
   for one that a page forgot as it opened, between another tab's save of the rows and of its place: that
-  tab does not bring the record back, since it cannot tell why it is gone. An older build neither sends nor loses taken writes,
+  tab does not bring the record back, since it cannot tell why it is gone. And it goes for one whose tab
+  closes while another that is busy has its lock. An older build neither sends nor loses taken writes,
   but does not show them offline, and counts them as unsynced when signing out. A tab still open on
   an older build saves without regard to the order, and can leave the device's rows behind their
   offset. The next page to start repairs that with a full download, and while the older tab goes on

@@ -434,6 +434,18 @@ describe('a page that opens after a write was taken', () => {
     expect(page.text()).toBe('mine');
     expect([...kept.taken.keys()]).toEqual(['w']);
   });
+
+  it('does not wait until another tab lets go of one it cannot read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const kept = await closedInBetween();
+    kept.taken.set('broken', '{"write":"{}"}');
+    kept.store.forget = () => new Promise(() => {});
+    const page = kept.open();
+    const before = performance.now();
+    await page.writes.restore();
+    expect(performance.now() - before).toBeLessThan(LOOK_MS);
+    expect(page.text()).toBe('mine');
+  });
 });
 
 describe('a change that was sent before anything was read', () => {

@@ -209,7 +209,8 @@ export class TakenWrites {
     };
     const deciding = left.map(async ({ id, value: found }) => {
       const read = this.parse(found);
-      if (!read) return device.store.forget(id);
+      // The start does not wait for this, as another tab can be at the same.
+      if (!read) return void device.store.forget(id).catch(() => {});
       // One that nothing uses yet has not read the device's rows.
       for (const { mutation } of read) mutation.collection.startSyncImmediate();
       const saved = await Promise.all(read.map((each) => savedPosition(collectionId(each))));

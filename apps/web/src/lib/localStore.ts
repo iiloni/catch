@@ -115,8 +115,6 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   private deleted = false;
   /** New writes wait here for a sign-out to settle. */
   private waiting: Promise<void> | null = null;
-  /** The lock that tabs take in turn to change what is kept of taken writes. */
-  private readonly revising: string;
 
   constructor(
     dbName: string,
@@ -125,7 +123,6 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     private readonly signOutSettled: () => Promise<void>,
   ) {
     super(dbName, storeName);
-    this.revising = `${dbName}:taken`;
     // biome-ignore lint/complexity/useLiteralKeys: private.
     const waitForWrite = this['waitForWrite'].bind(this);
     // A change is on the screen by now, so a reload must not lose it.
@@ -243,7 +240,8 @@ class IndexedDBOutbox extends IndexedDBAdapter {
    * Stores what `revise` makes of an entry, or deletes it for null. Not one that is not there.
    * One transaction could do this too, but it would wait for this page to hear what it read. A change
    * made meanwhile would wait behind it, in another tab as well, and be lost if its page went away.
-   * So the two parts are committed as they are made, and a lock keeps other tabs out in between.
+   * So the two parts are committed as they are made, and a lock keeps other tabs out in between. Each
+   * entry has its own, since a tab that is busy keeps it until it has heard both answers.
    */
   private async revise(key: string, revise: (value: string) => string | null) {
     const run = async () => {
@@ -258,7 +256,9 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     };
     // Without locks there is one page only, as in the app with live reload. A browser over plain HTTP
     // has none either, but keeps no rows there, and so no taken writes.
-    await (navigator.locks ? navigator.locks.request(this.revising, run) : run());
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const name = `${this['dbName']}:${key}`;
+    await (navigator.locks ? navigator.locks.request(name, run) : run());
   }
 
   private waitForSignOut() {

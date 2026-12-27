@@ -399,6 +399,18 @@ describe('a write the server has taken', () => {
     expect(await tabs[0].taken.get('1')).toBe('20');
   });
 
+  it('has its place kept while another tab is busy with another one', async () => {
+    const { taken } = open('ada');
+    for (const id of ['1', '2']) await taken.take(id, 'kept');
+    void navigator.locks.request('catch-outbox-ada:taken:1', () => new Promise(() => {}));
+    void taken.revise('1', () => 'later');
+    await taken.revise('2', () => 'later');
+    expect(await taken.all()).toEqual([
+      { id: '1', value: 'kept' },
+      { id: '2', value: 'later' },
+    ]);
+  });
+
   it('does not come back once another tab has forgotten it', async () => {
     const tabs = [open('ada'), open('ada')] as const;
     for (const [first, second] of [tabs, [tabs[1], tabs[0]] as const]) {
