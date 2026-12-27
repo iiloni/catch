@@ -6,6 +6,7 @@ import { createServer, type Server } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { API_PROTOCOL_HEADER, API_PROTOCOL_VERSION } from '@catch/shared';
 import postgres from 'postgres';
 import { uuidv7 } from 'uuidv7';
@@ -78,6 +79,8 @@ describe.skipIf(!serverUrl)('stopping the server as Docker does', () => {
         WEB_DIST_DIR: '',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
+      // A group of its own, so that nothing is left behind when only the shell stopped.
+      detached: true,
     });
     let output = '';
     for (const stream of [server.stdout, server.stderr])
@@ -139,8 +142,9 @@ describe.skipIf(!serverUrl)('stopping the server as Docker does', () => {
           )
           .toBeGreaterThan(0);
         server.kill('SIGTERM');
+        const late = setTimeout(5000, 'still open', { ref: false });
         // Not held up by the write, which has yet to finish.
-        expect(await poll).toBe('cut off');
+        expect(await Promise.race([poll, late])).toBe('cut off');
       });
       const released = Date.now();
       expect(await write).toBe(200);
@@ -149,7 +153,11 @@ describe.skipIf(!serverUrl)('stopping the server as Docker does', () => {
       expect(await database`SELECT name FROM tags`).toEqual([{ name: 'Kitchen' }]);
       silent.destroy();
     } finally {
-      server.kill('SIGKILL');
+      try {
+        process.kill(-(server.pid as number), 'SIGKILL');
+      } catch {
+        // All of it has ended.
+      }
     }
   }, 90_000);
 });
