@@ -59,13 +59,13 @@ export interface SavedRows {
    * when the device does not say, or did not give this page the rows.
    */
   savedPosition: (collectionId: string) => Promise<LogPosition | null>;
-  /** Whether this page has streamed rows of a collection that it could not save. */
-  isBehind: (collectionId: string) => boolean;
   /**
-   * The same of the rows that a collection starts with, as soon as they show: the device reads both
+   * As `savedPosition`, but of the rows that a collection starts with, as soon as they show: the device reads both
    * together if this is asked for as the collection starts, and otherwise once it is `hydrated`.
    */
   startingPosition: (collectionId: string, hydrated: Promise<void>) => Promise<LogPosition | null>;
+  /** Whether this page has streamed rows of a collection that it could not save. */
+  isBehind: (collectionId: string) => boolean;
   /** Settles as `work` on the rows does, or once the device's database has long answered nothing. */
   whileAnswering: (work: Promise<void>) => Promise<void>;
 }

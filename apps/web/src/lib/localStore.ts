@@ -396,7 +396,7 @@ type Unsaved = {
 };
 
 /** Who wants to know where the rows are that a page starts with, by collection. */
-type Starts = Map<string, (position: LogPosition | null) => void>;
+type Starts = Map<string, Set<(position: LogPosition | null) => void>>;
 
 /** How many statements the database has answered, for every collection: it takes one at a time. */
 type Answers = { count: number };
@@ -489,7 +489,7 @@ function readInTurn() {
   const ended = new Promise<void>((resolve) => {
     end = resolve;
   });
-  /** The call for the notes that runs now. */
+  /** What is read of the notes now. */
   let reading: Promise<unknown> | null = null;
   async function turnOf(id: string) {
     while (id !== FIRST && reading) {
@@ -501,6 +501,10 @@ function readInTurn() {
     }
   }
   return {
+    /** A read for the collection has begun, which may wait for a lock before it asks the database. */
+    begin: (id: string, work: Promise<unknown>) => {
+      if (id === FIRST && !isOver) reading = Promise.race([work.catch(() => {}), ended]);
+    },
     end: (id: string) => {
       if (id !== FIRST) return;
       isOver = true;
@@ -510,17 +514,12 @@ function readInTurn() {
     forAdapter: () => {
       let first: Promise<unknown> | null = null;
       return <A extends unknown[], T>(ask: (id: string, ...asked: A) => Promise<T>) =>
-        (id: string, ...asked: A) => {
-          const run = async () => {
-            await turnOf(id);
-            if (first) await first;
-            const answer = ask(id, ...asked);
-            // Only one that runs. The notes would wait for ever for one that still waits for them.
-            first ??= answer.catch(() => {});
-            return answer;
-          };
-          const answer = run();
-          if (id === FIRST && !isOver) reading = Promise.race([answer.catch(() => {}), ended]);
+        async (id: string, ...asked: A) => {
+          await turnOf(id);
+          if (first) await first;
+          const answer = ask(id, ...asked);
+          // Only one that runs. The notes would wait for ever for one that still waits for them.
+          first ??= answer.catch(() => {});
           return answer;
         };
     },
@@ -657,7 +656,9 @@ function saveInOrder(
   async function start<T>(id: string, ask: () => Promise<T>, nothing: T) {
     if (unread.has(id)) return nothing;
     try {
-      return await readOrGiveUp(ask(), answers);
+      const asking = ask();
+      turns.begin(id, asking);
+      return await readOrGiveUp(asking, answers);
     } catch (error) {
       giveUp(id, error);
       return nothing;
@@ -697,20 +698,25 @@ function saveInOrder(
       const rows = await loadRows(id, ...asked);
       // After the rows, since other tabs save too: read before, it could fall short of them. If this
       // fails the rows are of use all the same, and whoever wants to know asks again.
-      const tell = starts.get(id);
-      if (tell)
+      const waiting = starts.get(id);
+      if (waiting?.size)
         await savedPosition(id).then(
           (position) => {
-            starts.delete(id);
+            const all = [...waiting];
+            waiting.clear();
             // The rows are in the collection by then.
-            setTimeout(() => tell(position));
+            setTimeout(() => {
+              for (const tell of all) tell(position);
+            });
           },
           () => {},
         );
       return rows;
     };
     try {
-      const rows = await readOrGiveUp(ask(), answers);
+      const asking = ask();
+      turns.begin(id, asking);
+      const rows = await readOrGiveUp(asking, answers);
       read.add(id);
       turns.end(id);
       return rows;
@@ -760,9 +766,11 @@ function orderedAdapters(
     savedPosition,
     startingPosition: (id, hydrated) =>
       new Promise((resolve, reject) => {
-        starts.set(id, resolve);
+        // A tab that takes the outbox over as it starts asks twice.
+        const waiting = starts.get(id) ?? new Set();
+        starts.set(id, waiting.add(resolve));
         hydrated.then(() => {
-          if (starts.delete(id)) savedPosition(id).then(resolve, reject);
+          if (waiting.delete(resolve)) savedPosition(id).then(resolve, reject);
         }, reject);
       }),
     whileAnswering: (work) =>

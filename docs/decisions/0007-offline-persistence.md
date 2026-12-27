@@ -76,12 +76,12 @@ and saves none, and the next page tries the device again. Offline, or while sync
 app and the server are too far apart or the session ended, it waits on, since the device's rows are all
 there is. Every statement counts as an answer, whichever collection it is for (`onSilence`). A database
 that is only slow is therefore waited for: with a dozen collections in line, each would otherwise give up
-on its own, and the page would download everything.
+on its own, and the page would download everything. A tab hears only its own
+statements, so one that waits ten seconds for another tab's save still takes the database for silent.
 
 **The notes are read first, and the tables set up once.** The database takes one statement at a time.
 Collections that start together would share it evenly, and the notes would come after most of the
-others. Calls for others wait while one for the notes runs, until the notes' rows are there
-(`readInTurn`). The package also sets up its tables again for each call that comes before it has done so
+others. So the others wait until the notes' rows are there, or given up on (`readInTurn`). The package also sets up its tables again for each call that comes before it has done so
 once, which was half of all statements at the start, so calls wait for the first one. On a phone that
 needs 200 ms for a statement, the first makes up for not giving up: the notes come sooner than the
 download did.

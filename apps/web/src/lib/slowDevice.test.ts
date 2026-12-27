@@ -184,7 +184,12 @@ beforeEach(async () => {
       request: (name: string, options: unknown, callback?: (lock: object) => unknown) => {
         const run = () => ((callback ?? options) as (lock: object) => unknown)({});
         if (!name.endsWith(':save')) return Promise.resolve(run());
-        const turn = (turns.get(name) ?? Promise.resolve()).then(run, run);
+        // The browser takes a moment to grant one.
+        const granted = async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return run();
+        };
+        const turn = (turns.get(name) ?? Promise.resolve()).then(granted, granted);
         turns.set(name, turn);
         return turn;
       },
@@ -320,8 +325,8 @@ it.each([
 ])('takes the rows from a slow device and not from the server, %s', async (_, left) => {
   if (left) await leaveTaken();
   const { notes, last, texts } = await openSlowly(() => SLOW, 60_000);
-  // Sooner than the server's used to come, though a dozen collections are read.
-  expect(notes).toBeLessThan(10_000);
+  // Before the other collections, a dozen in all.
+  expect(notes / SLOW).toBeLessThanOrEqual(35);
   expect(last).toBeGreaterThan(10_000);
   expect(downloads).toBe(0);
   expect(texts).toEqual([left ? 'mine' : 'old']);
