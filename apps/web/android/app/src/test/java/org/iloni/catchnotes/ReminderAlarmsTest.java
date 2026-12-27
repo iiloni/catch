@@ -129,6 +129,34 @@ public class ReminderAlarmsTest {
     }
 
     @Test
+    public void holdsBackAnAccountThatSignsOutUntilItIsReleased() throws Exception {
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), new JSONArray());
+        sync(alarms(wall(5)));
+        ReminderAlarms.hold(context, ACCOUNT, true);
+        assertEquals(0, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+
+        // Due meanwhile, as the background check or a restart finds out.
+        ReminderAlarms.store(context, ACCOUNT, alarms(wall(-2)));
+        ReminderAlarms.schedule(context);
+        assertEquals(0, notifications.size());
+
+        ReminderAlarms.hold(context, ACCOUNT, false);
+        assertEquals(1, notifications.size());
+        ReminderAlarms.dismiss(context, NOTE);
+        ReminderAlarms.schedule(context);
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
+    public void whatRangBeforeASignOutThatWasCutShortDoesNotRingAgain() throws Exception {
+        sync(alarms(wall(-2)));
+        ReminderAlarms.dismiss(context, NOTE);
+        ReminderAlarms.hold(context, ACCOUNT, true);
+        ReminderAlarms.hold(context, ACCOUNT, false);
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
     public void notificationsTakeTheColourOfTheChosenAppIcon() throws Exception {
         boolean dev = context.getResources().getBoolean(R.bool.default_dev_icon);
         ReminderAlarms.test(context);

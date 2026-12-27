@@ -145,6 +145,18 @@ public class RemindersPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void hold(PluginCall call) {
+        ReminderAlarms.hold(getContext(), call.getString("account"), true);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void release(PluginCall call) {
+        ReminderAlarms.hold(getContext(), call.getString("account"), false);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void clear(PluginCall call) {
         ReminderAlarms.clear(getContext(), call.getString("account"), Boolean.TRUE.equals(call.getBoolean("returning", false)));
         call.resolve();

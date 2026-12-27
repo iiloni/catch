@@ -39,7 +39,7 @@ public class ReminderRefreshService extends JobService {
         for (java.util.Iterator<String> ids = accounts.keys(); ids.hasNext(); ) {
             String account = ids.next();
             JSONObject entry = accounts.optJSONObject(account);
-            if (entry != null) refresh(account, entry);
+            if (entry != null && !entry.optBoolean(ReminderAlarms.HELD)) refresh(account, entry);
         }
     }
 

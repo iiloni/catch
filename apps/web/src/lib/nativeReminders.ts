@@ -40,6 +40,8 @@ const Reminders = registerPlugin<{
   pendingSnoozes(): Promise<unknown>;
   ackSnoozes(options: { noteIds: string[] }): Promise<void>;
   test(): Promise<void>;
+  hold(options: { account: string }): Promise<void>;
+  release(options: { account: string }): Promise<void>;
   clear(options: { account?: string; returning?: boolean }): Promise<void>;
   addListener(event: 'open', listener: (event: unknown) => void): Promise<PluginListenerHandle>;
 }>('Reminders');
@@ -77,17 +79,30 @@ export const nativeReminders = {
   async disable() {
     await Reminders.disable();
   },
-  /** Turns reminders back on after a sign-out that was cut short, without asking for anything. */
-  async resume() {
-    const { enabled, permission } = await status();
-    if (!enabled && permission === 'granted') await Reminders.enable();
-    // This page may be the one whose sign-out failed, after the phone forgot its alarms.
+  /**
+   * An account begins to sign out: the phone keeps its reminders, but rings none of them until
+   * the sign-out has finished (`clear`) or turns out to have been cut short (`release`).
+   */
+  async hold(userId: string) {
+    if (userId === getSignedInUser()?.id) cleared = true;
+    if (available) await Reminders.hold({ account: userId });
+  },
+  /** The account stays, whether it is in use or not. */
+  async release(userId: string) {
+    await Reminders.release({ account: userId });
+    if (userId !== getSignedInUser()?.id) return;
+    // This page may be the one whose sign-out failed.
     cleared = false;
     tellPhone();
   },
+  /** Turns reminders back on for an account that is back, without asking for anything. */
+  async resume() {
+    const { enabled, permission } = await status();
+    if (!enabled && permission === 'granted') await Reminders.enable();
+  },
   test: () => Reminders.test(),
   /**
-   * An account signing out: the phone forgets its alarms and its token, and goes on ringing
+   * An account has signed out: the phone forgets its alarms and its token, and goes on ringing
    * for the others. For the account in use, nothing more is told to the phone until the
    * page next loads. One that is `returning` signs in again: the phone still knows what has
    * rung, so that it does not ring twice.

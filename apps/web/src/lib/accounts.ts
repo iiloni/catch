@@ -98,12 +98,15 @@ export function openAccountNote(userId: string, noteId: string) {
 
 /** How long signing out waits for the server in all: for its reminders, then its session. */
 const SERVER_WAIT_MS = 5000;
+/** How long the phone gets to forget an account. It takes no more than a moment. */
+const PHONE_WAIT_MS = 1000;
 const after = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * The server must stop sending this browser the account's reminders, or the browser drops its
  * subscription instead, for the accounts that stay to make again. The phone keeps reminders and
- * a token of its own, to ring with the app closed.
+ * a token of its own, to ring with the app closed. It only holds them back for now: if the
+ * sign-out is cut short, nobody else could give it those of an account that is not in use.
  */
 async function stopRinging(userId: string | undefined, account: Account | undefined) {
   const left = account
@@ -117,8 +120,19 @@ async function stopRinging(userId: string | undefined, account: Account | undefi
     : false;
   await Promise.allSettled([
     left ? undefined : dropPushSubscription(),
-    nativeReminders.clear(userId),
+    userId ? nativeReminders.hold(userId) : undefined,
   ]);
+}
+
+/**
+ * The phone forgets the account's reminders and token. The last step before the device forgets
+ * the account: from then on, a sign-out that is cut short leaves nothing to give back.
+ */
+async function clearPhone(userId: string | undefined) {
+  const cleared = nativeReminders.clear(userId).catch((error: unknown) => {
+    console.error('The phone could not be told that an account signed out', error);
+  });
+  await Promise.race([cleared, after(PHONE_WAIT_MS)]);
 }
 
 /**
@@ -213,7 +227,9 @@ export function followAccountChanges() {
     if (pageUser) void resolveSignOut(pageUser.id);
   };
   window.addEventListener('storage', onStorage);
-  if (pageUser) void resolveSignOut(pageUser.id);
+  // The phone has one page for every account, and rings for those that are not in use too.
+  const resolved = nativeReminders.available ? getAccounts().map(({ user }) => user) : [pageUser];
+  for (const user of resolved) if (user) void resolveSignOut(user.id);
   return () => {
     window.removeEventListener('storage', onStorage);
     for (const stop of waiting) stop();
@@ -325,6 +341,7 @@ async function leaveOther(account: Account) {
   ]) {
     localStorage.removeItem(key);
   }
+  await clearPhone(id);
   forgetPush(id);
   forgetAccount(id);
   // The browser's subscription was dropped if the server could not be told; this makes
@@ -354,6 +371,7 @@ async function leaveCurrent(user: SignedInUser | null, account: Account | undefi
     if (user) rememberUnfinished(user.id);
   });
   forgetImport();
+  await clearPhone(user?.id);
   if (user) forgetPush(user.id);
   clearAuthToken();
   const next = getAccounts()[0];

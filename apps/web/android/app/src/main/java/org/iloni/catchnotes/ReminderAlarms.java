@@ -40,6 +40,9 @@ final class ReminderAlarms {
     /** The one account of an install from before the phone kept several, until it next syncs. */
     private static final String LEGACY = "";
 
+    /** Set on an account that is signing out: it keeps what it has, and nothing of it rings. */
+    static final String HELD = "held";
+
     private static final String PREFERENCES = "reminders";
     private static final String CHANNEL = "reminders";
     private static final int SNOOZE_MINUTES = 30;
@@ -208,7 +211,7 @@ final class ReminderAlarms {
             for (java.util.Iterator<String> ids = accounts.keys(); ids.hasNext(); ) {
                 String id = ids.next();
                 JSONObject entry = accounts.optJSONObject(id);
-                if (entry == null) continue;
+                if (entry == null || entry.optBoolean(HELD)) continue;
                 if (!entry.isNull("token") && !entry.optString("token").isEmpty()) asks = true;
                 JSONArray own = entry.optJSONArray("alarms");
                 for (int index = 0; own != null && index < own.length(); index++) {
@@ -450,7 +453,24 @@ final class ReminderAlarms {
     }
 
     /**
-     * Signing out: nothing of the account is left to ring or to ask the server with. The
+     * Holds an account's reminders back while it signs out, or lets them ring again after a
+     * sign-out that was cut short. What came due meanwhile then rings if it is under a day late.
+     */
+    static synchronized void hold(Context context, String account, boolean held) {
+        JSONObject accounts = accounts(context);
+        JSONObject entry = account == null ? null : accounts.optJSONObject(account);
+        if (entry == null) return;
+        try {
+            entry.put(HELD, held);
+        } catch (JSONException ignored) {
+            // A boolean cannot fail to be put.
+        }
+        saveAccounts(context, accounts);
+        schedule(context);
+    }
+
+    /**
+     * Signed out: nothing of the account is left to ring or to ask the server with. The
      * other accounts ring on. With nobody left, notifications are off for whoever is next. An
      * account that is `returning` signs in again: the phone still knows what has rung, or a
      * reminder from before would ring twice.

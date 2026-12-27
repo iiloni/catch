@@ -342,6 +342,8 @@ export const leftPush = (userId: string) => localStorage.getItem(enabledKey(user
  * notifications go back on if they were on before, and stay off if they have been turned off since.
  */
 export async function resumePush(userId: string) {
+  // The phone held its reminders back even if they were off, for someone may turn them on.
+  if (nativeReminders.available) await nativeReminders.release(userId);
   if (!leftPush(userId)) return;
   if (nativeReminders.available) {
     await nativeReminders.resume();

@@ -569,6 +569,13 @@ describe('reminders on the phone', () => {
       await start();
     }
   }
+  /** Signs Bob out while Ada is in use, and closes the app midway. */
+  async function cutBobShort() {
+    vi.stubGlobal('fetch', never);
+    void tab.accounts.signOutAccount(accountOf('bob'));
+    await vi.advanceTimersByTimeAsync(1000);
+    closeTabs();
+  }
   /** The session ended, and "Sign in" was tapped, which leaves for the sign-in page. */
   async function leaveToSignIn() {
     tab.accounts.signInAgain();
@@ -583,6 +590,8 @@ describe('reminders on the phone', () => {
       expect(ringing()).toEqual([]);
       await start();
       expect(ringing()).toEqual(['ada']);
+      // Or what rang today would ring again.
+      expect(phone.rung).toBe(true);
     });
 
     it('stay off where they were off', async () => {
@@ -599,6 +608,24 @@ describe('reminders on the phone', () => {
       await tab.push.disablePush();
       await start();
       expect(phone.enabled).toBe(false);
+    });
+
+    it('are on again for an account that is not in use, without opening it', async () => {
+      await phoneWith(true, bob, ada);
+      expect(ringing()).toEqual(['bob', 'ada']);
+      await cutBobShort();
+      expect(ringing()).toEqual(['ada']);
+      await start();
+      expect(ringing()).toEqual(['bob', 'ada']);
+    });
+
+    it('can be turned on again for an account that is not in use', async () => {
+      await phoneWith(false, bob, ada);
+      await cutBobShort();
+      await start();
+      expect(phone.enabled).toBe(false);
+      await tab.push.enablePush();
+      expect(ringing()).toEqual(['bob', 'ada']);
     });
   });
 
