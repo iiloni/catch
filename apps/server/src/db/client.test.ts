@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TLSSocket } from 'node:tls';
 import type { Sql, TransactionSql } from 'postgres';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WAL_NUDGE_MS } from './walNudge';
 
 /** Messages of Postgres: signed in and ready, and a simple query done. */
@@ -24,6 +24,15 @@ const ENDINGS = {
   'closes it': (socket: Socket) => void socket.end(),
   'resets it': (socket: Socket) => void socket.resetAndDestroy(),
 };
+
+// The first import can take seconds on a busy machine. A test that it made too late would go on during
+// the next one, on that one's Postgres.
+beforeAll(async () => {
+  vi.stubEnv('DATABASE_URL', 'postgres://catch:catch@127.0.0.1:1/catch');
+  await import('./client');
+  vi.unstubAllEnvs();
+  vi.resetModules();
+}, 60_000);
 
 let uncaught: unknown[];
 const note = (error: unknown) => void uncaught.push(error);
@@ -84,8 +93,26 @@ const answer = (query: string, socket: Socket) => {
   else socket.write(done('SELECT', /in transaction/.test(query) ? 'T' : 'I'), 'latin1');
 };
 
-/** Long enough for all that a lost connection sets off, such as a write put off to the next turn. */
+/**
+ * Long enough to see that nothing more comes of a lost connection, such as a write put off to the next
+ * turn. For what does come, wait for that: on a busy machine it can take longer.
+ */
 const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
+/** For what does happen, on a busy machine too. */
+const SOON = { timeout: 4000 };
+
+/** Has the client's own sockets noted from here on, to wait until those open by then have closed. */
+function ownSockets() {
+  const opened = vi.spyOn(Socket.prototype, 'connect');
+  return () => {
+    const sockets = opened.mock.contexts as Socket[];
+    opened.mockRestore();
+    const closed = sockets
+      .filter((socket) => !socket.closed)
+      .map((socket) => new Promise<void>((resolve) => socket.once('close', () => resolve())));
+    return Promise.all(closed);
+  };
+}
 const LOST = /CONNECTION_CLOSED|ECONNRESET/;
 
 // An error that nobody catches ends the server, and these come from inside the `postgres` package.
@@ -200,15 +227,17 @@ describe.each(Object.entries(ENDINGS))('when Postgres goes away and %s', (_, end
       asked();
       tx.unsafe('SELECT unwatched $1', ['made up']).execute();
     };
+    let over = () => {};
+    const ended = new Promise<void>((resolve) => (over = resolve));
     const transaction = sql.begin(async (tx) => {
       const waited = tx.unsafe('SELECT in transaction $1', ['made up']).execute();
       if (!late) ask(tx);
       await waited.catch(() => {});
-      await settled();
+      await ended;
       if (late) ask(tx);
     });
     await expect(transaction).rejects.toThrow(LOST);
-    await settled();
+    over();
     await settled();
     expect(asked).toHaveBeenCalledOnce();
     expect(uncaught).toEqual([]);
@@ -240,14 +269,16 @@ describe.each(Object.entries(ENDINGS))('when Postgres goes away and %s', (_, end
       held ??= socket;
     });
     let resumed = false;
+    const closed = ownSockets();
     const transaction = sql.begin(async (tx) => {
+      const gone = closed();
       end(held!);
-      await settled();
+      await gone;
       resumed = true;
       if (query) await tx.unsafe(query);
     });
     await expect(transaction).rejects.toThrow(LOST);
-    await expect.poll(() => resumed).toBe(true);
+    await expect.poll(() => resumed, SOON).toBe(true);
     await settled();
     expect(later).toEqual([]);
     await sql.unsafe('SELECT again');
@@ -313,15 +344,15 @@ describe('when a connection is reset', () => {
       held ??= socket;
       answer(query, socket);
     });
-    let ask = () => {};
+    let ask: (() => void) | undefined;
     const transaction = sql.begin(async (tx) => {
       await new Promise<void>((resolve) => (ask = resolve));
       await tx.unsafe('SELECT in transaction');
     });
-    await expect.poll(() => held).toBeDefined();
-    (opened.mock.contexts[0] as Socket).prependOnceListener('error', () => setImmediate(ask));
+    // It has begun, and waits.
+    await expect.poll(() => ask, SOON).toBeDefined();
+    (opened.mock.contexts[0] as Socket).prependOnceListener('error', () => setImmediate(ask!));
     opened.mockRestore();
-    await settled();
     held!.resetAndDestroy();
     await expect(transaction).rejects.toThrow(LOST);
     await sql.unsafe('SELECT again');
@@ -374,10 +405,12 @@ describe('when Postgres takes no new connections', () => {
     expect(refused).toBe(2);
 
     refuses = false;
+    const closed = ownSockets();
     await Promise.all(Array.from({ length: 10 }, () => sql.unsafe('SELECT works')));
     refuses = true;
+    const gone = closed();
     for (const socket of sockets) socket.destroy();
-    await settled();
+    await gone;
     await expect(sql.unsafe('SELECT mine')).rejects.toMatchObject({ code });
     // Each of the ten could have failed it with an error of its last query. After that, it is told.
     expect(refused).toBeLessThanOrEqual(2 + 11);
@@ -455,7 +488,7 @@ it('looks at the WAL sender once after transactions that were saved', async () =
   });
   expect(await sql.begin(async () => 'saved')).toBe('saved');
   const looks = () => queries.filter((query) => query.includes('pg_stat_replication')).length;
-  await expect.poll(looks).toBe(1);
+  await expect.poll(looks, SOON).toBe(1);
   expect(uncaught).toEqual([]);
 });
 

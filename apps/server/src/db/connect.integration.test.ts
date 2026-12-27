@@ -55,6 +55,19 @@ describe.skipIf(!base)('the server when its connections to Postgres are cut', ()
     pairs.clear();
   }
 
+  /** Closes them, and waits until the server has closed its ends too, however busy it is. */
+  async function renew() {
+    const closed = [...pairs].map(async ([client]) => {
+      if (client!.destroyed) return;
+      // Not `once` of `node:events`: an answer that comes too late to be passed on would fail it.
+      const gone = new Promise<void>((resolve) => client!.once('close', () => resolve()));
+      client!.end();
+      await gone;
+    });
+    pairs.clear();
+    await Promise.all(closed);
+  }
+
   const address = () => /listening on (http:\S+)/.exec(log)?.[1];
   const send = (path: string, body: object) =>
     fetch(`${address()}${path}`, {
@@ -149,8 +162,7 @@ describe.skipIf(!base)('the server when its connections to Postgres are cut', ()
           await sql<{ txid: string }[]>`SELECT xmin::text AS txid FROM notes WHERE id = ${note.id}`
         ).map(({ txid }) => Number(txid));
       // On a new connection, where the text of each query is sent, and not only what it was named.
-      closeAll();
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await renew();
       cutAt = at;
       const failed = await send('/api/notes', note);
       // Not a refusal, over which a device would drop the change.
