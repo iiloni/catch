@@ -208,15 +208,20 @@ tag leaving its notes, may not happen there, so it shows only until the stream g
 Tabs that follow the same write share its record, and each reads the log at its own speed. So a tab
 that has read on compares its place with the one that is kept, change by change (`revise` in
 `lib/localStore.ts`), and a record that another tab has forgotten stays gone. The tabs take turns with a
-Web Lock for each record, which no change waits for. Every place a tab has is right, so the choice cannot put the
-write over something newer. It decides whether a page that opens offline can show the write.
+Web Lock for each record, which no change waits for. Every place a tab has is right, so the choice cannot
+put the write over something newer. It decides whether a page that opens offline can show the write.
 
 - In one log the later place wins, as the saved rows may be that far along.
 - Offsets of two logs cannot be compared. The place in the log of the saved rows wins, since a page can
-  use no other. The tab asks the device which log that is and compares once more. If it is neither, or
-  the device does not say, what is kept stays. The rows are in another database, so another log's can be
-  saved in between. Any tab that still reads the log then puts that right as it goes on.
+  use no other. The tab asks the device which log that is and compares once more, and asks again if
+  another tab has changed the record meanwhile. If it is neither, or the device does not say, what is
+  kept stays. The rows are in another database, so another log's can be saved in between. Any tab that
+  still reads the log then puts that right as it goes on.
 - Any place wins over none.
+
+A tab can lose track of a write without having seen it stream, as when it goes on from rows that another
+tab saved. It then leaves a record in which another tab has kept a later place, or one in another log
+(`isFurther`). That tab forgets it once the rows are saved, or else the next page that finds rows past it.
 
 The place is not known (`sentAt` is null) for a write sent before the device has read anything, as
 right after signing in. It is not held up for that. The first snapshot settles it: Electric says
@@ -377,9 +382,9 @@ stop waiting once the device's copy has something to show, or when offline
   whose log another tab has saved more of since: the saved rows may have it, and something newer. All of
   them are right again once the device syncs. The same goes for a change that several tabs follow while
   one runs a build from before places were compared, as that one still sets the place back. It also goes
-  for one that a page forgot as it opened, between another tab's save of the rows and of its place: that
-  tab does not bring the record back, since it cannot tell why it is gone. And it goes for one whose tab
-  closes while another that is busy has its lock. An older build neither sends nor loses taken writes,
+  for one that a page forgot between another tab's save of the rows and of its place, as it opened or
+  went on from those rows: that tab does not bring the record back, since it cannot tell why it is
+  gone. And it goes for one whose tab closes while another that is busy has its lock. An older build neither sends nor loses taken writes,
   but does not show them offline, and counts them as unsynced when signing out. A tab still open on
   an older build saves without regard to the order, and can leave the device's rows behind their
   offset. The next page to start repairs that with a full download, and while the older tab goes on

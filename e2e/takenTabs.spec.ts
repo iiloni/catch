@@ -1,13 +1,5 @@
 import { expect, type Page, type Route, test } from './fixtures';
-import {
-  APP_LOAD_TIMEOUT,
-  card,
-  openApp,
-  reloadApp,
-  seedNotes,
-  signUp,
-  waitForSyncedRow,
-} from './helpers';
+import { APP_LOAD_TIMEOUT, card, openApp, seedNotes, signUp, waitForSyncedRow } from './helpers';
 
 // A change the server has taken, followed by two tabs that read the log at different speeds (ADR 0007).
 
@@ -177,40 +169,55 @@ test('a change made while another tab compares its places is kept through a relo
   await openApp(other, '/');
   await page.context().route('**/api/**', (route) => route.abort());
 
-  // The other tab asks what is kept of a change, and is then too busy to hear it for a while.
-  await other.evaluate(async () => {
+  let hold = (_: Route) => {};
+  const busy = new Promise<Route>((resolve) => {
+    hold = resolve;
+  });
+  await other.route('**/busy', (route) => hold(route));
+
+  // The other tab asks what is kept of a change, and is too busy to hear it until the test says so.
+  // Not awaited before that: with a trace, Playwright ends a step only once it has a picture of its
+  // page.
+  const asked = other.evaluate(async () => {
     const { createOutboxStorage } = await import('/src/lib/localStore.ts');
     const { getSignedInUser } = await import('/src/lib/auth.ts');
     const { taken } = createOutboxStorage(getSignedInUser().id);
     await taken.take('compared', 'made up');
-    (window as unknown as Comparing).comparison = taken
-      .revise('compared', (value: string) => value)
-      .then(() => Date.now());
     const { get } = IDBObjectStore.prototype;
     await new Promise<void>((resolve) => {
-      IDBObjectStore.prototype.get = function (...asked) {
-        IDBObjectStore.prototype.get = get;
-        setTimeout(() => {
-          const end = performance.now() + 8000;
-          while (performance.now() < end);
-        });
-        resolve();
-        return get.apply(this, asked);
+      IDBObjectStore.prototype.get = function (key) {
+        if (key === 'taken:compared') {
+          IDBObjectStore.prototype.get = get;
+          setTimeout(() => {
+            // Nothing else runs in the tab until this is answered.
+            const request = new XMLHttpRequest();
+            request.open('GET', '/busy', false);
+            request.send();
+          });
+          resolve();
+        }
+        return get.call(this, key);
       };
+      (window as unknown as Comparing).comparison = taken
+        .revise('compared', (value: string) => value)
+        .then(() => Date.now());
     });
   });
+  const held = await busy;
   await page.evaluate(async () => {
     const { updateNote } = await import('/src/lib/notes.ts');
     const { notesCollection } = await import('/src/lib/collections.ts');
     const content = [{ type: 'heading', props: { level: 3 }, content: 'Bake rye' }];
     updateNote([...notesCollection.keys()][0], { content });
   });
-  await reloadApp(page);
+  await page.reload({ waitUntil: 'commit' });
+  const left = await page.evaluate(() => performance.timeOrigin);
+  await held.fulfill({ body: '' });
+  await asked;
   // Not the card: the other tab is in line for the outbox, and may have it by now. This one would
   // not show what waits there then.
   expect(await queuedTexts(page)).toContainEqual(expect.stringContaining('Bake rye'));
   // The other tab was still at it as the first one left the page. Otherwise this shows nothing.
-  const left = await page.evaluate(() => performance.timeOrigin);
   const compared = await other.evaluate(() => (window as unknown as Comparing).comparison);
   expect(compared).toBeGreaterThan(left);
 });
