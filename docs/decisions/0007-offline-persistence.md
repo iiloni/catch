@@ -167,7 +167,9 @@ once the page has heard that this worked, after every earlier transaction on the
 if the page goes away first. A page that is busy drawing hears late, so a reload, a closed tab or the
 end of the app just after a change could lose it. Every transaction on the outbox is therefore
 committed as it is made (`commitNow` in `lib/localStore.ts`). So are the reads, since changes wait
-behind them.
+behind them, also those of another tab. So none may write what depends on its own read: it would stay
+open until its page has heard the answer. What needs that (`revise`, below) uses two transactions and a
+Web Lock.
 
 The editor saves half a second after the last key, so what was typed since is stored only as the page
 goes. A write asked for as a reload hides the page can still be dropped, however it is committed: the
@@ -179,8 +181,6 @@ other sign. There are exceptions:
 - A tab without the outbox stores nothing, and one that is just reading or taking it over stores a
   change only once it has read what was left there.
 - A change made while the account signs out in another tab waits until that is settled.
-- `forget`, which may delete only what it finds unchanged, is committed in the answer to its read. It
-  runs as a page opens, and a change made in that moment waits for it.
 - If the browser has closed the outbox's connection, as under storage pressure, the next change waits
   until it is open again.
 - A webview from before 2019 has no `commit()`, and works as before.
@@ -204,6 +204,19 @@ row does, and otherwise 30 seconds after the stream has caught up. Shown are the
 set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the
 record holds only what is sealed. A change the server makes along with another, such as a deleted
 tag leaving its notes, may not happen there, so it shows only until the stream goes on.
+
+Tabs that follow the same write share its record, and each reads the log at its own speed. So a tab
+that has read on compares its place with the one that is kept, change by change (`revise` in
+`lib/localStore.ts`), and a record that another tab has forgotten stays gone. The tabs take turns with a
+Web Lock, which no change waits for. Every place a tab has is right, so the choice cannot put the
+write over something newer. It decides whether a page that opens offline can show the write.
+
+- In one log the later place wins, as the saved rows may be that far along.
+- Offsets of two logs cannot be compared. The place in the log of the saved rows wins, since a page can
+  use no other. The tab asks the device which log that is and compares once more. If it is neither, or
+  the device does not say, what is kept stays. The rows are in another database, so another log's can be
+  saved in between. Any tab that still reads the log then puts that right as it goes on.
+- Any place wins over none.
 
 The place is not known (`sentAt` is null) for a write sent before the device has read anything, as
 right after signing in. It is not held up for that. The first snapshot settles it: Electric says
@@ -362,7 +375,10 @@ stop waiting once the device's copy has something to show, or when offline
   nothing says where in the log it is: a deletion, a share link, a file, a version for the history, and
   every change on a server up to v0.8.8. Nor is an edit that was queued by an app up to v0.8.8, or one
   whose log another tab has saved more of since: the saved rows may have it, and something newer. All of
-  them are right again once the device syncs. An older build neither sends nor loses taken writes,
+  them are right again once the device syncs. The same goes for a change that several tabs follow while
+  one runs a build from before places were compared, as that one still sets the place back. It also goes
+  for one that a page forgot as it opened, between another tab's save of the rows and of its place: that
+  tab does not bring the record back, since it cannot tell why it is gone. An older build neither sends nor loses taken writes,
   but does not show them offline, and counts them as unsynced when signing out. A tab still open on
   an older build saves without regard to the order, and can leave the device's rows behind their
   offset. The next page to start repairs that with a full download, and while the older tab goes on

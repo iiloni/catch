@@ -177,6 +177,18 @@ describe('leaving the page right after a change', () => {
     expect(kept()).toEqual(['taken:0', 'tx:1']);
   });
 
+  it('keeps it while this tab or another compares what is kept of a taken write', async () => {
+    const kept = stubLeavingPage();
+    const outbox = createOutboxStorage('ada');
+    void outbox.taken?.revise('0', (value) => value);
+    void outbox.taken?.forget('0', 'write');
+    void createOutboxStorage('ada').taken?.revise('0', (value) => value);
+    await settle();
+    void outbox.set('tx:1', 'write');
+    await settle();
+    expect(kept()).toEqual(['tx:1']);
+  });
+
   it('keeps one that waited for a sign-out, once that proves to be cut short', async () => {
     const kept = stubLeavingPage();
     let isSigningOut = true;
@@ -322,6 +334,18 @@ describe('an outbox that another tab deletes as it signs the account out', () =>
 });
 
 describe('a write the server has taken', () => {
+  /** Web Locks as browsers grant them to every tab: one holder per name, the rest in line. */
+  beforeEach(() => {
+    const lines = new Map<string, Promise<unknown>>();
+    const request = (name: string, run: () => Promise<unknown>) => {
+      const turn = (lines.get(name) ?? Promise.resolve()).then(run, run);
+      lines.set(name, turn);
+      return turn;
+    };
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: { request } });
+  });
+  afterEach(() => void Reflect.deleteProperty(navigator, 'locks'));
+
   const open = (user: string) => {
     const outbox = createOutboxStorage(user);
     if (!outbox.taken) throw new Error('Nothing is kept');
@@ -362,6 +386,28 @@ describe('a write the server has taken', () => {
     expect(await taken.all()).toEqual([{ id: '1', value: 'moved on' }]);
     await taken.forget('1', 'moved on');
     expect(await taken.all()).toEqual([]);
+  });
+
+  it('is read and stored by one tab at a time, so that neither undoes the other', async () => {
+    const tabs = [open('ada'), open('ada')] as const;
+    await tabs[0].taken.take('1', '0');
+    await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        tabs[index % 2]?.taken.revise('1', (value) => String(Number(value) + 1)),
+      ),
+    );
+    expect(await tabs[0].taken.get('1')).toBe('20');
+  });
+
+  it('does not come back once another tab has forgotten it', async () => {
+    const tabs = [open('ada'), open('ada')] as const;
+    for (const [first, second] of [tabs, [tabs[1], tabs[0]] as const]) {
+      await first.taken.take('1', 'kept');
+      const later = () => second.taken.revise('1', (value) => `${value}, later`);
+      await Promise.all([later(), first.taken.forget('1'), later()]);
+      await later();
+      expect(await first.outbox.keys()).toEqual([]);
+    }
   });
 
   it('is not queued again by a correction that was on its way', async () => {
@@ -438,6 +484,26 @@ describe('a write the server has taken', () => {
       closeConnections();
       await vi.waitFor(async () => expect(await left()).toEqual([]));
     });
+
+    it.each(['before it is compared', 'while it is'])(
+      'does not come back with its place, if the sign-out starts %s',
+      async (when) => {
+        const taken = await kept();
+        const signOut = () => {
+          isSigningOut = true;
+          deleteOutbox('ada');
+        };
+        isSigningOut = false;
+        if (when === 'before it is compared') signOut();
+        const revised = taken.revise('1', (value) => {
+          signOut();
+          return `${value}, later`;
+        });
+        await expect(revised).rejects.toThrow('signing out');
+        closeConnections();
+        await vi.waitFor(async () => expect(await left()).toEqual([]));
+      },
+    );
 
     it('nor does a queued write that is stored again, or a write that is forgotten', async () => {
       const taken = await kept();
