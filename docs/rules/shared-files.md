@@ -21,6 +21,8 @@ paths:
   - "scripts/foundation.ts"
   - "scripts/memory-limit.sh"
   - "scripts/memory-limit.test.ts"
+  - "scripts/retry-docker-hub.sh"
+  - "scripts/retry-docker-hub.test.ts"
   - "scripts/start-e2e.test.ts"
   - "scripts/start-e2e.ts"
   - "scripts/turn-queue.sh"

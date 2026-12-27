@@ -1,6 +1,6 @@
 {
   "source": "iiloni/foundation",
-  "commit": "00db56c15d84ab93ea1d55410bb007412b6b580a",
+  "commit": "47bdc6caeae051f5dbb189dc24eb14ccd01f4a1c",
   "app": {
     "slug": "catch",
     "name": "Catch",
@@ -29,6 +29,8 @@
     "scripts/foundation.ts": "c656ed5845dfc73b4a6e4bbd12f4b4ab5d9855595f895fb2b28e880354aadc8a",
     "scripts/memory-limit.sh": "ca47dddd30f24a8c092176ae4fe1a7ebc1876ed09899e255e74589b1a6173e2d",
     "scripts/memory-limit.test.ts": "19bea5a007a54cb12fee29da4cf461d281dd8158038e6fc858801ddb2e54246e",
+    "scripts/retry-docker-hub.sh": "8291197e90a1bc9b214ef57c8b09a5d9f57462efab5ce4ddebd51f7c54575c37",
+    "scripts/retry-docker-hub.test.ts": "9b2b2e7521744d2607d573582e65ce37dfa6cb04a8c257be3be12bbac2a96585",
     "scripts/start-e2e.test.ts": "df7ebcc8bbf66dace5a185af017756d84777e1b74cc76df43646c26f13d4fa8d",
     "scripts/start-e2e.ts": "2a5577a57c67ac699df88d4f463e14df1496df0012e0ee0e718d9c35eeb6b8af",
     "scripts/turn-queue.sh": "671e6ea8ab3537c29587f5200ca14f611e9266a74708ab78b6373df8a79df646",
