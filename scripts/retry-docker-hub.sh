@@ -8,9 +8,11 @@ tries=4
 
 # Docker ends with the error it failed on. Only that line counts: BuildKit also logs the
 # downloads it repeated by itself, which say nothing about a build that broke later.
-hub='docker\.(io|com)|failed to copy'
+# Some errors of an image download don't name the registry.
+hub='docker\.(io|com)|failed to copy|download failed after attempts|received unexpected HTTP status'
 network=': (403|429|5[0-9][0-9]) |toomanyrequests|EOF|time(d )?out|deadline exceeded|request canceled'
 network+='|connection (reset|refused|closed)|broken pipe|unreachable|no route to host|no such host'
+network+='|connection lost|closed network connection|stream error|GOAWAY'
 network+='|server misbehaving|failure in name resolution|TLS handshake'
 
 log=$(mktemp)
