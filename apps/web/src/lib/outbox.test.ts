@@ -571,6 +571,184 @@ describe('a server that comes back while the device keeps its connection', {
     },
   );
 
+  /** Sends the next change, whose answer never comes, until `lose` ends it. */
+  function hangs() {
+    let lose = () => {};
+    mocks.createTag.mockReset().mockImplementation(lost);
+    mocks.createTag.mockImplementationOnce(async () => {
+      await request();
+      return new Promise((_, reject) => {
+        lose = () => reject(new TypeError('Failed to fetch'));
+      });
+    });
+    return () => lose();
+  }
+  /** Has the check, or a table, fail once and then get through. */
+  async function comesBack(name: string) {
+    const answered = () => (name === 'compatibility' ? check() : ask(name));
+    failing.add(name);
+    await answered();
+    failing.delete(name);
+    await answered();
+  }
+  /** Has the device fail to store what the outbox changes next, and only that. */
+  async function failToStoreOnce() {
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    return vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+  }
+
+  it.each(['notes', 'compatibility'])(
+    'gets a change at once although %s returned just before, once what waited then got through',
+    async (name) => {
+      const answered = () => (name === 'compatibility' ? check() : ask(name));
+      for (const change of ['Kitchen', 'Garden']) {
+        mocks.createTag.mockReset().mockImplementation(lost);
+        failing.add(name);
+        await create(change);
+        // After tries at 0, 1, 3 and 7 seconds or a little later, the next is at 15.
+        await pass(11_000);
+        await answered();
+        takes();
+        failing.delete(name);
+        await answered();
+        await pass(100);
+        expect(sent()).toEqual([change]);
+      }
+    },
+  );
+
+  it('gets a change at once although a return before it was held back until just then', async () => {
+    mocks.createTag.mockImplementation(lost);
+    await create('Kitchen');
+    await comesBack('compatibility');
+    await comesBack('compatibility');
+    takes();
+    window.dispatchEvent(new Event('online'));
+    await pass(100);
+    expect(sent()).toEqual(['Kitchen']);
+    await pass(10_000);
+    // Made while its requests alone fail, and still waiting as the 30 seconds are over.
+    mocks.createTag.mockReset().mockImplementation(lost);
+    await create('Garden');
+    await pass(25_000);
+    failing.add('compatibility');
+    await check();
+    takes();
+    failing.clear();
+    await check();
+    await pass(100);
+    expect(sent()).toEqual(['Garden']);
+  });
+
+  it('gets the next change at once although it returned while the one before streamed', async () => {
+    mocks.createTag.mockImplementation(lost);
+    await create('Kitchen');
+    await create('Garden');
+    // The stream never brings it, so the next waits for 30 seconds.
+    mocks.createTag.mockReset().mockImplementation(lost);
+    mocks.createTag.mockResolvedValueOnce({ txid: 7 });
+    window.dispatchEvent(new Event('online'));
+    await pass(20_000);
+    expect(sent()).toEqual(['Kitchen']);
+    await comesBack('compatibility');
+    // The next is tried after 10 more, and at 1, 3 and 7 seconds after that.
+    await pass(21_000);
+    expect(sent().length).toBeGreaterThan(2);
+    failing.add('compatibility');
+    await check();
+    takes();
+    failing.clear();
+    await check();
+    await pass(100);
+    expect(sent()).toEqual(['Garden']);
+  });
+
+  it.each([403, 500])(
+    'gets a change that it answers with %i again although the device could not store that',
+    async (code) => {
+      const { ApiError } = await import('./api');
+      mocks.createTag.mockImplementationOnce(async () => {
+        await failToStoreOnce();
+        throw new ApiError(code, 'No');
+      });
+      await create('Kitchen');
+      await pass(5000);
+      expect(sent()).toEqual(['Kitchen', 'Kitchen']);
+      expect(await stored()).toEqual([]);
+    },
+  );
+
+  it('gets a change no more once another tab has deleted the outbox', async () => {
+    await waitLong();
+    (await import('./localStore')).deleteOutbox(USER);
+    // The next try finds it gone.
+    await pass(180_000);
+    expect(sent()).toEqual(['Kitchen']);
+  });
+
+  it('gets no second try of a change that left after a return which is told of later', async () => {
+    failing.add('compatibility');
+    await waitLong();
+    await check();
+    failing.clear();
+    await check();
+    await pass(100);
+    await comesBack('compatibility');
+    // The outbox's own try, still on its way when the held back return is told of.
+    const lose = hangs();
+    window.dispatchEvent(new Event('online'));
+    await pass(31_000);
+    expect(sent()).toEqual(['Kitchen']);
+    lose();
+    await pass(500);
+    expect(sent()).toEqual(['Kitchen']);
+  });
+
+  it('gets no second try of a change that left after a table was back, told of later', async () => {
+    await waitLong();
+    await comesBack('notes');
+    await pass(100);
+    await comesBack('notes');
+    const lose = hangs();
+    window.dispatchEvent(new Event('online'));
+    await pass(31_000);
+    await ask('notes');
+    expect(sent()).toEqual(['Kitchen']);
+    lose();
+    await pass(500);
+    expect(sent()).toEqual(['Kitchen']);
+  });
+
+  it('gets no second try of a write whose first change was through before it was back', async () => {
+    mocks.createTag.mockImplementation(lost);
+    const { uuidv7 } = await import('uuidv7');
+    const base = { userId: USER, parentId: null, icon: null, color: null };
+    collections
+      .write(() => {
+        for (const name of ['Kitchen', 'Garden'])
+          collections.tagsCollection.insert({ ...base, id: uuidv7(), name });
+      })
+      .isPersisted.promise.catch(() => {});
+    await pass(20_000);
+    mocks.createTag
+      .mockReset()
+      .mockImplementation(request)
+      .mockImplementationOnce(async () => {
+        await request();
+        // The server goes away, and is back by the check before the next change, which then fails.
+        failing.add('compatibility');
+        await check();
+        failing.clear();
+        failing.add('tags');
+        return { txid: null };
+      });
+    while (sent().length === 0) await pass(1000);
+    await pass(500);
+    expect(sent()).toEqual(['Kitchen', 'Garden']);
+  });
+
   it('gets a change that it fails on a few times a minute at most while tables fail', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(0);
     await waitLong();
@@ -585,21 +763,24 @@ describe('a server that comes back while the device keeps its connection', {
     expect(sent().length).toBeLessThanOrEqual(6);
   });
 
-  it('gets a blocked change a few times a minute at most while it comes and goes', async () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    const { ApiError } = await import('./api');
-    mocks.createTag.mockRejectedValue(new ApiError(403, 'Forbidden'));
-    await create('Kitchen');
-    await pass(60_000);
-    mocks.createTag.mockClear();
-    for (let second = 0; second < 120; second += 1) {
-      if (second % 2 === 0) failing.add('compatibility');
-      else failing.delete('compatibility');
-      await check();
-      await pass(1000);
-    }
-    expect(sent().length).toBeLessThanOrEqual(6);
-  });
+  it.each([403, 500])(
+    'gets a change that it answers with %i a few times a minute at most while it comes and goes',
+    async (code) => {
+      vi.spyOn(Math, 'random').mockReturnValue(0);
+      const { ApiError } = await import('./api');
+      mocks.createTag.mockRejectedValue(new ApiError(code, 'No'));
+      await create('Kitchen');
+      await pass(60_000);
+      mocks.createTag.mockClear();
+      for (let second = 0; second < 120; second += 1) {
+        if (second % 2 === 0) failing.add('compatibility');
+        else failing.delete('compatibility');
+        await check();
+        await pass(1000);
+      }
+      expect(sent().length).toBeLessThanOrEqual(6);
+    },
+  );
 
   it('gets nothing of an account that is signing out, and all of it if that is cut short', async () => {
     failing.add('compatibility');

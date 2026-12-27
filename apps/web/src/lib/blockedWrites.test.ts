@@ -363,6 +363,36 @@ describe('discarding a blocked change', () => {
     expect(mocks.toast).not.toHaveBeenCalled();
   });
 
+  it('sends the next also when the device cannot store that the try under way failed', async () => {
+    const refusal = await answer(403, { refused: false });
+    mocks.request.mockRejectedValue(refusal);
+    createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    await isBlocked();
+    let refuse = () => {};
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+    mocks.request.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        refuse = () => reject(refusal);
+      }),
+    );
+    retry();
+    await vi.waitFor(() => expect(sent()).toHaveLength(1));
+    const discarding = discard();
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
+      full.mockRestore();
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    refuse();
+    await discarding;
+    await isDone();
+    expect(mocks.request.mock.calls.slice(1)).toEqual([
+      ['createTag', expect.objectContaining({ id: second })],
+    ]);
+    expect(names()).not.toContain('Kitchen');
+  });
+
   it('does nothing once it got through', async () => {
     mocks.request.mockRejectedValueOnce(await answer(403, { refused: false }));
     const { id } = createTag(first, 'Kitchen');

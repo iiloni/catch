@@ -258,6 +258,32 @@ export function readOutboxFirst(
 }
 
 /**
+ * Has a write whose failed try the device cannot store, as when it is full, tried again all the same.
+ * The library sets the time for that only once it has stored how often the write was tried, and would
+ * otherwise leave it, and all that wait behind it, until something else has the outbox send. What is
+ * stored stays as it was, which is as good for the next page. Call it once the executor has started.
+ */
+export function keepTrying(executor: OfflineExecutor, isSigningOut: () => boolean) {
+  // biome-ignore lint/complexity/useLiteralKeys: private.
+  const outbox = executor['outbox'];
+  if (!outbox) return;
+  const update = outbox.update.bind(outbox);
+  outbox.update = async (id, changes) => {
+    try {
+      await update(id, changes);
+    } catch (error) {
+      // One that is gone was deleted by a sign-out, and is not sent on (`resumeOutbox`).
+      const isGone = await outbox.get(id).then(
+        (kept) => !kept,
+        () => false,
+      );
+      if (isGone || isSigningOut()) throw error;
+      console.warn('The device could not store that a change was not sent.', error);
+    }
+  };
+}
+
+/**
  * The writes on their way to the outbox, which the library does not know as queued until they are
  * stored, by when that is. One that still waits for the outbox to be read has none.
  */
