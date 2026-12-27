@@ -12,7 +12,7 @@ import {
   type StorageAdapter,
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
-import { checkCompatibility, onServerBack } from './compatibility';
+import { areTablesTurnedAway, checkCompatibility, onServerBack } from './compatibility';
 import {
   isPast,
   type LogPosition,
@@ -411,7 +411,7 @@ function readOrGiveUp<T>(reading: Promise<T>) {
         const goOn = () => settled || wait();
         checkCompatibility(true).then(() => {
           const { incompatibility, signedOut } = getSyncStatus();
-          if (incompatibility || signedOut) goOn();
+          if (incompatibility || signedOut || areTablesTurnedAway()) goOn();
           else reject(new Error('The database does not answer.'));
         }, goOn);
       }, READ_MS);

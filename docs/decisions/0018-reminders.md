@@ -127,7 +127,8 @@ server until the server is updated: **update the server first.**
     saving, missed until the app is opened; one set on the phone, or synced while the app
     was open, is not affected. While changes made on the phone are still waiting to be
     sent, the job leaves the phone's list alone: the server's is the older one. An older
-    server turns the request down and the phone keeps what it has; a 401 drops the token.
+    server turns the request down and the phone keeps what it has; the server's own 401 drops the
+    token (ADR 0013).
   - The phone and the server ring independently, so a user with notifications on in both a
     browser and the app gets one from each, as with two browsers.
   - A notification has Snooze and Done. Snooze puts a reminder off for 15 minutes, 30 (the

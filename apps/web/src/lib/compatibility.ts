@@ -27,6 +27,17 @@ export function mayBeOwnAnswer(response: Response) {
   return !marksAnswers || response.headers.has(API_PROTOCOL_HEADER);
 }
 
+/**
+ * A table was last answered by a proxy that asks for a sign-in. The proxy can let the check through
+ * and nothing else, so only a table that is answered says that the server can be reached again.
+ */
+let proxyAsksTables = false;
+
+/** Whether a proxy turns the tables away with a 401, so the server gives no rows. */
+export function areTablesTurnedAway() {
+  return proxyAsksTables;
+}
+
 let checkedUntil = 0;
 let checking: Promise<void> | null = null;
 /** The last check got no answer it could use. */
@@ -123,6 +134,11 @@ function serverIsBack() {
   for (const listener of backListeners) listener();
 }
 
+/** The server answers. A change still waiting says so itself once it has been tried. */
+function noteReached() {
+  if (getSyncStatus().pending === 0) updateSyncStatus({ offline: false });
+}
+
 /** The bootstrap endpoint is stable and public, including when data requests are blocked. */
 export function checkCompatibility(force = false): Promise<void> {
   if (!force && Date.now() < checkedUntil) return Promise.resolve();
@@ -145,8 +161,7 @@ export function checkCompatibility(force = false): Promise<void> {
       incompatibility: protocolCompatibility(API_PROTOCOL_VERSION, range.data),
     });
     checkedUntil = Date.now() + 60_000;
-    // The server answers. A change still waiting says so itself once it has been tried.
-    if (getSyncStatus().pending === 0) updateSyncStatus({ offline: false });
+    if (!proxyAsksTables) noteReached();
     // The check is answered at once, a live shape request only when something changes.
     if (unreachable) {
       unreachable = false;
@@ -212,6 +227,66 @@ export function credentialsFor(headers: Headers): RequestCredentials {
   return /^Bearer \S/.test(headers.get('Authorization') ?? '') ? 'same-origin' : 'omit';
 }
 
+/**
+ * Something in front of the server asked for a sign-in, so the request never reached it. Reads as the
+ * browser's own error does, since some pages show it.
+ */
+class ProxySignInError extends TypeError {
+  constructor() {
+    super('Failed to fetch');
+  }
+}
+
+/** The sessions that the server is being asked about, by the credential of each. */
+const sessionQuestions = new Map<string | null, Promise<boolean>>();
+/** The last credential that was not said to have ended, and when that was. */
+let lastStanding: { authorization: string | null; at: number } | null = null;
+
+/**
+ * Whether the server says that a session has ended. It answers this question with a 200 either way,
+ * so a proxy that puts a page of its own in place of the server's 401s lets the answer through.
+ * An answer counts for every request that had left by then, however late the proxy refuses it.
+ */
+function hasSessionEnded(authorization: string | null, sentAt: number) {
+  if (lastStanding?.authorization === authorization && sentAt < lastStanding.at) return false;
+  let question = sessionQuestions.get(authorization);
+  if (!question) {
+    const headers = new Headers(authorization ? { Authorization: authorization } : undefined);
+    question = fetch(`${getServerUrl()}/api/auth/get-session`, {
+      cache: 'no-store',
+      credentials: credentialsFor(headers),
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    })
+      .then(async (response) => response.ok && (await response.json()) === null)
+      .catch(() => false)
+      .then((hasEnded) => {
+        if (!hasEnded) lastStanding = { authorization, at: performance.now() };
+        return hasEnded;
+      })
+      .finally(() => sessionQuestions.delete(authorization));
+    sessionQuestions.set(authorization, question);
+  }
+  return question;
+}
+
+/**
+ * Notices that this page's session has ended, by the 401 to a request that left at `sentAt` with
+ * these headers. Something in front of the server can answer one too, which says nothing about the
+ * session (ADR 0013): that rejects as `fetch` does when the server cannot be reached.
+ */
+export async function observeSignedOut(response: Response, headers: Headers, sentAt: number) {
+  if (response.status !== 401) return;
+  if (!mayBeOwnAnswer(response) && !(await hasSessionEnded(headers.get('Authorization'), sentAt))) {
+    // The next request asks first whether the server is there.
+    checkedUntil = 0;
+    // Unread, it could keep its connection from the requests that follow.
+    await response.body?.cancel();
+    throw new ProxySignInError();
+  }
+  updateSyncStatus({ signedOut: true });
+}
+
 export const compatibleFetch: typeof fetch = (input, init) => gatedFetch(input, init, true);
 
 /**
@@ -234,8 +309,9 @@ async function gatedFetch(
   const credentials = init?.credentials ?? credentialsFor(headers);
   const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
   if (method !== 'GET' && method !== 'HEAD') writesSent += 1;
+  const sentAt = performance.now();
   const response = await fetch(input, { ...init, credentials, headers });
-  if (response.status === 401 && ownSession) updateSyncStatus({ signedOut: true });
+  if (ownSession) await observeSignedOut(response, headers, sentAt);
   await observeProtocolResponse(response);
   return response;
 }
@@ -281,11 +357,21 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
         await response.body?.cancel();
         throw new Error('Not an answer from Electric');
       }
+      if (proxyAsksTables && response.status < 500 && response.status !== 429) {
+        proxyAsksTables = false;
+        noteReached();
+      }
       if (response.ok) tableIsBack(table);
       return response;
     } catch (error) {
       if (!(error instanceof CompatibilityError)) {
-        if (!signal?.aborted) recheckServer(table);
+        if (!signal?.aborted) {
+          if (error instanceof ProxySignInError) {
+            proxyAsksTables = true;
+            updateSyncStatus({ offline: true });
+          }
+          recheckServer(table);
+        }
         throw error;
       }
       await waitForSync(() => !getSyncStatus().incompatibility, signal);

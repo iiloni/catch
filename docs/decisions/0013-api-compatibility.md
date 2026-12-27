@@ -58,6 +58,29 @@ about the change: a route that the server does not have, which an update can add
 cut off on its way. A 2xx to a write counts only when it names a `txid` or null, as every server's do:
 a sign-in page or gateway that answers with a page or JSON of its own has not saved the change.
 
+**Only the server's own 401 ends the session.** Something in front of the server, such as a proxy or
+the network's sign-in page, can answer 401 too. The device then behaves as when the server cannot be
+reached: it keeps the session and its changes, says that it is offline and tries again
+(`observeSignedOut` in `lib/compatibility.ts`).
+
+- A 401 with the mark ends the session at once.
+- So does any 401 when the last check came without the mark, as from a server up to v0.8.8. The device
+  cannot tell whose it is, and one sign-in too many is better than going on with a session that has
+  ended.
+- A 401 without the mark from a server that has it is a proxy's, or the server's under a page that the
+  proxy put in its place. So the device asks `/api/auth/get-session`, which answers 200 for an ended
+  session too, with `null`, and a proxy that replaces errors lets that through. Only `null` ends the
+  session. Requests that were under way together share one question. The compatibility check also runs
+  before the next request, so a server that was put back to an older version is believed on the next try.
+
+The proxy can let the compatibility check through and refuse the tables, so the app stays offline until
+a table is answered, not only the check. Better Auth's client forgets the session's user over any 401,
+which closed the admin pages, so one without the mark is handed to it as a 503 (`lib/auth.ts`). A 401 to
+a request for another account on the device says nothing of this page's session, whoever gave it.
+
+Android's hourly reminder check does not know whether the server marks its answers, so it asks about
+every 401 without the mark. Older servers answer that question the same way.
+
 **A server names the transaction of a change it had already.** A replayed write is answered as before,
 with an `appliedTxid` beside its `txid` (ADR 0007). Older apps ignore that field, and `txid` is null, or
 a number, wherever it was, so nothing changes for them. An app that gets no `appliedTxid`, as from a

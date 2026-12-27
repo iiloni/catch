@@ -90,7 +90,10 @@ const kinds = ['a synced table', 'a change', 'an upload'] as const;
 it.each(kinds)('takes a proxy’s 401 to %s for a server out of reach', async (kind) => {
   const { fails, getSyncStatus } = await app();
   // As `fetch` fails without a connection, which every caller tries again.
-  expect(await fails(kind)).toBeInstanceOf(TypeError);
+  const error = await fails(kind);
+  expect(error).toBeInstanceOf(TypeError);
+  // Some pages show it.
+  expect(error).toHaveProperty('message', 'Failed to fetch');
   expect(getSyncStatus().signedOut).toBe(false);
 });
 

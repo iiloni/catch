@@ -129,7 +129,10 @@ test('a session that has ended is noticed behind a proxy’s own page', async ({
   page,
   isMobile,
 }) => {
-  test.skip(isMobile, 'What the app asks does not depend on the layout; the tests above run on both.');
+  test.skip(
+    isMobile,
+    'What the app asks does not depend on the layout; the tests above run on both.',
+  );
   await start(page);
   // The proxy puts its page over every 401 of the server's, which now refuses all of these.
   await page.route('**/api/**', (route) =>
