@@ -12,6 +12,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.service.notification.StatusBarNotification;
 import androidx.core.app.AlarmManagerCompat;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
@@ -361,8 +363,12 @@ final class ReminderAlarms {
                 .putExtra(ACCOUNT, account)
                 .putExtra("title", title)
                 .putExtra("body", body);
+        // Tells whose it is when that account signs out.
+        Bundle owner = new Bundle();
+        owner.putString(ACCOUNT, account);
         post(context, noteId.hashCode(), notification(context, title, body)
                 .setSubText(label.isEmpty() ? null : label)
+                .addExtras(owner)
                 .setContentIntent(open(context, account, noteId))
                 .addAction(0, "Snooze", PendingIntent.getBroadcast(context, 0, snooze, flags | PendingIntent.FLAG_IMMUTABLE))
                 .addAction(0, "Done", broadcast(context, ACTION_DONE, noteId, flags)));
@@ -473,7 +479,7 @@ final class ReminderAlarms {
      * Signed out: nothing of the account is left to ring or to ask the server with. The
      * other accounts ring on. With nobody left, notifications are off for whoever is next. An
      * account that is `returning` signs in again: the phone still knows what has rung, or a
-     * reminder from before would ring twice.
+     * reminder from before would ring twice, and leaves the notifications it shows.
      */
     static synchronized void clear(Context context, String account, boolean returning) {
         JSONObject accounts = accounts(context);
@@ -495,6 +501,19 @@ final class ReminderAlarms {
             if (!returning) editor.remove("rung").remove("walls");
         }
         editor.apply();
+        if (!returning) dismissAll(context, accounts.length() == 0 ? null : account);
         schedule(context);
+    }
+
+    /** Takes away the notifications of an account, or all of them for none. */
+    private static void dismissAll(Context context, String account) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (account == null) {
+            manager.cancelAll();
+            return;
+        }
+        for (StatusBarNotification shown : manager.getActiveNotifications()) {
+            if (account.equals(shown.getNotification().extras.getString(ACCOUNT))) manager.cancel(shown.getId());
+        }
     }
 }

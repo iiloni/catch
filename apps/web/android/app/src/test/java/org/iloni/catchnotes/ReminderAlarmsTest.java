@@ -2,6 +2,8 @@ package org.iloni.catchnotes;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 
 import android.app.Notification;
 import android.app.NotificationManager;
@@ -153,6 +155,26 @@ public class ReminderAlarmsTest {
         ReminderAlarms.dismiss(context, NOTE);
         ReminderAlarms.hold(context, ACCOUNT, true);
         ReminderAlarms.hold(context, ACCOUNT, false);
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
+    public void takesAwayTheNotificationsOfAnAccountThatSignsOut() throws Exception {
+        String other = NOTE.replace("0001", "0002");
+        JSONArray theirs = alarms(wall(-2));
+        theirs.getJSONObject(0).put("noteId", other);
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), theirs);
+        sync(alarms(wall(-2)));
+        assertEquals(2, notifications.size());
+
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertNull(notifications.getNotification(NOTE.hashCode()));
+        assertNotNull(notifications.getNotification(other.hashCode()));
+
+        // Signing in again, the reminder that is showing has rung and would not come back.
+        ReminderAlarms.clear(context, "bob", true);
+        assertEquals(1, notifications.size());
+        ReminderAlarms.clear(context, null, false);
         assertEquals(0, notifications.size());
     }
 
