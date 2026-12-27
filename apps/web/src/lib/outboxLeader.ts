@@ -208,7 +208,8 @@ export function readOutboxFirst(
     await taken.restore();
     // Not twice: it is being sent by then, and a write that leaves meanwhile would go again.
     if (!queueRead) await loadQueued();
-    // The library could not remove them all. Left there, the next page would send them.
+    // The library could not remove them all. Left there, the next page would send them. With
+    // `keepTrying` that does not fail, and `finished` has them.
     else await Promise.all(replaced.map((id) => executor.removeFromOutbox(id)));
     await keepTaken(executor, taken.shown());
   };
@@ -299,12 +300,13 @@ type Outbox = NonNullable<OfflineExecutor['outbox']>;
 function goingOn(outbox: Outbox, finished: FinishedWrites, isSigningOut: () => boolean): Outbox {
   return Object.assign(Object.create(outbox), {
     /** Takes out those that a newer one replaces (`mergeQueuedWrites`). They are never sent. */
-    removeMany: async (ids: string[]) => void (await finished.finish(...ids)),
+    removeMany: async (ids: string[]) =>
+      void (await finished.finishTogether(ids, () => outbox.removeMany(ids))),
     /** Notes that a try failed. */
     update: async (id: string, changes: Partial<OfflineTransaction>) => {
       // Stored without what the server has of it, it would no longer undo an older one sent again.
       // While the account signs out the outbox leaves it as it is.
-      if (isSigningOut() || (await finished.clear())) {
+      if (isSigningOut() || ((await finished.clear()) && !finished.isOutdated(id))) {
         try {
           await outbox.update(id, changes);
           finished.noteStored(id);

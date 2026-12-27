@@ -38,6 +38,9 @@ function open(outbox: string) {
       if (!device.works) throw new DOMException('Full', 'QuotaExceededError');
       device.stored.push(...ids);
     }),
+    rehearse: vi.fn(async () => {
+      if (!device.works) throw new DOMException('Lost', 'UnknownError');
+    }),
     isSigningOut: () => device.leaving,
   };
   return { device, finished: new FinishedWrites(outbox, device) };
@@ -116,15 +119,18 @@ it('stores what waits once the device can, after what is done is out', async () 
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('takes out one that is not done only after those that are, or not at all', async () => {
+it('says whether one that is not done could go, which it cannot before those that are', async () => {
   const { device, finished } = open('mine');
   await finished.finish('1');
-  await expect(finished.takeOut('2')).rejects.toThrow('older');
+  await expect(finished.rehearse('2')).rejects.toThrow('older');
+  expect(device.rehearse).not.toHaveBeenCalled();
   device.works = true;
   await vi.advanceTimersByTimeAsync(10_000);
   expect(device.removed).toEqual(['1']);
-  await finished.takeOut('2');
-  expect(device.removed).toEqual(['1', '2']);
+  await finished.rehearse('2');
+  device.works = false;
+  await expect(finished.rehearse('2')).rejects.toThrow('Lost');
+  expect(device.removed).toEqual(['1']);
 });
 
 it('has its timer change nothing while the account is signing out, and goes on if it stays', async () => {
@@ -141,6 +147,27 @@ it('has its timer change nothing while the account is signing out, and goes on i
   await vi.advanceTimersByTimeAsync(60_000);
   expect(device.removed).toEqual(['1']);
   expect(device.stored).toEqual(['2']);
+});
+
+it('waits a second at first, however many could not be taken out by then', async () => {
+  const { device, finished } = open('mine');
+  for (const id of ['1', '2', '3', '4', '5']) await finished.finish(id);
+  device.works = true;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(device.removed).toEqual(['1', '2', '3', '4', '5']);
+});
+
+it('takes out together what is never sent, before anything newer, and one by one if that fails', async () => {
+  const { device, finished } = open('mine');
+  device.works = true;
+  const order: string[] = [];
+  const together = finished.finishTogether(['1', '2'], async () => void order.push('together'));
+  await finished.clear().then(() => order.push('newer'));
+  await together;
+  expect(order).toEqual(['together', 'newer']);
+  expect(device.remove).not.toHaveBeenCalled();
+  await finished.finishTogether(['3', '4'], () => Promise.reject(new Error('Lost')));
+  expect(device.removed).toEqual(['3', '4']);
 });
 
 it('has one timer at a time', async () => {

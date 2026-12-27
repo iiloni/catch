@@ -81,6 +81,11 @@ export function createOutboxStorage(
 type OutboxStorage = StorageAdapter & {
   /** Rejects when the store cannot be opened. */
   open: () => Promise<void>;
+  /**
+   * Takes a queued write out and puts it back, both or neither, so it is never missing. Rejects when
+   * the device can do neither.
+   */
+  rehearseRemoval: (id: string) => Promise<void>;
   /** The writes the server has taken, kept in the same store. Null where nothing is. */
   taken: TakenStore | null;
 };
@@ -211,16 +216,26 @@ class IndexedDBOutbox extends IndexedDBAdapter {
 
   override async delete(key: string) {
     if (key.startsWith(QUEUED)) this.gone.add(key);
-    try {
-      // The library's own would say that it went well when the store cannot be opened.
-      // biome-ignore lint/complexity/useLiteralKeys: private.
-      const store = await this['getStore']('readwrite');
-      // biome-ignore lint/complexity/useLiteralKeys: private.
-      await this['waitForWrite'](store, () => store.delete(key));
-    } catch (error) {
-      this.gone.delete(key);
-      throw error;
-    }
+    // The library's own would say that it went well when the store cannot be opened.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const store = await this['getStore']('readwrite');
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    await this['waitForWrite'](store, () => store.delete(key));
+  }
+
+  async rehearseRemoval(id: string) {
+    this.refuseWhileSigningOut();
+    const key = QUEUED + id;
+    const value = await this.get(key);
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const store = await this['getStore']('readwrite');
+    // One that has left meanwhile must not come back.
+    if (value === null || this.gone.has(key)) return commitNow(store);
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    await this['waitForWrite'](store, () => {
+      store.delete(key);
+      store.put(value, key);
+    });
   }
 
   readonly taken: TakenStore = {
@@ -355,6 +370,7 @@ async function removeBrowserDatabase(name: string) {
 
 class MemoryStorage implements OutboxStorage {
   open = async () => {};
+  rehearseRemoval = async () => {};
   readonly taken = null;
   private readonly entries = new Map<string, string>();
   get = async (key: string) => this.entries.get(key) ?? null;

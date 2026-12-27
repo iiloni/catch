@@ -658,6 +658,8 @@ describe('a device that cannot store how a try went', { timeout: 20_000 }, () =>
     // Without a connection there is no next try.
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
     await pass(10_000);
+    // The part that the server has is kept too, for a page that opens offline.
+    expect((await taken()).map(({ value }) => value.includes('Garden'))).toEqual([true]);
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
     mocks.request.mockReset().mockResolvedValue(done);
     await load();
@@ -820,12 +822,42 @@ describe('a device that cannot store how a try went', { timeout: 20_000 }, () =>
       expect(blocked()).toBeNull();
     });
 
-    it('waits for the connection to discard it', async () => {
+    it('has corrected what follows by the time it leaves, in case the page closes then', async () => {
+      const { ApiError } = await import('./api');
+      mocks.request.mockReset().mockRejectedValue(new ApiError(403, 'No'));
+      const { id: kitchen } = await create('Kitchen');
+      const { id: later } = await rename('Pantry');
+      await pass(100);
+      const asked: string[] = [];
+      const { put, delete: remove } = IDBObjectStore.prototype;
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (value, key) {
+        asked.push(`put ${key}`);
+        return put.call(this, value, key);
+      });
+      vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (key) {
+        asked.push(`delete ${key}`);
+        return remove.call(this, key);
+      });
+      await collections.discardBlockedWrite(kitchen);
+      await pass(100);
+      const corrected = asked.indexOf(`put tx:${later}`);
+      expect(corrected).toBeGreaterThan(-1);
+      // Before that it was only tried, and put back at once.
+      const before = asked.slice(0, corrected);
+      expect(before).toEqual([`delete tx:${kitchen}`, `put tx:${kitchen}`]);
+      expect(asked.slice(corrected)).toContain(`delete tx:${kitchen}`);
+      expect(await stored()).toEqual([]);
+    });
+
+    it('waits for the connection to discard it, but says at once if the device cannot', async () => {
       const kitchen = await block();
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
       const prepare = vi.fn();
-      await collections.discardBlockedWrite(kitchen, prepare);
+      const empty = fill(true);
+      await expect(collections.discardBlockedWrite(kitchen, prepare)).rejects.toThrow('Full');
       expect(prepare).not.toHaveBeenCalled();
+      empty();
+      await collections.discardBlockedWrite(kitchen, prepare);
       expect(await stored()).toHaveLength(2);
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
       mocks.request.mockReset().mockResolvedValue(done);

@@ -34,6 +34,8 @@ const rename = (page: Page, id: string, name: string) =>
 const nameOf = (page: Page, id: string) =>
   page.evaluate(async (id) => {
     const { tagsCollection } = await import('/src/lib/collections.ts');
+    // Nothing on the page may use the tags yet.
+    tagsCollection.startSyncImmediate();
     return tagsCollection.get(id)?.name;
   }, id);
 
@@ -117,7 +119,14 @@ test('a name that could not be removed at first does not come back over a newer 
   await expect.poll(() => names).toEqual(['First', 'Second', 'Third']);
 });
 
-test('names that could not be removed are not unsent, and go again in order', async ({ page }) => {
+test('names that could not be removed are not unsent, and go again in order', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(
+    isMobile,
+    'What the device stores does not depend on the layout; the test above runs on both.',
+  );
   await signUp(page);
   const id = await createTag(page, 'Old');
   const other = await page.context().newPage();

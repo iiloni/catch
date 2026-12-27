@@ -302,7 +302,7 @@ therefore takes changes out in the order they were done, wherever that happens:
 - That includes a content save that a later one replaces (`mergeQueuedWrites`). It was never sent, so
   the server could not tell that it is old.
 - A queued change that has changed itself, since the server took a part of it or refused an older one, is
-  stored as it is now once that works again.
+  stored as it is now once that works again, and not before the part that the server has is kept.
 - What is left is tried again before each later change to the outbox, and by a timer after 1 second, then
   2 and so on, up to a minute. The timer sends nothing. It ends when nothing is left, and changes nothing
   while the account is signing out. What could not be kept as taken is kept then, if possible.
@@ -324,9 +324,11 @@ lost. Without that, one change that can never get through would hold up the outb
 signs out, which deletes all of it. A vault note's change is called just that: its text and its files'
 names stay in the vault. A tab without the outbox cannot keep the change: it undoes it and says why.
 
-Discarding (`lib/discardBlocked.ts`) takes that one write out of the outbox first. If the device cannot,
-or an older one that is done is still stored, the change stays blocked and the user is told: the next page
-would send it again. Otherwise it is dropped as by a refusal, and what was built on it
+Discarding (`lib/discardBlocked.ts`) first tries whether the device can take that one write out of the
+outbox, by removing it and putting it back at once. If not, or if an older one that is done is still
+stored, it stays blocked and the user is told: the next page would send it again. Otherwise it is dropped
+as by a refusal, after the writes behind it are corrected. Should the device fail just then, it is
+removed later like any change that is done, and returns only if the page closes first. What was built on it
 goes too, as the server would refuse it change by change (`withoutGone` in `lib/blockedWrites.ts`):
 the later edits, reminder, tags, link, versions and files of a new note, and the copies of a file. A new
 tag only comes off notes and other tags, which keep their other changes, and notes whose color made

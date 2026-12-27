@@ -433,14 +433,24 @@ const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut, async 
 });
 
 /**
- * What is to be kept of the writes that the device could not keep as taken. It is tried once more as
- * they leave the outbox: a page that then opens offline would otherwise show the rows from before them.
+ * What is to be kept of the writes that the device could not keep as taken, and of the parts of others
+ * (`splitTaken`). It is tried once more before they leave the outbox: a page that then opens offline
+ * would otherwise show the rows from before them.
  */
 const unkept = new Map<string, string>();
+const partsOf = (id: string) => [...unkept.keys()].filter((part) => part.startsWith(`${id}:`));
+
+async function keepParts(id: string) {
+  for (const part of partsOf(id)) {
+    await outboxStorage.taken?.take(part, unkept.get(part) ?? '');
+    unkept.delete(part);
+  }
+}
 
 /** Takes the writes that are done out of the outbox, in order also when the device's storage fails. */
 const finished = new FinishedWrites(outboxName(user?.id ?? ''), {
   remove: async (id) => {
+    await keepParts(id).catch(() => {});
     const value = unkept.get(id);
     const isKept =
       value !== undefined &&
@@ -449,9 +459,13 @@ const finished = new FinishedWrites(outboxName(user?.id ?? ''), {
         () => false,
       ));
     if (!isKept) await executor.removeFromOutbox(id);
-    unkept.delete(id);
+    for (const each of [id, ...partsOf(id)]) unkept.delete(each);
   },
-  store: async (ids) => void (await storeQueued(executor, ids)),
+  rehearse: (id) => outboxStorage.rehearseRemoval(id),
+  store: async (ids) => {
+    for (const id of ids) await keepParts(id);
+    await storeQueued(executor, ids);
+  },
   isSigningOut,
 });
 
@@ -531,7 +545,6 @@ async function pushWrites({
   if (isQueued) hasSent = () => false;
   /** What is not through yet. */
   let left: PendingMutation[] = [];
-  await discarding.get(transaction.id)?.();
   try {
     if (discarded.has(transaction.id)) {
       if (heldUp?.id === transaction.id)
@@ -657,7 +670,8 @@ async function splitTaken(
   // Shown under the write before it is taken out of it, so that it never leaves the screen.
   takenWrites.show(part);
   takeOut(executor, transaction, new Set(taken.map(({ mutation }) => mutation.globalKey)));
-  await kept;
+  // Not stored without that part before it is kept.
+  if (!(await kept)) await finished.store([transaction.id]);
 }
 
 function writableOf(collectionId: string | undefined): WritableCollection {
@@ -989,8 +1003,6 @@ async function tryOnceMore() {
 
 /** Writes the user gave up on, which are dropped in place of their next try. */
 const discarded = new Set<string>();
-/** What makes a write one of those, as its next try begins. That fails if the device cannot. */
-const discarding = new Map<string, () => Promise<void>>();
 
 /**
  * The write that something in front of the server refuses, with what is left of it to send and the
@@ -1050,8 +1062,8 @@ async function discardDependants(
  * Drops a change that something in front of the server keeps refusing, and undoes it here, so that
  * the ones after it are sent. One that gets through after all before then stays. Files go with
  * their blocks: use `discardBlocked` from `lib/discardBlocked.ts`. `prepare` is called once it is
- * sure to go, and before it does. Rejects when the device cannot take it out of the outbox, where the
- * next page would find it: then it stays blocked.
+ * sure to go, and before it does. Rejects when the device could not take it out of the outbox, where
+ * the next page would find it: then it stays blocked.
  */
 export async function discardBlockedWrite(id: string, prepare = () => {}) {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to send before the wait is over.
@@ -1059,21 +1071,15 @@ export async function discardBlockedWrite(id: string, prepare = () => {}) {
   // It may be on its way now.
   await sender?.executeAll();
   if (heldUp?.id !== id) return;
-  let problem: unknown;
-  discarding.set(id, async () => {
-    discarding.delete(id);
-    try {
-      await finished.takeOut(id);
-    } catch (error) {
-      problem = error;
-      throw new BlockedError();
-    }
-    discarded.add(id);
-    prepare();
-  });
+  // Only tried: it leaves once those after it are corrected, in case the page closes in between.
+  await finished.rehearse(id);
+  // Its next try can have begun meanwhile.
+  await sender?.executeAll();
+  if (heldUp?.id !== id) return;
+  prepare();
+  discarded.add(id);
   sender?.resetRetryDelays();
   await sender?.executeAll();
-  if (problem) throw problem;
 }
 
 /** Whether the user gave up on the write with this transaction id, so its failure is no news. */

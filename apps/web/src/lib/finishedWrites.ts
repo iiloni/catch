@@ -30,6 +30,8 @@ export async function finishedWrites(outbox: string): Promise<ReadonlySet<string
 interface Device {
   /** Takes a write out of the outbox. */
   remove: (id: string) => Promise<void>;
+  /** Fails if the device could not take the write out now, and leaves it as it is. */
+  rehearse: (id: string) => Promise<void>;
   /** Stores queued writes as they are now. Not those that have left the queue. */
   store: (ids: ReadonlySet<string>) => Promise<void>;
   /** Whether the account is signing out, which deletes all of it. */
@@ -79,15 +81,22 @@ export class FinishedWrites {
     return this.clear();
   }
 
-  /** Takes a write out that is not done, or rejects and leaves it as it is. */
-  takeOut(id: string): Promise<void> {
-    const taken = this.last.then(async () => {
-      if (!(await this.removeLeft())) throw new Error('An older change is still in the outbox.');
-      await this.device.remove(id);
-      this.outdated.delete(id);
+  /** As `finish`, for writes that are never sent. There can be hundreds, so `remove` takes all at once. */
+  finishTogether(ids: readonly string[], remove: () => Promise<void>) {
+    this.last = this.last.then(remove).catch(() => {
+      for (const id of ids) this.left.set(id, null);
     });
-    this.last = taken.catch(() => {});
-    return taken;
+    return this.clear();
+  }
+
+  /** Rejects if the device could not take out this write now, which is not done and stays as it is. */
+  rehearse(id: string): Promise<void> {
+    const rehearsed = this.last.then(async () => {
+      if (!(await this.removeLeft())) throw new Error('An older change is still in the outbox.');
+      await this.device.rehearse(id);
+    });
+    this.last = rehearsed.catch(() => {});
+    return rehearsed;
   }
 
   /** Stores queued writes as they are now, or later if the device cannot. */
@@ -108,6 +117,11 @@ export class FinishedWrites {
     if (this.device.isSigningOut()) return;
     this.outdated.delete(id);
     this.inTrouble = false;
+  }
+
+  /** Whether the device has an older version of a queued write. */
+  isOutdated(id: string) {
+    return this.outdated.has(id);
   }
 
   /** Tries to take out what is left. Whether nothing is, so that newer writes may change. */
@@ -176,7 +190,8 @@ export class FinishedWrites {
   }
 
   private tryLater() {
-    this.timer ??= setTimeout(() => {
+    if (this.timer !== undefined) return;
+    this.timer = setTimeout(() => {
       this.timer = undefined;
       if (this.device.isSigningOut()) this.tryLater();
       else void this.clear();
