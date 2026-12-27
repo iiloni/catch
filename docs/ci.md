@@ -503,7 +503,8 @@ After a merge, `main` runs `check` at most. It does not run the browser tests, t
 or the server integrations. Its `validation` then says that it is not a full pass.
 
 Every 4 hours, CI runs the full suite on the newest commit instead, unless that commit already
-passed or failed one. GitHub can start it late. The `schedule` in `ci.yml` is the only switch:
+passed one. If that commit failed one, the run stops at once, stays red and names the earlier run.
+GitHub can start a run late. The `schedule` in `ci.yml` is the only switch:
 without it, every merge runs the full suite again and the rules below stop applying.
 
 **When a full run fails**, whether the schedule, a tag or a person started it, the job
@@ -512,10 +513,17 @@ the same commit, and stops at the first failure. Its result says what to do. Not
 these runs or reruns them, so the maintainer looks at them, or has an agent do it:
 
 - **It is red, so something failed again:** treat it as a real fault. The run's summary names it. If
-  the summary names nothing, the job's own setup broke: rerun the failed jobs as below.
-- **It is green, so nothing did:** rerun the failed jobs once they have all ended, with
+  the summary names nothing, look at the job's log. Running into the 60-minute limit or a report
+  that can't be read counts as failing again. If the job's own setup broke, rerun the failed jobs
+  as below.
+- **It is green, so no repeated test failed again:** first look at why each job failed. A job that
+  failed without a failed test isn't repeated, for example when a spec file didn't load, and that
+  can be a real fault. Otherwise rerun the failed jobs once they have all ended, with
   `gh run rerun <run id> --failed`. If they fail again, treat it as a real fault.
-- **It was skipped**, for example because a job was cancelled: rerun the failed jobs as well.
+- **It was skipped because `reuse` failed:** the log of `reuse` names the earlier full run that failed
+  on the same commit. Go by that run and leave this one alone.
+- **It was skipped for another reason**, for example because a job was cancelled: rerun the failed
+  jobs as well.
 - **No full run started:** start one with `gh workflow run ci.yml --ref main`.
 
 **No release of anything older while a full run on `main` is red.** That includes promoting an
