@@ -441,9 +441,10 @@ describe('a page that opens after a write was taken', () => {
     kept.taken.set('broken', '{"write":"{}"}');
     kept.store.forget = () => new Promise(() => {});
     const page = kept.open();
-    const before = performance.now();
-    await page.writes.restore();
-    expect(performance.now() - before).toBeLessThan(LOOK_MS);
+    const restored = vi.fn();
+    void page.writes.restore().then(restored);
+    await settle();
+    expect(restored).toHaveBeenCalled();
     expect(page.text()).toBe('mine');
   });
 });
