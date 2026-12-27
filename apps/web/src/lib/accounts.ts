@@ -29,6 +29,7 @@ import {
   forgetPush,
   leavePush,
   leftPush,
+  pausePush,
   resumePush,
   syncPush,
 } from './push';
@@ -359,4 +360,15 @@ async function leaveCurrent(user: SignedInUser | null, account: Account | undefi
   if (next) activateAccount(next.user.id);
   // A full reload drops this user's synced notes from memory.
   window.location.assign(next ? accountPath(next.user.id) : '/login');
+}
+
+/** Leaves for the sign-in page after the session has ended. */
+export function signInAgain() {
+  // Keeps the device's notes and outbox: signing in as the same user picks them up again.
+  void pausePush(getSignedInUser()?.id)
+    .catch(() => undefined)
+    .finally(() => {
+      clearAuthToken();
+      window.location.assign('/login');
+    });
 }

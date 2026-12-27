@@ -40,7 +40,7 @@ const Reminders = registerPlugin<{
   pendingSnoozes(): Promise<unknown>;
   ackSnoozes(options: { noteIds: string[] }): Promise<void>;
   test(): Promise<void>;
-  clear(options: { account?: string }): Promise<void>;
+  clear(options: { account?: string; returning?: boolean }): Promise<void>;
   addListener(event: 'open', listener: (event: unknown) => void): Promise<PluginListenerHandle>;
 }>('Reminders');
 
@@ -89,11 +89,12 @@ export const nativeReminders = {
   /**
    * An account signing out: the phone forgets its alarms and its token, and goes on ringing
    * for the others. For the account in use, nothing more is told to the phone until the
-   * page next loads.
+   * page next loads. One that is `returning` signs in again: the phone still knows what has
+   * rung, so that it does not ring twice.
    */
-  async clear(userId?: string) {
+  async clear(userId?: string, returning = false) {
     if (!userId || userId === getSignedInUser()?.id) cleared = true;
-    if (available) await Reminders.clear({ account: userId });
+    if (available) await Reminders.clear({ account: userId, returning });
   },
   /** A tapped notification opens its note, including the one that launched the app. */
   onOpen(open: (noteId: string, userId?: string) => void) {

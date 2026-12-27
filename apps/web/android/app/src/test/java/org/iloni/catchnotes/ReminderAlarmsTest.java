@@ -1,6 +1,7 @@
 package org.iloni.catchnotes;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 
 import android.app.Notification;
 import android.app.NotificationManager;
@@ -32,7 +33,7 @@ public class ReminderAlarmsTest {
     @Before
     public void setup() {
         context = RuntimeEnvironment.getApplication();
-        ReminderAlarms.clear(context, null);
+        ReminderAlarms.clear(context, null, false);
         ReminderAlarms.preferences(context).edit().putBoolean("enabled", true).apply();
         notifications = Shadows.shadowOf(context.getSystemService(NotificationManager.class));
     }
@@ -98,6 +99,33 @@ public class ReminderAlarmsTest {
         sync(alarms(wall(5)));
         assertEquals(0, notifications.size());
         assertEquals(1, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+    }
+
+    private void enable() {
+        ReminderAlarms.preferences(context).edit().putBoolean("enabled", true).apply();
+    }
+
+    @Test
+    public void doesNotRingAgainForAnAccountThatSignsInAgain() throws Exception {
+        String time = wall(-2);
+        sync(alarms(time));
+        ReminderAlarms.dismiss(context, NOTE);
+
+        ReminderAlarms.clear(context, ACCOUNT, true);
+        assertFalse(ReminderAlarms.enabled(context));
+        assertEquals(0, ReminderAlarms.accounts(context).length());
+        enable();
+        sync(alarms(time));
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
+    public void forgetsWhatRangWithTheLastAccountThatSignsOut() throws Exception {
+        sync(alarms(wall(-2)));
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertFalse(ReminderAlarms.enabled(context));
+        assertFalse(ReminderAlarms.preferences(context).contains("rung"));
+        assertFalse(ReminderAlarms.preferences(context).contains("walls"));
     }
 
     @Test

@@ -213,7 +213,7 @@ describe('native reminders', () => {
   it('keeps handing the phone its reminders after another account signs out', async () => {
     watchNativeReminders();
     await nativeReminders.clear('bob');
-    expect(native.clear).toHaveBeenCalledWith({ account: 'bob' });
+    expect(native.clear).toHaveBeenCalledWith({ account: 'bob', returning: false });
     native.watch.mock.calls[0]?.[0]([alarm]);
     expect(native.sync).toHaveBeenCalledTimes(1);
   });
@@ -250,7 +250,7 @@ describe('native reminders', () => {
   it('hands nothing more to the phone after signing out clears it', async () => {
     watchNativeReminders();
     await nativeReminders.clear('ada');
-    expect(native.clear).toHaveBeenCalledWith({ account: 'ada' });
+    expect(native.clear).toHaveBeenCalledWith({ account: 'ada', returning: false });
     native.watch.mock.calls[0]?.[0]([alarm]);
     expect(native.sync).not.toHaveBeenCalled();
     await nativeReminders.resume();

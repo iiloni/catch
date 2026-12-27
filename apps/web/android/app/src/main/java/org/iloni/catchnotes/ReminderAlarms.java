@@ -451,9 +451,11 @@ final class ReminderAlarms {
 
     /**
      * Signing out: nothing of the account is left to ring or to ask the server with. The
-     * other accounts ring on. With nobody left, notifications are off for whoever is next.
+     * other accounts ring on. With nobody left, notifications are off for whoever is next. An
+     * account that is `returning` signs in again: the phone still knows what has rung, or a
+     * reminder from before would ring twice.
      */
-    static synchronized void clear(Context context, String account) {
+    static synchronized void clear(Context context, String account, boolean returning) {
         JSONObject accounts = accounts(context);
         if (account == null) accounts = new JSONObject();
         else accounts.remove(account);
@@ -468,7 +470,10 @@ final class ReminderAlarms {
         }
         saveAccounts(context, accounts);
         SharedPreferences.Editor editor = preferences(context).edit().putString("snoozes", snoozes.toString());
-        if (accounts.length() == 0) editor.remove("rung").remove("walls").putBoolean("enabled", false);
+        if (accounts.length() == 0) {
+            editor.putBoolean("enabled", false);
+            if (!returning) editor.remove("rung").remove("walls");
+        }
         editor.apply();
         schedule(context);
     }
