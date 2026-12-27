@@ -30,6 +30,11 @@ export function connect(url: string, options: postgres.Options<Record<string, ne
 
 type Address = { host: string[]; port: number[]; path: string | false };
 
+const unanswered = () =>
+  Object.assign(new Error('The connection to Postgres was closed before it answered.'), {
+    code: 'ECONNRESET',
+  });
+
 /** The connections' sockets, to tell when one is gone that the package still takes for open. */
 class Sockets {
   private readonly all = new Set<Socket>();
@@ -46,8 +51,10 @@ class Sockets {
       if (event === 'close') this.all.delete(socket);
       return emit(event, ...args);
     };
-    // Postgres never closes only its own side. What is written after that would reach nobody.
-    socket.once('end', () => socket.destroy());
+    // Postgres never closes only its own side. What is written after that would reach nobody. One that
+    // closes without a word is a proxy that has no Postgres. The package would try that again at once
+    // and without end, and the query wait for as long. After an error, the query fails.
+    socket.once('end', () => socket.destroy(socket.bytesRead > 0 ? undefined : unanswered()));
     // The package reads these for the name in a certificate, and in what it says went wrong.
     Object.assign(socket, { host: host[at], port: port[at] });
     // Not before the package listens to it, which it does within this turn of the event loop.
@@ -71,28 +78,37 @@ class Sockets {
 }
 
 /**
- * Whether this says how the last query on a connection went, before that was cut. The package keeps
- * the last error that nothing followed, and fails the first query with it once it has connected
- * again. What Postgres turns a new connection away with is `FATAL` too, but never one of these.
- */
-const isLeftOver = (error: unknown, query: Query) =>
-  query.state === null &&
-  error instanceof postgres.PostgresError &&
-  (error.severity !== 'FATAL' || /^57P0[12]$/.test(error.code));
-
-/**
- * Has a query wait while a connection closes, which it could be given to, and sends it after all when
- * it fails for another before it was sent.
+ * Has a query wait while a connection closes, which it could be given to. And sends it after all when
+ * it fails with what Postgres said to another: the package keeps an error that nothing followed before
+ * the connection was cut, and fails the first query with it once it has connected again.
  */
 function holdWhileClosing(sql: postgres.Sql, sockets: Sockets) {
+  /**
+   * The connections that have run a query, each of which can have kept one such error. An error for
+   * a query that was never sent can also be why Postgres turns a new connection away. Then it soon
+   * runs out of these, and the query fails.
+   */
+  const used = new Set<unknown>();
+
   const held = <Result>(asked: Result) => {
     if (!(asked instanceof Promise)) return asked;
     const query = asked as unknown as Query;
-    const { handler, reject } = query;
+    const { handler, resolve, reject } = query;
     const send = () =>
       sockets.closing ? void sockets.closed().then(() => handler(query)) : handler(query);
     query.handler = send;
-    query.reject = (error) => (isLeftOver(error, query) ? send() : reject(error));
+    query.resolve = (result) => {
+      used.add(query.state);
+      resolve(result);
+    };
+    query.reject = (error) => {
+      if (query.state) used.add(query.state);
+      else if (error instanceof postgres.PostgresError && used.size > 0) {
+        used.delete(used.values().next().value);
+        return send();
+      }
+      reject(error);
+    };
     return asked;
   };
   const unsafe = sql.unsafe.bind(sql);
@@ -110,6 +126,7 @@ function holdWhileClosing(sql: postgres.Sql, sockets: Sockets) {
  */
 type Query = {
   handler: (query: Query) => unknown;
+  resolve: (result: unknown) => void;
   reject: (error: unknown) => void;
   state: unknown;
 };

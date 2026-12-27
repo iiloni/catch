@@ -32,7 +32,7 @@ describe.skipIf(!base)('replica identities against Postgres', () => {
     url.pathname = name;
     url.username = name;
     url.password = name;
-    // Without the types of arrays, like the server's own (db/client.ts).
+    // Without the types of arrays, like the server's own (db/connect.ts).
     sql = connect(url.href, { max: 3, onnotice: () => {} });
     await migrate(drizzle(sql), { migrationsFolder });
   }, 60_000);
@@ -84,7 +84,7 @@ describe.skipIf(!base)('replica identities against Postgres', () => {
 
   it('does not keep the server from starting when Postgres fails it', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const closed = postgres(base!, { max: 1 });
+    const closed = connect(base!, { max: 1 });
     await closed.end();
     await setReplicaIdentities(closed);
     expect(log).toHaveBeenCalledOnce();

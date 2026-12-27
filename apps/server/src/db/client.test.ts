@@ -268,6 +268,7 @@ describe('when a connection is reset', () => {
 
 it.each<[string, string, string, (sql: Sql) => () => Promise<unknown>]>([
   ['that it ends the connection', 'FATAL', '57P01', (sql) => () => sql`SELECT again`.simple()],
+  ['that it took too long', 'FATAL', '25P04', (sql) => () => sql.begin(async () => {})],
   ['why a query failed', 'ERROR', '23505', (sql) => () => sql.begin(async () => {})],
 ])(
   'fails only one query when the last that Postgres says is %s',
@@ -286,13 +287,51 @@ it.each<[string, string, string, (sql: Sql) => () => Promise<unknown>]>([
   },
 );
 
-it('says why Postgres turns a connection away', async () => {
-  const sql = await clientOf(answer, (socket) => {
-    socket.end(error('FATAL', '53300'), 'latin1');
+describe('when Postgres takes no new connections', () => {
+  // From a pooler, an error can lack the field that the package reads its severity from.
+  const refusal = 'SFATAL\0C08P01\0Mno\0\0';
+  const FROM_POOLER = `E\0\0\0${String.fromCharCode(refusal.length + 4)}${refusal}`;
+
+  it.each([
+    ['is full', '53300', error('FATAL', '53300')],
+    ['is stopping', '57P01', error('FATAL', '57P01')],
+    ['is behind a pooler that refuses', '08P01', FROM_POOLER],
+  ])('says so when it %s, also after others have worked', async (_, code, said) => {
+    let refuses = true;
+    let refused = 0;
+    const sockets: Socket[] = [];
+    const sql = await clientOf(answer, (socket) => {
+      sockets.push(socket);
+      if (!refuses) return welcome(socket);
+      refused++;
+      socket.end(said, 'latin1');
+    });
+    await expect(sql.unsafe('SELECT mine')).rejects.toMatchObject({ code });
+    await expect(sql.begin(async () => {})).rejects.toMatchObject({ code });
+    expect(refused).toBe(2);
+
+    refuses = false;
+    await Promise.all(Array.from({ length: 10 }, () => sql.unsafe('SELECT works')));
+    refuses = true;
+    for (const socket of sockets) socket.destroy();
+    await settled();
+    await expect(sql.unsafe('SELECT mine')).rejects.toMatchObject({ code });
+    // Each of the ten could have failed it with an error of its last query. After that, it is told.
+    expect(refused).toBeLessThanOrEqual(2 + 11);
+    expect(uncaught).toEqual([]);
   });
-  await expect(sql.unsafe('SELECT mine')).rejects.toMatchObject({ code: '53300' });
-  await expect(sql.begin(async () => {})).rejects.toMatchObject({ code: '53300' });
-  expect(uncaught).toEqual([]);
+
+  it('fails a query when a proxy closes each connection without a word', async () => {
+    let tries = 0;
+    const sql = await clientOf(answer, (socket) => {
+      tries++;
+      socket.end();
+    });
+    await expect(sql.unsafe('SELECT mine')).rejects.toMatchObject({ code: 'ECONNRESET' });
+    await expect(sql.begin(async () => {})).rejects.toMatchObject({ code: 'ECONNRESET' });
+    expect(tries).toBe(2);
+    expect(uncaught).toEqual([]);
+  });
 });
 
 it('works over TLS, also after a cut', async () => {

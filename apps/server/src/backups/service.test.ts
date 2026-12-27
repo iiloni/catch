@@ -204,6 +204,8 @@ describe('clearing up after a restore that was cut off', () => {
     startBackupSchedule();
     await minutes(10);
     expect(looks()).toBe(11);
+    // Said once, not each minute.
+    expect(logged).toHaveBeenCalledTimes(1);
     logged.mockRestore();
     vi.mocked(dropLeftScratch).mockResolvedValue();
     await minutes(60);
