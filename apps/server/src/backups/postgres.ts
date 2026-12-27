@@ -539,16 +539,21 @@ export async function restoreDatabase(
     });
   } finally {
     if (scratch) await close(scratch);
-    // What is wrong with the connection shows in the next statement, which says what is left behind.
-    await applySettings(live).catch(() => {});
-    await live
-      .unsafe(`DROP DATABASE IF EXISTS "${scratchName}" WITH (FORCE)`)
-      .catch((error: unknown) => console.error(`Could not drop ${scratchName}`, error));
-    if (sandboxed) {
-      await live
-        .unsafe(`DROP ROLE IF EXISTS "${scratchName}"`)
-        .catch((error: unknown) => console.error(`Could not drop role ${scratchName}`, error));
-    }
+    // Each after an answer, without which it could wait for good, for a proxy that has no Postgres.
+    // The first try for one may only find out that the connection was cut off before.
+    const drop = (what: string) =>
+      applySettings(live)
+        .catch(() => applySettings(live))
+        .then(() =>
+          live.unsafe(
+            `DROP ${what} IF EXISTS "${scratchName}"${what === 'DATABASE' ? ' WITH (FORCE)' : ''}`,
+          ),
+        )
+        .catch((error: unknown) =>
+          console.error(`Could not drop ${what.toLowerCase()} ${scratchName}`, error),
+        );
+    await drop('DATABASE');
+    if (sandboxed) await drop('ROLE');
     await close(live);
   }
 }

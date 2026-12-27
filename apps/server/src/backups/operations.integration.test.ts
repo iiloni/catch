@@ -480,13 +480,14 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
   }, 40_000);
 
   /** Another way to this file's database, which can be cut without touching Postgres itself. */
-  async function proxied() {
+  async function proxied(cutAt?: RegExp) {
     const real = new URL(config.databaseUrl);
     const sockets: Socket[] = [];
     const proxy = createServer((client) => {
       if (away) return void client.on('error', () => {}).end();
       const server = createConnection(Number(real.port || 5432), real.hostname);
       for (const socket of [client, server]) sockets.push(socket.on('error', () => {}));
+      client.on('data', (data) => cutAt?.test(data.toString('latin1')) && cut(true));
       client.pipe(server).pipe(client);
     }).listen(0, '127.0.0.1');
     await once(proxy, 'listening');
@@ -513,6 +514,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     ['restore', 'Postgres', false],
     ['query', 'Postgres', false],
     ['restore', 'only what is behind a proxy', true],
+    ['query', 'only what is behind a proxy', true],
   ])(
     'ends when a %s waits for an answer and %s goes away',
     async (kind, _, listens) => {
@@ -558,6 +560,26 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     },
     60_000,
   );
+
+  it('ends when only what is behind a proxy goes away while a restore clears up', async () => {
+    const { workDir, dumpFile } = await dumped(await createBackup(config, databaseOnly));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { url, cut } = await proxied(/DROP DATABASE/);
+    try {
+      const restored = restoreDatabase(url, dumpFile, { workDir, migrationsFolder }).then(
+        () => 'done',
+      );
+      const never = new Promise((resolve) => setTimeout(resolve, 30_000, 'still running'));
+      expect(await Promise.race([restored, never])).toBe('done');
+      // Neither the database nor its role could be dropped.
+      expect(logged).toHaveBeenCalledTimes(2);
+    } finally {
+      cut();
+      logged.mockRestore();
+    }
+    await dropLeftScratch(config.databaseUrl);
+    expect(await scratch()).toEqual([]);
+  }, 60_000);
 
   /** Notes that take a while to load, for the search index. */
   const fillWords = (rows: number) => sql`
