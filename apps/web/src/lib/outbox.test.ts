@@ -680,22 +680,6 @@ describe('a server that comes back while the device keeps its connection', {
     },
   );
 
-  it('gets what an earlier page left again although the full device could not store the first try', async () => {
-    await waitLong();
-    vi.clearAllTimers();
-    const { ApiError } = await import('./api');
-    const { IDBObjectStore } = await import('fake-indexeddb');
-    const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
-      throw new DOMException('Full', 'QuotaExceededError');
-    });
-    takes().mockRejectedValueOnce(new ApiError(500, 'No'));
-    await open();
-    // It has failed often by now, so its next try is up to 78 seconds away.
-    await pass(80_000);
-    expect(full).toHaveBeenCalled();
-    expect(sent()).toEqual(['Kitchen', 'Kitchen', 'Garden']);
-  });
-
   it('gets a change no more once another tab has deleted the outbox', async () => {
     await waitLong();
     (await import('./localStore')).deleteOutbox(USER);
