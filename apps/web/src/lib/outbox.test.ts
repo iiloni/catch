@@ -680,6 +680,42 @@ describe('a server that comes back while the device keeps its connection', {
     },
   );
 
+  it.each([
+    ['got through', false, false],
+    ['got through', false, true],
+    ['was refused', true, false],
+    ['was refused', true, true],
+  ])(
+    'gets the next change although the device cannot remove the one that %s (refused: %s, with a return held back: %s)',
+    async (_, isRefused, isHeldBack) => {
+      await waitLong();
+      if (isHeldBack) {
+        await comesBack('compatibility');
+        await pass(100);
+        await comesBack('compatibility');
+      }
+      const { ApiError } = await import('./api');
+      const { IDBObjectStore } = await import('fake-indexeddb');
+      const remove = IDBObjectStore.prototype.delete;
+      // What got through has left the outbox by the time the library removes it once more.
+      let works = isRefused ? 0 : 1;
+      const removed = vi.spyOn(IDBObjectStore.prototype, 'delete');
+      removed.mockImplementation(function (this: IDBObjectStore, key) {
+        works -= 1;
+        if (works === -1) throw new DOMException('Could not write', 'UnknownError');
+        return remove.call(this, key);
+      });
+      takes();
+      if (isRefused) mocks.createTag.mockRejectedValueOnce(new ApiError(400, 'No', true));
+      // By the outbox's own timer, which leaves none behind.
+      while (sent().length === 0) await pass(1000);
+      await pass(1000);
+      expect(removed).toHaveBeenCalled();
+      expect(sent()).toEqual(['Kitchen', 'Garden']);
+      expect(status.getSyncStatus().pending).toBe(0);
+    },
+  );
+
   it('gets a change no more once another tab has deleted the outbox', async () => {
     await waitLong();
     (await import('./localStore')).deleteOutbox(USER);

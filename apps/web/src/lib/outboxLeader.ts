@@ -258,11 +258,11 @@ export function readOutboxFirst(
 }
 
 /**
- * Has a write whose failed try the device cannot store, as when it is full, tried again all the same.
- * The library sets the time for that only once it has stored how often the write was tried, and would
- * otherwise leave it, and all that wait behind it, until something else has the outbox send. A page
- * that opens then finds the write as it was stored before, and sends that. Call it as soon as the
- * executor is made: a write that an earlier page left is sent while the app still starts.
+ * Has the outbox go on when the device cannot store how a try went, as when it is full. The library
+ * would otherwise stop there and set no time for the next try, so that this write, or those behind it,
+ * wait until something else has the outbox send. A page that opens then finds the write as it was stored
+ * before, and sends that. Call it as soon as the executor is made: a write that an earlier page left is
+ * sent while the app still starts.
  */
 export function keepTrying(executor: OfflineExecutor, isSigningOut: () => boolean) {
   // biome-ignore lint/complexity/useLiteralKeys: private.
@@ -273,29 +273,48 @@ export function keepTrying(executor: OfflineExecutor, isSigningOut: () => boolea
   executor['loadAndReplayTransactions'] = () => {
     // biome-ignore lint/complexity/useLiteralKeys: private.
     const outbox = executor['outbox'];
-    if (outbox && !isWrapped) {
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const sender = executor['executor'];
+    if (outbox && sender && !isWrapped) {
       isWrapped = true;
-      goOnUnstored(outbox, isSigningOut);
+      // Only as the sender sees it: others that remove a write need to know if that failed.
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      sender['outbox'] = goingOn(outbox, isSigningOut);
     }
     return load();
   };
 }
 
-function goOnUnstored(outbox: NonNullable<OfflineExecutor['outbox']>, isSigningOut: () => boolean) {
-  const update = outbox.update.bind(outbox);
-  outbox.update = async (id: string, changes: Partial<OfflineTransaction>) => {
-    try {
-      await update(id, changes);
-    } catch (error) {
-      // One that is gone was deleted by a sign-out, and is not sent on (`resumeOutbox`).
-      const isGone = await outbox.get(id).then(
-        (kept: OfflineTransaction | null) => !kept,
-        () => false,
-      );
-      if (isGone || isSigningOut()) throw error;
-      console.warn('The device could not store that a change was not sent.', error);
-    }
-  };
+type Outbox = NonNullable<OfflineExecutor['outbox']>;
+
+/** The outbox's store for the part of the library that sends, which stops at any error of it. */
+function goingOn(outbox: Outbox, isSigningOut: () => boolean): Outbox {
+  return Object.assign(Object.create(outbox), {
+    removeMany: outbox.removeMany.bind(outbox),
+    /** Notes that a try failed. */
+    update: async (id: string, changes: Partial<OfflineTransaction>) => {
+      try {
+        await outbox.update(id, changes);
+      } catch (error) {
+        // One that is gone was deleted by a sign-out, and is not sent on (`resumeOutbox`).
+        const isGone = await outbox.get(id).then(
+          (kept: OfflineTransaction | null) => !kept,
+          () => false,
+        );
+        if (isGone || isSigningOut()) throw error;
+        console.warn('The device could not store that a change was not sent.', error);
+      }
+    },
+    /** Takes out a write that is done, also one that `pushWrites` has taken out already. */
+    remove: async (id: string) => {
+      try {
+        await outbox.remove(id);
+      } catch (error) {
+        if (isSigningOut()) throw error;
+        console.warn('The device could not remove a change that is done.', error);
+      }
+    },
+  });
 }
 
 /**

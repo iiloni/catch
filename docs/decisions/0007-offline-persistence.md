@@ -283,9 +283,10 @@ random, so devices do not all return at once. A server that is still away gets n
   left before that, so if the try fails there is one more of the same change at once. One that left
   after the return gets no second try, also when that return counts only later. Nor does a change whose
   own check found the server back, which has not left yet.
-- A device that is full may be unable to store that a try failed. The change is tried again all the
-  same, after the same wait (`keepTrying` in `lib/outboxLeader.ts`): the library would set no time for it,
-  and it would hold up all that wait behind it.
+- A device that is full, or whose storage fails, may be unable to store that a try failed. The change is
+  tried again all the same, after the same wait (`keepTrying` in `lib/outboxLeader.ts`): the library
+  would set no time for it, and it would hold up all that wait behind it. Nor does the outbox stop when a
+  change that is done cannot be removed. If that is still stored, the next page sends it once more.
 - Nothing is woken while the account is signing out, which deletes what waits. If that is cut short,
   the outbox tries again as the tab finds out (`resumeOutbox`).
 
