@@ -213,9 +213,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      # Everything the build needs from Docker Hub. This step can be repeated, because it publishes
-      # nothing and runs before the login. The build below pushes, so it only ever runs once, and
-      # finds these images here. The flags are the ones the action would start its builder with.
+      # Every image the build downloads from Docker Hub. These commands can be repeated, because they
+      # publish nothing and run before the login. The build below pushes, so it only ever runs once.
+      # It finds the images here and only asks Docker Hub whether their tags still point to them.
+      # The flags are the ones the action would start its builder with.
       - name: Fetch the builder and the base images
         env:
           PLATFORM: linux/${{ matrix.arch }}
@@ -231,7 +232,8 @@ jobs:
             sed -nE 's|^FROM ([^ ]+:[^ ]+).*|COPY --from=\1 /etc/os-release /\1/|p' Dockerfile
           } > "$RUNNER_TEMP/base-images/Dockerfile"
           ./scripts/retry-docker-hub.sh docker buildx build --platform "$PLATFORM" \
-            --output type=cacheonly "$RUNNER_TEMP/base-images"
+            --output type=cacheonly "$RUNNER_TEMP/base-images" ||
+            echo '::warning::The base images are not here yet. The build will fetch what it needs.'
       # Finds that builder by its name, so it downloads nothing. It removes it after the job.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:

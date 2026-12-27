@@ -303,23 +303,39 @@ test('Release repeats downloads from Docker Hub, and never a step that publishes
   const root = join(import.meta.dirname, '..');
   const directory = mkdtempSync(join(tmpdir(), 'catch-base-images-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  writeFileSync(join(directory, 'docker'), '#!/bin/sh\necho "$*" >> "$RUNNER_TEMP/calls"\n', {
-    mode: 0o755,
-  });
+  writeFileSync(
+    join(directory, 'docker'),
+    '#!/bin/sh\necho "$*" >> "$RUNNER_TEMP/calls"\n[ "$2" != "$FAILS" ]\n',
+    {
+      mode: 0o755,
+    },
+  );
   const step = 'Fetch the builder and the base images';
   const body = stepBody('release.yml', step, 'run');
   // Without `--norc`, bash can load a profile that puts the real `docker` first.
-  const result = spawnSync('bash', ['--norc', '-e', '-c', body], {
-    cwd: root,
-    env: {
-      ...process.env,
-      PATH: `${directory}:${process.env.PATH}`,
-      RUNNER_TEMP: directory,
-      PLATFORM: 'linux/arm64',
-    },
-    encoding: 'utf8',
-  });
+  const run = (FAILS: string) => {
+    rmSync(join(directory, 'base-images'), { recursive: true, force: true });
+    rmSync(join(directory, 'calls'), { force: true });
+    return spawnSync('bash', ['--norc', '-e', '-c', body], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: `${directory}:${process.env.PATH}`,
+        RUNNER_TEMP: directory,
+        PLATFORM: 'linux/arm64',
+        FAILS,
+      },
+      encoding: 'utf8',
+    });
+  };
+  // Without a builder there is no release. Without the base images, the build still gets its turn.
+  assert.equal(run('inspect').status, 1);
+  const unfetched = run('build');
+  assert.equal(unfetched.status, 0, unfetched.stderr);
+  assert.match(unfetched.stdout, /^::warning::The base images are not here yet/m);
+  const result = run('');
   assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /::warning::/);
   const calls = readFileSync(join(directory, 'calls'), 'utf8').trim().split('\n');
   assert.equal(calls.length, 3);
   assert.match(calls[2], /--platform linux\/arm64 --output type=cacheonly \S+\/base-images$/);

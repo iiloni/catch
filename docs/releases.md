@@ -94,8 +94,9 @@ commit messages, but choose release versions explicitly.
   both into the exact version. Each architecture has its own build cache. Android builds
   allow up to three attempts for transient dependency download failures; other failures stop immediately.
   The Docker jobs fetch their builder and base images in a step of their own, which tries a
-  [failed download from Docker Hub](ci.md) again up to three times. Steps that build, push or
-  publish run once: after a failure there, use Re-run failed jobs.
+  [failed download from Docker Hub](ci.md) again up to three times. The steps that build
+  and push the image, tag it or publish the release run once, and the build still asks Docker Hub
+  for the current digest of each base image. After a failure there, use Re-run failed jobs.
   Once both artifacts are ready, the publishing job uploads the APK and
   checksum to a draft release, updates the appropriate image aliases, and publishes the
   release. Preview GitHub Releases are marked as prereleases.
