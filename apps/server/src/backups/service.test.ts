@@ -1,4 +1,5 @@
 import { type BackupItem, DEFAULT_BACKUP_SCHEDULE } from '@catch/shared';
+import postgres from 'postgres';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../db/client';
 import { BackupError } from './errors';
@@ -162,21 +163,134 @@ describe('the daily schedule', () => {
   });
 });
 
-describe('what a killed restore left', () => {
-  beforeEach(() => void vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] }));
-  afterEach(() => void vi.useRealTimers());
+describe('clearing up after a restore that was cut off', () => {
+  const outcome: RestoreOutcome = {
+    manifest: {} as RestoreOutcome['manifest'],
+    safetyBackup: null,
+    missingAttachments: 0,
+  };
+  const looks = () => vi.mocked(dropLeftScratch).mock.calls.length;
+  const minutes = (count: number) => vi.advanceTimersByTimeAsync(count * 60_000);
 
-  it('is looked for again once Postgres has noticed that the restore is gone', async () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(dropLeftScratch).mockReset().mockResolvedValue();
+    vi.mocked(createBackup).mockReset();
+    vi.mocked(restoreBackup).mockReset();
+    vi.mocked(writeSchedule).mockReset().mockResolvedValue();
     vi.mocked(readSchedule).mockResolvedValue({
       schedule: DEFAULT_BACKUP_SCHEDULE,
       lastRunDate: null,
       ran: false,
     });
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it('looks again in the minutes after a start, and then no more', async () => {
     startBackupSchedule();
-    expect(dropLeftScratch).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(2 * 60_000);
-    expect(dropLeftScratch).toHaveBeenCalledTimes(3);
-    await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(vi.mocked(dropLeftScratch).mock.calls.length).toBeLessThan(10);
+    expect(looks()).toBe(1);
+    await minutes(2);
+    expect(looks()).toBe(3);
+    await minutes(60);
+    expect(looks()).toBe(5);
+  });
+
+  it('does not count the times that Postgres could not be asked', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(dropLeftScratch).mockRejectedValue(new Error('connect ECONNREFUSED'));
+    startBackupSchedule();
+    await minutes(10);
+    expect(looks()).toBe(11);
+    logged.mockRestore();
+    vi.mocked(dropLeftScratch).mockResolvedValue();
+    await minutes(60);
+    expect(looks()).toBe(16);
+  });
+
+  it('counts the times that Postgres refused, which it would each minute from then on', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const answer = (code: string) =>
+      Object.assign(Object.create(postgres.PostgresError.prototype), { code }) as Error;
+    // Still starting, and then a session that this user may not end.
+    vi.mocked(dropLeftScratch).mockRejectedValueOnce(answer('57P03'));
+    vi.mocked(dropLeftScratch).mockRejectedValue(answer('42501'));
+    startBackupSchedule();
+    await minutes(60);
+    expect(looks()).toBe(6);
+    logged.mockRestore();
+  });
+
+  it('looks again after a restore here, which may have lost its connection', async () => {
+    startBackupSchedule();
+    await minutes(60);
+    const before = looks();
+    vi.mocked(restoreBackup).mockRejectedValueOnce(new BackupError('The connection was lost.'));
+    await runRestore(NAME, null);
+    await minutes(60);
+    expect(looks()).toBe(before + 5);
+  });
+
+  it('does not look while a backup or a restore runs', async () => {
+    startBackupSchedule();
+    const backup = deferred<string>();
+    vi.mocked(createBackup).mockReturnValueOnce(backup.promise);
+    const backingUp = runBackup('manual', false);
+    await minutes(10);
+    expect(looks()).toBe(1);
+    backup.resolve(NAME);
+    await backingUp;
+
+    const restore = deferred<RestoreOutcome>();
+    vi.mocked(restoreBackup).mockReturnValueOnce(restore.promise);
+    const restoring = runRestore(NAME, null);
+    await minutes(10);
+    expect(looks()).toBe(1);
+    restore.resolve(outcome);
+    await restoring;
+    await minutes(1);
+    expect(looks()).toBe(2);
+  });
+
+  it('is done before a scheduled backup of the same minute begins', async () => {
+    vi.setSystemTime(new Date('2026-10-07T12:00:00Z'));
+    vi.mocked(readSchedule).mockResolvedValue({
+      schedule: { ...DEFAULT_BACKUP_SCHEDULE, enabled: true, time: '03:00', timeZone: 'UTC' },
+      lastRunDate: '2026-10-06',
+      ran: true,
+    });
+    vi.mocked(createBackup).mockRejectedValue(new BackupError('No.'));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const look = deferred<void>();
+    vi.mocked(dropLeftScratch).mockReturnValueOnce(look.promise);
+    startBackupSchedule();
+    await minutes(0);
+    expect(isBusy()).toBe(true);
+    expect(createBackup).not.toHaveBeenCalled();
+    look.resolve();
+    await minutes(0);
+    expect(createBackup).toHaveBeenCalledTimes(1);
+    expect(isBusy()).toBe(false);
+    logged.mockRestore();
+  });
+
+  it('is done before the next look or a restore begins', async () => {
+    const look = deferred<void>();
+    vi.mocked(dropLeftScratch).mockReturnValueOnce(look.promise);
+    startBackupSchedule();
+    await minutes(3);
+    expect(looks()).toBe(1);
+
+    vi.mocked(restoreBackup).mockResolvedValueOnce(outcome);
+    const restoring = runRestore(NAME, null);
+    // Claimed at once all the same: requests are turned away, and nothing else can start.
+    expect(isBusy()).toBe(true);
+    await minutes(1);
+    expect(restoreBackup).not.toHaveBeenCalled();
+    look.resolve();
+    await restoring;
+    expect(restoreBackup).toHaveBeenCalledTimes(1);
   });
 });

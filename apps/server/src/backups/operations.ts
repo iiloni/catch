@@ -42,13 +42,30 @@ const SAFETY_BACKUPS_KEPT = 3;
 const totalSize = (files: readonly AttachmentFile[]) =>
   files.reduce((sum, file) => sum + file.size, 0);
 
-/** Refuses a restore that would fill a disk. A Postgres without room stops for everyone. */
-const requireRestoreRoom = (needs: Parameters<typeof requireRoom>[0], stage: RestoreStage) =>
+/**
+ * What rows of this much text take in the database at most: 10 MB when it is empty, and short notes
+ * with their search index twice their text, as measured. An earlier release's backup does not say
+ * how large its data is, and this is all that is known of it before it is loaded. Only text in which
+ * hardly a word comes twice takes more, up to 5.6 times.
+ */
+const mostLoaded = (text: number) => 12 * 1024 * 1024 + 2.5 * text;
+
+type Need = { dir: string; bytes: number };
+
+/**
+ * Refuses a restore that would fill a disk. A Postgres without room stops for everyone. `whole` is
+ * what a restore needs from its start: the least and the most of it when only those are known, and
+ * the least alone when it is `atLeast`.
+ */
+const requireRestoreRoom = (rest: Need[], whole: Need[][], atLeast = false) =>
   requireRoom(
-    needs,
-    (needed) =>
-      // Halfway through loading, nobody knows how much is still to come.
-      `Restoring needs ${stage === 'loading' ? 'more than' : 'about'} ${Math.ceil(needed / 1024 / 1024)} MB of free space for a while, and the server has less.`,
+    rest.map((need, index) => ({ ...need, named: whole.map((needs) => needs[index]!.bytes) })),
+    (named) => {
+      const [least, most = least] = named.map((bytes) => Math.ceil(bytes / 1024 / 1024));
+      const about = atLeast ? 'more than' : 'about';
+      const amount = most === least ? `${about} ${least}` : `between ${least} and ${most}`;
+      return `Restoring needs ${amount} MB of free space for a while, and the server has less.`;
+    },
   );
 
 type CreateOptions = {
@@ -170,35 +187,52 @@ export async function restoreBackup(config: BackupConfig, path: string): Promise
       backupsDir,
       ...(existsSync(attachmentsDir) ? [attachmentsDir] : []),
     ]);
-    const hasRoom = (stage: RestoreStage, data: number, dump = 0) => {
-      const times = ROOM[stage];
-      const together = beside === backupsDir;
-      // The safety backup is no larger than the data it is of.
-      const written = dump + (together ? times.all : times.files) * data + liveSize;
-      return requireRestoreRoom(
-        [
-          { dir: backupsDir, bytes: written },
-          ...(beside && !together ? [{ dir: beside, bytes: times.database * data }] : []),
-          ...(files.length > 0 ? [{ dir: attachmentsDir, bytes: totalSize(files) }] : []),
-        ],
-        stage,
-      );
-    };
     const { size } = manifest.database;
-    await hasRoom('start', size ?? dumpSize, dumpSize);
+    const together = beside === backupsDir;
+    let text = 0;
+    /** What the restore still takes of each disk from this stage on, always in the same order. */
+    const needs = (stage: RestoreStage, data: number, dump = 0): Need[] => {
+      const times = ROOM[stage];
+      // An earlier release's backup does not say how large its data is, and this server's own says
+      // nothing about it. The rows as text do: Postgres takes no less than half of that for nearly
+      // all data, and a small disk can fill sooner than the loading is stopped.
+      const guess = stage === 'start' && size === undefined ? Math.max(text / 2, dumpSize) : 0;
+      const likely = Math.max(data, guess);
+      const atLeast = (together ? times.all : times.files) * likely;
+      const toWrite = stage === 'written' ? 0 : text;
+      const beyondText = together ? times.database : ROOM.written.files;
+      return [
+        // The safety backup is no larger than the data it is of.
+        {
+          dir: backupsDir,
+          bytes: dump + Math.max(atLeast, toWrite + beyondText * data) + liveSize,
+        },
+        ...(beside && !together ? [{ dir: beside, bytes: times.database * likely }] : []),
+        ...(files.length > 0 ? [{ dir: attachmentsDir, bytes: totalSize(files) }] : []),
+      ];
+    };
+    /** All that has to be free to start again, for the message, once this much is there. */
+    const whole = (stage: RestoreStage, data: number) => {
+      const least = needs('start', Math.max(data, size ?? 0), dumpSize);
+      const certain = size !== undefined || stage === 'loaded' || stage === 'written';
+      if (certain) return [least];
+      return [least, needs('start', Math.max(data, mostLoaded(text)), dumpSize)];
+    };
+    // Unpacked first, so that a refusal can name all that the rows take.
+    const asked = needs('start', size ?? 0, dumpSize);
+    const toUnpack = asked.map((need, index) => ({ ...need, bytes: index === 0 ? dumpSize : 0 }));
+    await requireRestoreRoom(toUnpack, [asked], true);
     const dumpFile = join(work, DATABASE);
     await extractFile(archive, DATABASE, dumpFile);
-    // An earlier release's backup does not say how large its data is, and this server's own says
-    // nothing about it. The rows as text do: Postgres takes no less than half of that for nearly
-    // all data, and a small disk can fill sooner than the loading is stopped.
-    if (size === undefined) {
-      await hasRoom('start', (await rowsAsText(config.databaseUrl, dumpFile)) / 2);
-    }
+    // The dump is compressed, and may hold a hundred times its own size.
+    text = await rowsAsText(config.databaseUrl, dumpFile);
+    await requireRestoreRoom(needs('start', size ?? 0), whole('start', 0));
     await restoreDatabase(config.databaseUrl, dumpFile, {
       workDir: work,
       migrationsFolder: config.migrationsFolder,
       migrated,
-      hasRoom,
+      // What is there already is not part of the rest.
+      hasRoom: (stage, data) => requireRestoreRoom(needs(stage, data), whole(stage, data)),
       // Only once the backup has proved good: one that fails must not push out the copies from
       // before the restores that worked.
       beforeReplace: async (attachments) => {

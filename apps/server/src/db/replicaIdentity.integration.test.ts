@@ -31,7 +31,8 @@ describe.skipIf(!base)('replica identities against Postgres', () => {
     url.pathname = name;
     url.username = name;
     url.password = name;
-    sql = postgres(url.href, { max: 3, onnotice: () => {} });
+    // Without the types of arrays, like the server's own (db/client.ts).
+    sql = postgres(url.href, { max: 3, fetch_types: false, onnotice: () => {} });
     await migrate(drizzle(sql), { migrationsFolder });
   }, 60_000);
 
@@ -96,7 +97,7 @@ describe.skipIf(!base || !electric)('the first shape on a table against Electric
   let sql: postgres.Sql;
 
   beforeAll(async () => {
-    sql = postgres(base!, { max: 3, onnotice: () => {} });
+    sql = postgres(base!, { max: 3, fetch_types: false, onnotice: () => {} });
     await sql`CREATE SCHEMA ${sql(schema)}`;
     await sql`CREATE TABLE ${sql(table)} (id int PRIMARY KEY, value int)`;
     await sql`INSERT INTO ${sql(table)} VALUES (1, 0)`;

@@ -49,8 +49,13 @@ it('leaves no temporary file when it cannot write what it remembers', async () =
 
 it('counts what it leaves free in the room it says is needed', async () => {
   const bytes = 1024 ** 5;
-  const refused = requireRoom([{ dir, bytes }], (needed) => `Needs ${needed - bytes} more`);
-  await expect(refused).rejects.toThrow(`Needs ${32 * 1024 * 1024} more`);
+  // The second is on the same disk, and part of the first is there already.
+  const needs = [
+    { dir, bytes, named: [bytes + 5] },
+    { dir: config.backupsDir, bytes: 1, named: [2] },
+  ];
+  const refused = requireRoom(needs, ([needed]) => `Needs ${needed! - bytes} more`);
+  await expect(refused).rejects.toThrow(`Needs ${32 * 1024 * 1024 + 7} more`);
 });
 
 async function archive(path: string, { latestMigration = 1, secret = 'a-secret' } = {}) {

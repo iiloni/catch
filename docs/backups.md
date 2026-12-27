@@ -100,23 +100,37 @@ copy of one signs nobody in, and a restore leaves people to sign in again.
    (if their account is in the backup); everyone else signs in again.
 
 If the server is stopped halfway, the data is as it was before, or all of the backup's. The next
-start removes the temporary database, and the files in `.tmp/` go within hours. After a kill, or when
-the connection to a Postgres on another machine is lost, Postgres can take a minute to let go of the
-tables, and Catch waits for that when it starts.
+start or restore removes the temporary database, and the files in `.tmp/` go within hours. After a
+kill, or when the connection to a Postgres on another machine is lost, Postgres can take a minute to
+let go of the tables, and Catch waits for that when it starts. Until then the temporary database counts
+as in use and stays. So the server looks for one five times, a minute apart, after it starts and after
+each restore of its own, and never while a backup or restore runs. A time that it cannot reach Postgres
+does not count, one that Postgres refuses does. A restore holds several connections to its temporary database, so that losing one does
+not give it away to another server on the same Postgres that looks for leftovers.
+
+A restore whose connection to Postgres is closed on the way ends within a minute, mostly within seconds,
+and says that it failed.
 
 A restore needs free space for a while: seven to eight times the size of the database, plus the
 attachments that the server lacks. It does not start without that, and stops before it has
-changed anything if the backup turns out to need more than there is.
+changed anything if the backup turns out to need more than there is. The message names all that has
+to be free on the disk that is short to start again, with the 32 MB that always stay free.
+
+Pasted logs and other text that repeats itself can need more. Postgres keeps such text compressed, and a
+restore writes it out in full, once. So Catch counts the rows of each backup as text first. Where they
+take more than half the size of the database, it asks for them and 5.5 times the size of the database.
 
 Backups made by v0.8.8 and older do not say how large their database is. A restore of one starts with
-less room: three times the size of its rows as text, which Catch counts first, plus the size of the
-server's database now, the backup's `database.dump` and the attachments that the server lacks. It
-measures the data as it loads, and stops as soon as the rest would not fit.
+less room: three times the size of its rows as text, plus the size of the server's database now, the
+backup's `database.dump` and the attachments that the server lacks. It measures the data as it loads,
+and stops as soon as the rest would not fit. The message then says "between" two amounts. The first is
+needed at least. The second is enough, except for notes in which hardly a word comes twice, such as
+long lists of codes: their search index can be larger than that allows for.
 
 Postgres takes most of that room, on its own disk. The server asks Postgres which machine and disk
 it is on, and counts its share there if the backups or the attachments are on that disk too. If
 neither is, for example with Postgres on another machine, only the files written on this side
-count: about four times the size of the database at most. Whether Postgres has room for the rest,
+count: about four times the size of the database, or more for text that repeats itself. Whether Postgres has room for the rest,
 about 5.5 times, is then for you to check. The server can only find out as a superuser, like the
 database user of the supplied Compose file, and with the data and the backups on ordinary disks
 rather than network shares. Otherwise it takes Postgres to be on the disk with the backups.
@@ -126,6 +140,19 @@ Electric has read it, and what it sets aside for Electric (`pg_replslot`). Measu
 and Electric 1.8.1, on databases of 50 to 150 MB of short notes, long notes and sealed data, a
 restore took at most 5.0 to 5.4 times the size of the database, besides the backup's own dump and
 the safety backup. It asks for 6 times, plus those two.
+
+Text that repeats itself was measured in the same way, on databases of 10 to 31 MB. The last column is
+from when the text is written out until the live rows are replaced, for which 3.5 times stays free:
+
+| Rows | As text, compared to the database | At most, on top of the text | While the rows are replaced |
+| --- | --- | --- | --- |
+| Pasted logs | 2.8 times | 5.1 times the database | 3.1 times |
+| Notes with one line over and over | 3.8 | 4.2 | 2.3 |
+| One log line over and over, 1 MB a note | 12 | 2.6 | 0.7 |
+| One phrase over and over, 1 MB a note | 28 | 3.1 | 1.1 |
+
+How large rows are once loaded, beside the 8 MB of an empty database: sealed notes, history, tags and
+notes of ordinary words 1.0 to 2.0 times their text, and notes of ever new codes up to 5.6 times.
 
 **Restore only files you trust.** A backup holds SQL, which the restore runs. With the database
 user of the supplied Compose file, a superuser, it runs as a temporary user without rights over

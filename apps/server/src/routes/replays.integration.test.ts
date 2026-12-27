@@ -52,7 +52,7 @@ describe.skipIf(!serverUrl)('a change that is sent again', () => {
     await admin.unsafe(`CREATE DATABASE "${name}"`);
     const url = new URL(serverUrl);
     url.pathname = `/${name}`;
-    connection = postgres(url.toString(), { max: 5, onnotice: () => {} });
+    connection = postgres(url.toString(), { max: 5, fetch_types: false, onnotice: () => {} });
     database = drizzle(connection, { schema, casing: 'snake_case' });
     fixture.db = database;
     await migrate(database, { migrationsFolder });
