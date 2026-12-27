@@ -256,9 +256,12 @@ export function disablePush() {
   });
 }
 
-/** Remembers that the phone's reminders are on, for an account that leaves and may be back. */
+/**
+ * Remembers that the phone's reminders are on, for an account that leaves and may be back. Also
+ * where the phone's settings block them: allowed there again, they would ring.
+ */
 async function rememberOn(userId: string) {
-  const on = (await nativeReminders.state()) === 'on';
+  const on = await nativeReminders.wanted();
   if (on && isListed(userId)) localStorage.setItem(enabledKey(userId), LEAVING);
 }
 
@@ -388,7 +391,8 @@ export function syncPush() {
 /** With reminders off for whoever is signed in now, nobody who comes back turns them on. */
 async function syncPhone() {
   await refreshPushState();
-  if (state.get() === 'off' && !getAccounts().some(({ user }) => leftPush(user.id))) forgetPaused();
+  const isComingBack = getAccounts().some(({ user }) => leftPush(user.id));
+  if (!isComingBack && !(await nativeReminders.wanted())) forgetPaused();
 }
 
 export async function sendTestPush() {

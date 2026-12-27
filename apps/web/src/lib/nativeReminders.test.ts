@@ -20,6 +20,7 @@ const native = vi.hoisted(() => ({
   clear: vi.fn(async () => {}),
   hold: vi.fn(async () => {}),
   release: vi.fn(async () => {}),
+  turnOn: vi.fn(async () => {}),
   listen: vi.fn(),
   remove: vi.fn(async () => {}),
   resume: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock('@capacitor/core', () => ({
     clear: native.clear,
     hold: native.hold,
     release: native.release,
+    resume: native.turnOn,
     addListener: native.listen,
   }),
 }));
@@ -102,17 +104,21 @@ describe('native reminders', () => {
     expect(await nativeReminders.state()).toBe(state);
   });
 
-  it.each([
-    [{ enabled: false, permission: 'granted' }, 1],
-    [{ enabled: true, permission: 'granted' }, 0],
-    // Turning them on would ask for the permission, which only a tap may do.
-    [{ enabled: false, permission: 'prompt' }, 0],
-    [{ enabled: false, permission: 'denied' }, 0],
-  ])('resumes from %o', async (status, times) => {
-    native.status.mockResolvedValue(status);
+  it('turns reminders back on without asking for the permission, which only a tap may do', async () => {
     await nativeReminders.resume();
-    expect(native.enable).toHaveBeenCalledTimes(times);
+    expect(native.turnOn).toHaveBeenCalledOnce();
+    expect(native.enable).not.toHaveBeenCalled();
   });
+
+  it.each(['granted', 'prompt', 'denied'])(
+    'says whether they are on in Catch, whatever the phone allows (%s)',
+    async (permission) => {
+      native.status.mockResolvedValue({ enabled: true, permission });
+      expect(await nativeReminders.wanted()).toBe(true);
+      native.status.mockResolvedValue({ enabled: false, permission });
+      expect(await nativeReminders.wanted()).toBe(false);
+    },
+  );
 
   it("passes on the system's 12 or 24 hour switch", async () => {
     await nativeReminders.state();

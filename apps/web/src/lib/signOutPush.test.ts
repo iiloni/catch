@@ -627,10 +627,24 @@ describe('reminders on the phone', () => {
       await tab.push.enablePush();
       expect(ringing()).toEqual(['bob', 'ada']);
     });
+
+    it.each(['prompt', 'denied'] as const)(
+      'are as they were when the phone blocks them (%s), without asking',
+      async (permission) => {
+        await phoneWith(true, ada);
+        phone.permission = permission;
+        await cutSignOutShort();
+        await start();
+        expect(phone.asked).toBe(0);
+        // Allowed again in the phone's settings.
+        phone.permission = 'granted';
+        expect(ringing()).toEqual(['ada']);
+      },
+    );
   });
 
   describe('after signing in again', () => {
-    it.each(['granted'] as const)(
+    it.each(['granted', 'prompt', 'denied'] as const)(
       'are as they were for the only account (%s)',
       async (permission) => {
         await phoneWith(true, ada);

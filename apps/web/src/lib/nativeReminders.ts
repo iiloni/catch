@@ -42,6 +42,7 @@ const Reminders = registerPlugin<{
   test(): Promise<void>;
   hold(options: { account: string }): Promise<void>;
   release(options: { account: string }): Promise<void>;
+  resume(): Promise<void>;
   clear(options: { account?: string; returning?: boolean }): Promise<void>;
   addListener(event: 'open', listener: (event: unknown) => void): Promise<PluginListenerHandle>;
 }>('Reminders');
@@ -95,10 +96,16 @@ export const nativeReminders = {
     cleared = false;
     tellPhone();
   },
-  /** Turns reminders back on for an account that is back, without asking for anything. */
+  /** Whether they are on in Catch, where the phone's settings may still block them. */
+  async wanted() {
+    return (await status()).enabled;
+  },
+  /**
+   * Turns reminders back on for an account that is back. Asks for nothing: where the phone's
+   * settings block them, they ring once those allow it, as before.
+   */
   async resume() {
-    const { enabled, permission } = await status();
-    if (!enabled && permission === 'granted') await Reminders.enable();
+    await Reminders.resume();
   },
   test: () => Reminders.test(),
   /**
