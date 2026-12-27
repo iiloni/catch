@@ -23,10 +23,13 @@ paths:
   - "scripts/foundation.ts"
   - "scripts/memory-limit.sh"
   - "scripts/memory-limit.test.ts"
+  - "scripts/repeat-failures.test.ts"
+  - "scripts/repeat-failures.ts"
   - "scripts/start-e2e.test.ts"
   - "scripts/start-e2e.ts"
   - "scripts/turn-queue.sh"
   - "scripts/turn-queue.test.ts"
+  - "scripts/wait-for-ci.ts"
   - "scripts/worktree-processes.sh"
 ---
 
