@@ -161,6 +161,30 @@ outbox restores the optimistic state of writes left by an earlier visit and merg
 content saves of the same note (`mergeQueuedWrites`), since autosave queues the whole note
 every time typing pauses.
 
+**A change is on the device as soon as it is on the screen.** `write()` asks IndexedDB to store the
+change in the same browser task in which the page shows it. Left to itself, the browser commits it only
+once the page has heard that this worked, after every earlier transaction on the outbox, and undoes it
+if the page goes away first. A page that is busy drawing hears late, so a reload, a closed tab or the
+end of the app just after a change could lose it. Every transaction on the outbox is therefore
+committed as it is made (`commitNow` in `lib/localStore.ts`). So are the reads, since changes wait
+behind them.
+
+The editor saves half a second after the last key, so what was typed since is stored only as the page
+goes. A write asked for as a reload hides the page can still be dropped, however it is committed: the
+next page can start some 10 ms later. So `useNoteAutosave` saves on `beforeunload`, for which the browser
+waits before it leaves. Hiding the page saves too, since a phone that puts the app away gives no
+other sign. There are exceptions:
+
+- What was typed in the last half second goes if the browser or the app is killed without either event.
+- A tab without the outbox stores nothing, and one that is just reading or taking it over stores a
+  change only once it has read what was left there.
+- A change made while the account signs out in another tab waits until that is settled.
+- `forget`, which may delete only what it finds unchanged, is committed in the answer to its read. It
+  runs as a page opens, and a change made in that moment waits for it.
+- If the browser has closed the outbox's connection, as under storage pressure, the next change waits
+  until it is open again.
+- A webview from before 2019 has no `commit()`, and works as before.
+
 **A write the server has taken leaves the queue, and shows until its rows are saved.** Kept in the
 outbox until it streamed back, it was sent again by the next start over anything newer. Dropped
 instead, a page that opened offline showed the rows from before it, and the next edit of a note's

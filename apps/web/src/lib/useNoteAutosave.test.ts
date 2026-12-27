@@ -63,6 +63,20 @@ describe('autosave durability', () => {
     unmount();
   });
 
+  it('saves what was just typed before a reload starts to leave the page', () => {
+    pendingStorage();
+    const { result, unmount } = renderHook(() => useNoteAutosave('note'));
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(mocks.update).not.toHaveBeenCalled();
+    const content: Parameters<typeof result.current.save>[0] = [
+      { type: 'paragraph', content: 'Typed just now' },
+    ];
+    act(() => result.current.save(content));
+    window.dispatchEvent(new Event('beforeunload'));
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith('note', { content });
+    unmount();
+  });
+
   it('vault locking waits for a debounced save before freezing history', async () => {
     const storage = pendingStorage();
     const { result, unmount } = renderHook(() => useNoteAutosave('note'));
