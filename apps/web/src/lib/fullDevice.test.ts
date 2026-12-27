@@ -830,11 +830,18 @@ describe('a device that cannot store how a try went', { timeout: 20_000 }, () =>
       await pass(100);
       const asked: string[] = [];
       const { put, delete: remove } = IDBObjectStore.prototype;
-      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (value, key) {
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        value,
+        key,
+      ) {
         asked.push(`put ${key}`);
         return put.call(this, value, key);
       });
-      vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (key) {
+      vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (
+        this: IDBObjectStore,
+        key,
+      ) {
         asked.push(`delete ${key}`);
         return remove.call(this, key);
       });
