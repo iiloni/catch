@@ -125,6 +125,34 @@ test('tables that a proxy refuses read as offline, though the check gets through
   await expectSaved(page);
 });
 
+test('the app is online again soon after a proxy lets its tables through, though nothing changes', async ({
+  page,
+}) => {
+  await start(page);
+  let passing: 'none' | 'all but tags' | 'all' = 'none';
+  let tagsRefused = 0;
+  await page.route('**/api/shapes/**', (route) => {
+    const isTags = new URL(route.request().url()).pathname.endsWith('/tags');
+    // The server holds a request for a table in which nothing changes, for some 20 seconds. In
+    // development it is not asked to hold one, so here none is ever answered.
+    if (passing === 'all' || (passing === 'all but tags' && !isTags)) return;
+    if (isTags) tagsRefused += 1;
+    return route.fulfill(signInPage);
+  });
+  await expect(offline(page)).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect.poll(() => tagsRefused, { timeout: APP_LOAD_TIMEOUT }).toBeGreaterThan(0);
+
+  passing = 'all but tags';
+  const before = tagsRefused;
+  await expect.poll(() => tagsRefused, { timeout: 45_000 }).toBeGreaterThan(before + 2);
+  await expect(offline(page)).toBeVisible();
+
+  // The tables wait at most ten seconds between tries, and two more tell that one is held.
+  passing = 'all';
+  await expect(offline(page)).toBeHidden({ timeout: 18_000 });
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
 test('a session that has ended is noticed behind a proxy’s own page', async ({
   page,
   isMobile,

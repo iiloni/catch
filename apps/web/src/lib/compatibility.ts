@@ -28,19 +28,20 @@ export function mayBeOwnAnswer(response: Response) {
 }
 
 /**
- * A table was last answered by a proxy that asks for a sign-in. The proxy can let the check through
- * and nothing else, so only a table that is answered says that the server can be reached again.
+ * The tables whose last request a proxy answered with a 401, by path, and the signal of that request.
+ * The proxy can let the check through and nothing else, so only the tables themselves say that the
+ * server can be reached again.
  */
-let proxyAsksTables = false;
+const refusedTables = new Map<string, AbortSignal | null | undefined>();
 /**
  * How long a table's request may go unanswered before it counts as let through. A proxy refuses one at
  * once, and the server holds a live one for some 20 seconds while nothing changes.
  */
 const LET_THROUGH_MS = 2000;
 
-/** Whether a proxy turns the tables away with a 401, so the server gives no rows. */
+/** Whether a proxy turns tables away with a 401, so the server gives no rows of theirs. */
 export function areTablesTurnedAway() {
-  return proxyAsksTables;
+  return refusedTables.size > 0;
 }
 
 let checkedUntil = 0;
@@ -166,7 +167,7 @@ export function checkCompatibility(force = false): Promise<void> {
       incompatibility: protocolCompatibility(API_PROTOCOL_VERSION, range.data),
     });
     checkedUntil = Date.now() + 60_000;
-    if (!proxyAsksTables) noteReached();
+    if (!areTablesTurnedAway()) noteReached();
     // The check is answered at once, a live shape request only when something changes.
     if (unreachable) {
       unreachable = false;
@@ -323,6 +324,7 @@ async function gatedFetch(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   ownSession: boolean,
+  send: typeof fetch = (...request) => fetch(...request),
 ) {
   await ensureCompatible();
   const headers = new Headers(input instanceof Request ? input.headers : undefined);
@@ -334,7 +336,7 @@ async function gatedFetch(
   const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
   if (method !== 'GET' && method !== 'HEAD') writesSent += 1;
   const sentAt = performance.now();
-  const response = await fetch(input, { ...init, credentials, headers });
+  const response = await send(input, { ...init, credentials, headers });
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   if (ownSession) await observeSignedOut(response, headers, sentAt, signal);
   await observeProtocolResponse(response);
@@ -358,22 +360,28 @@ function waitForSync(ready: () => boolean, signal?: AbortSignal | null) {
   });
 }
 
-/** The proxy that turned the tables away does so no more. */
-function noteLetThrough() {
-  if (!proxyAsksTables) return;
-  proxyAsksTables = false;
-  noteReached();
+/** The server answers a table's request, or holds it, so no proxy refuses that table any more. */
+function noteLetThrough(table: string) {
+  if (!areTablesTurnedAway()) return;
+  refusedTables.delete(table);
+  // One whose request was called off may never be asked for again, and would count for good.
+  for (const [other, signal] of refusedTables) if (signal?.aborted) refusedTables.delete(other);
+  if (!areTablesTurnedAway()) noteReached();
 }
 
-/** Passes a table's request on, which is let through if it is held after one was turned away. */
-async function noticeLetThrough(request: Promise<Response>) {
-  if (!proxyAsksTables) return request;
-  const timer = setTimeout(() => {
-    // Otherwise it was refused, and the server is slow to say whether the session stands.
-    if (sessionQuestions.size === 0) noteLetThrough();
-  }, LET_THROUGH_MS);
-  return request.finally(() => clearTimeout(timer));
-}
+/** Sends a table's request, which is let through if it is held after the last was refused. */
+const tableFetch = (table: string, input: RequestInfo | URL, init?: RequestInit) =>
+  gatedFetch(input, init, true, async (...request) => {
+    if (!refusedTables.has(table)) return fetch(...request);
+    // For the request alone: once it is refused, the server can be slow to say whether the session
+    // stands.
+    const timer = setTimeout(() => noteLetThrough(table), LET_THROUGH_MS);
+    try {
+      return await fetch(...request);
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 
 /** Keep Electric's stream alive but idle; its default handling terminates on a 426. */
 export const compatibleShapeFetch: typeof fetch = async (input, init) => {
@@ -384,7 +392,7 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
     await waitForSync(() => !getSyncStatus().signedOut, signal);
     try {
       await ensureCompatible();
-      const response = await noticeLetThrough(compatibleFetch(input, init));
+      const response = await tableFetch(table, input, init);
       // Electric makes a 401 terminal. Keep its local collection alive until reauthentication.
       if (response.status === 401) continue;
       // A proxy in front of a server that is down, or only Electric being down.
@@ -401,14 +409,14 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
         throw new Error('Not an answer from Electric');
       }
       // The server's own, also one that says that Electric is down.
-      if (mayBeOwnAnswer(response)) noteLetThrough();
+      if (mayBeOwnAnswer(response)) noteLetThrough(table);
       if (response.ok) tableIsBack(table);
       return response;
     } catch (error) {
       if (!(error instanceof CompatibilityError)) {
         if (!signal?.aborted) {
           if (error instanceof ProxySignInError) {
-            proxyAsksTables = true;
+            refusedTables.set(table, signal);
             updateSyncStatus({ offline: true });
           }
           recheckServer(table);

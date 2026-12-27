@@ -1,5 +1,5 @@
 import { API_PROTOCOL_HEADER, API_PROTOCOL_VERSION } from '@catch/shared';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // A 401 can come from something in front of the server, which says nothing of the session (ADR 0013).
 
@@ -12,14 +12,14 @@ const mark = { [API_PROTOCOL_HEADER]: String(API_PROTOCOL_VERSION) };
 const range = { min: API_PROTOCOL_VERSION, max: API_PROTOCOL_VERSION };
 
 /** What answers each kind of request. */
-let checked: () => Response;
+let checked: () => Response | Promise<Response>;
 let session: () => Response | Promise<Response>;
-let data: () => Response | Promise<Response>;
+let data: (path: string) => Response | Promise<Response>;
 const fetcher = vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
   const { pathname } = new URL(input instanceof Request ? input.url : input);
   if (pathname === '/api/compatibility') return checked();
   if (pathname === '/api/auth/get-session') return session();
-  return data();
+  return data(pathname);
 });
 const asked = (path: string) =>
   fetcher.mock.calls.filter(([input]) => String(input).endsWith(path)).length;
@@ -37,7 +37,7 @@ class FakeUpload {
     return this.headers.get(name);
   }
   async send() {
-    const response = await data();
+    const response = await data('/api/admin/backups/upload');
     this.status = response.status;
     this.responseText = await response.text();
     this.headers = response.headers;
@@ -60,7 +60,10 @@ beforeEach(() => {
   session = standing;
   data = proxys;
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 async function app() {
   const { api, ApiError } = await import('./api');
@@ -170,6 +173,125 @@ it('stays offline while the server is slow to say whether the session stands', a
   // Nor does a request that is called off wait for that.
   held.abort(new Error('Called off'));
   await expect(refused).rejects.toThrow('Called off');
+});
+
+describe('once some tables that a proxy refused are let through', () => {
+  const OTHER = 'https://catch.example/api/shapes/tags';
+  const held = () => new Promise<Response>(() => {});
+  const answered = () => new Response('[]', { headers: { ...mark, 'electric-handle': '1' } });
+  /** Lets the notes through, whose request the server holds, and still refuses the tags. */
+  const notesHeld = (path: string) => (path.endsWith('/notes') ? held() : proxys());
+
+  /** Both tables have been refused. */
+  async function refused() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const { compatibleShapeFetch, getSyncStatus } = await app();
+    const { areTablesTurnedAway } = await import('./compatibility');
+    const ask = (url: string, signal?: AbortSignal) => {
+      const answer = compatibleShapeFetch(url, { signal });
+      answer.catch(() => {});
+      return answer;
+    };
+    const stops = { [SHAPE]: new AbortController(), [OTHER]: new AbortController() };
+    for (const [url, { signal }] of Object.entries(stops))
+      await expect(ask(url, signal)).rejects.toBeInstanceOf(TypeError);
+    const isAway = () => {
+      const { offline } = getSyncStatus();
+      expect(areTablesTurnedAway()).toBe(offline);
+      return offline;
+    };
+    expect(isAway()).toBe(true);
+    return { ask, stops, isAway };
+  }
+
+  it('counts one although the server is being asked about the session for a change', async () => {
+    const { ask, stops, isAway } = await refused();
+    stops[OTHER]?.abort();
+    data = notesHeld;
+    void ask(SHAPE);
+    await vi.advanceTimersByTimeAsync(1900);
+    session = () => new Promise(() => {});
+    const { api } = await import('./api');
+    void api.deleteNote(NOTE).catch(() => {});
+    await vi.advanceTimersByTimeAsync(200);
+    expect(asked(`/api/notes/${NOTE}`)).toBe(1);
+    expect(isAway()).toBe(false);
+  });
+
+  it('counts one although the server is being asked about the session for another', async () => {
+    const { ask, isAway } = await refused();
+    data = notesHeld;
+    void ask(SHAPE);
+    await vi.advanceTimersByTimeAsync(1900);
+    let answerSession = () => {};
+    session = () =>
+      new Promise((resolve) => {
+        answerSession = () => resolve(standing());
+      });
+    const other = ask(OTHER);
+    await vi.advanceTimersByTimeAsync(200);
+    answerSession();
+    await expect(other).rejects.toBeInstanceOf(TypeError);
+    expect(isAway()).toBe(true);
+    // The notes are not asked for again, so only the time that has passed says that they are held.
+    data = answered;
+    await ask(OTHER);
+    expect(isAway()).toBe(false);
+  });
+
+  it('stays offline until the last of them is', async () => {
+    const { ask, isAway } = await refused();
+    data = notesHeld;
+    void ask(SHAPE);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(isAway()).toBe(true);
+    await expect(ask(OTHER)).rejects.toBeInstanceOf(TypeError);
+    data = held;
+    void ask(OTHER);
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(isAway()).toBe(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(isAway()).toBe(false);
+  });
+
+  it('does not wait for one that is no longer asked for', async () => {
+    const { ask, stops, isAway } = await refused();
+    stops[OTHER]?.abort();
+    data = notesHeld;
+    void ask(SHAPE);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(isAway()).toBe(false);
+  });
+
+  it('stays offline as a page returns from the background, until one is', async () => {
+    const { ask, stops, isAway } = await refused();
+    for (const stop of Object.values(stops)) stop.abort('pause-stream');
+    const { checkCompatibility } = await import('./compatibility');
+    await checkCompatibility(true);
+    expect(isAway()).toBe(true);
+    data = answered;
+    await ask(SHAPE);
+    expect(isAway()).toBe(false);
+  });
+
+  it('does not count the time that the check before the request takes', async () => {
+    const { ask, stops, isAway } = await refused();
+    stops[OTHER]?.abort();
+    let answerCheck = () => {};
+    checked = () =>
+      new Promise((resolve) => {
+        answerCheck = () => resolve(Response.json(range, { headers: mark }));
+      });
+    data = held;
+    void ask(SHAPE);
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(isAway()).toBe(true);
+    answerCheck();
+    await vi.advanceTimersByTimeAsync(1900);
+    expect(isAway()).toBe(true);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(isAway()).toBe(false);
+  });
 });
 
 it('is no longer offline once the server itself says that Electric is down', async () => {
