@@ -286,9 +286,34 @@ random, so devices do not all return at once. A server that is still away gets n
 - A device that is full, or whose storage fails, may be unable to store that a try failed. The change is
   tried again all the same, after the same wait (`keepTrying` in `lib/outboxLeader.ts`): the library
   would set no time for it, and it would hold up all that wait behind it. Nor does the outbox stop when a
-  change that is done cannot be removed. If that is still stored, the next page sends it once more.
+  change that is done cannot be removed (below).
 - Nothing is woken while the account is signing out, which deletes what waits. If that is cut short,
   the outbox tries again as the tab finds out (`resumeOutbox`).
+
+**Changes that are done leave the outbox in order.** A device that is full, or whose storage fails, may
+keep a change that the server has. Only this page knows that it is done, so the next one sends it again.
+If a newer change to the same row had left in the meantime, that would undo it on the server: a tag
+went back to its name before, or a deleted one came back. `FinishedWrites` (`lib/finishedWrites.ts`)
+therefore takes changes out in the order they were done, wherever that happens:
+
+- While an older one that is done is still stored, no newer one is taken out, kept as taken or stored in
+  part. The next page, or a tab that takes the outbox over, sends both in order, and the newer one
+  stands. All go on being sent meanwhile.
+- That includes a content save that a later one replaces (`mergeQueuedWrites`). It was never sent, so
+  the server could not tell that it is old.
+- A queued change that has changed itself, since the server took a part of it or refused an older one, is
+  stored as it is now once that works again.
+- What is left is tried again before each later change to the outbox, and by a timer after 1 second, then
+  2 and so on, up to a minute. The timer sends nothing. It ends when nothing is left, and changes nothing
+  while the account is signing out. What could not be kept as taken is kept then, if possible.
+- What is done is not unsent. The page holds a Web Lock named after each one that is left, and
+  `queuedWriteIds` leaves those out, for a sign-out in any tab. The browser lets go of them with the page,
+  since the next one does send them. Without Web Locks another tab still counts them.
+- If storage fails until the page closes, the next page sends all of them again. This device's own later
+  changes follow in order, but they go over what another device, or a tab without the outbox, saved
+  since, and a new row that another device deleted comes back. Edits of a note's text and of a vault
+  note do not, as the server knows them again. Only a server that remembers every change could prevent
+  the rest.
 
 **A change that something in front of the server refuses is kept.** A proxy, firewall or tunnel can
 answer 403, 404 or 413 to a request the server never saw: while the server restarts, or for good, when
@@ -299,7 +324,9 @@ lost. Without that, one change that can never get through would hold up the outb
 signs out, which deletes all of it. A vault note's change is called just that: its text and its files'
 names stay in the vault. A tab without the outbox cannot keep the change: it undoes it and says why.
 
-Discarding (`lib/discardBlocked.ts`) drops that one write as a refusal does, and what was built on it
+Discarding (`lib/discardBlocked.ts`) takes that one write out of the outbox first. If the device cannot,
+or an older one that is done is still stored, the change stays blocked and the user is told: the next page
+would send it again. Otherwise it is dropped as by a refusal, and what was built on it
 goes too, as the server would refuse it change by change (`withoutGone` in `lib/blockedWrites.ts`):
 the later edits, reminder, tags, link, versions and files of a new note, and the copies of a file. A new
 tag only comes off notes and other tags, which keep their other changes, and notes whose color made

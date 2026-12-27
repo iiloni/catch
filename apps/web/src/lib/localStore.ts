@@ -13,6 +13,7 @@ import {
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
 import { checkCompatibility, onServerBack } from './compatibility';
+import { finishedWrites } from './finishedWrites';
 import {
   isPast,
   type LogPosition,
@@ -37,7 +38,7 @@ export type LocalDatabase = {
 };
 
 const databaseName = (userId: string) => `catch-${userId}`;
-const outboxName = (userId: string) => `catch-outbox-${userId}`;
+export const outboxName = (userId: string) => `catch-outbox-${userId}`;
 
 /**
  * Opens the user's database, or returns null when this device cannot keep one. `onUnread` is called
@@ -210,7 +211,16 @@ class IndexedDBOutbox extends IndexedDBAdapter {
 
   override async delete(key: string) {
     if (key.startsWith(QUEUED)) this.gone.add(key);
-    await super.delete(key);
+    try {
+      // The library's own would say that it went well when the store cannot be opened.
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      const store = await this['getStore']('readwrite');
+      // biome-ignore lint/complexity/useLiteralKeys: private.
+      await this['waitForWrite'](store, () => store.delete(key));
+    } catch (error) {
+      this.gone.delete(key);
+      throw error;
+    }
   }
 
   readonly taken: TakenStore = {
@@ -283,11 +293,13 @@ export function deleteOutbox(userId: string) {
 }
 
 /**
- * The ids of the writes in an account's outbox, read from its store without starting it: for
- * an account this page has not opened, or whose outbox another tab keeps. Rejects when the
- * store cannot be read, which is not the same as having nothing in it.
+ * The ids of the writes in an account's outbox that are not sent, read from its store without
+ * starting it: for an account this page has not opened, or whose outbox another tab keeps. Rejects
+ * when the store cannot be read, which is not the same as having nothing in it.
  */
-export function queuedWriteIds(userId: string): Promise<string[]> {
+export async function queuedWriteIds(userId: string): Promise<string[]> {
+  // Before the outbox is read, or one that leaves it in between would count.
+  const finished = await finishedWrites(outboxName(userId));
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(outboxName(userId));
     let missing = false;
@@ -310,7 +322,8 @@ export function queuedWriteIds(userId: string): Promise<string[]> {
               .map(String)
               // Not those the server has taken.
               .filter((key) => key.startsWith(QUEUED))
-              .map((key) => key.slice(QUEUED.length)),
+              .map((key) => key.slice(QUEUED.length))
+              .filter((id) => !finished.has(id)),
           );
         keys.onerror = () => reject(keys.error);
       } catch (error) {
