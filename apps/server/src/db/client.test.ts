@@ -151,6 +151,69 @@ describe.each(Object.entries(ENDINGS))('when Postgres goes away and %s', (_, end
     expect(uncaught).toEqual([]);
   });
 
+  it.each([
+    ['', false],
+    [' in a savepoint', true],
+  ])('answers each of several queries that ran at the same time%s', async (_, nested) => {
+    const asked: string[] = [];
+    const sql = await clientOf((query, socket) => {
+      const [, name] = /SELECT (\w+) in transaction/.exec(query) ?? [];
+      if (name) asked.push(name);
+      if (name === 'second') end(socket);
+      else answer(query, socket);
+    });
+    let outcomes: PromiseSettledResult<unknown>[] = [];
+    const cleaned = vi.fn();
+    const several = async (tx: TransactionSql) => {
+      try {
+        // With a value, one has to be described first, and the package holds back those after it.
+        outcomes = await Promise.allSettled([
+          tx.unsafe('SELECT first in transaction'),
+          tx.unsafe('SELECT second in transaction $1', ['made up']),
+          tx.unsafe('SELECT third in transaction $1', ['made up']),
+          tx.unsafe('SELECT fourth in transaction'),
+        ]);
+      } finally {
+        cleaned();
+      }
+    };
+    const transaction = sql.begin((tx) => (nested ? tx.savepoint(several) : several(tx)));
+    await expect(transaction).rejects.toThrow(LOST);
+    await settled();
+    expect(asked).toEqual(['first', 'second']);
+    expect(cleaned).toHaveBeenCalledOnce();
+    // The first was answered before, and stays so.
+    const statuses = outcomes.map(({ status }) => status);
+    expect(statuses).toEqual(['fulfilled', 'rejected', 'rejected', 'rejected']);
+    expect(uncaught).toEqual([]);
+  });
+
+  it.each([
+    ['was held back', false],
+    ['is asked after the cut', true],
+  ])('is not stopped by a query that %s and nobody waits for', async (_, late) => {
+    const sql = await clientOf((query, socket) =>
+      /SELECT/.test(query) ? end(socket) : answer(query, socket),
+    );
+    const asked = vi.fn();
+    const ask = (tx: TransactionSql) => {
+      asked();
+      tx.unsafe('SELECT unwatched $1', ['made up']).execute();
+    };
+    const transaction = sql.begin(async (tx) => {
+      const waited = tx.unsafe('SELECT in transaction $1', ['made up']).execute();
+      if (!late) ask(tx);
+      await waited.catch(() => {});
+      await settled();
+      if (late) ask(tx);
+    });
+    await expect(transaction).rejects.toThrow(LOST);
+    await settled();
+    await settled();
+    expect(asked).toHaveBeenCalledOnce();
+    expect(uncaught).toEqual([]);
+  });
+
   it('lets a transaction clean up when a savepoint in it is cut off', async () => {
     const sql = await clientOf((query, socket) =>
       /SELECT/.test(query) ? end(socket) : answer(query, socket),

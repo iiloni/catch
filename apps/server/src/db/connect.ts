@@ -171,7 +171,17 @@ function endCutTransactions(sql: postgres.Sql, sockets: Sockets) {
         failed();
         reject(error);
       };
-      const send = () => (cut ? reject(cut.error) : handler(query));
+      const send = () => {
+        if (cut) {
+          // As the package does with each that it is given: nobody may be waiting for it.
+          asked.catch(() => {});
+          return reject(cut.error);
+        }
+        handler(query);
+        // The package holds some back until others are done, and never answers those after a cut. For
+        // one that was answered this does nothing.
+        lost.catch(reject);
+      };
       query.handler = () => {
         // Gone while the transaction was busy elsewhere, and no query has failed to say so.
         if (sockets.closing) failed();
