@@ -163,6 +163,7 @@ public class ReminderAlarmsTest {
             JSONObject settings = new JSONObject().put("label", "Alice").put("token", "session")
                     .put("server", "http://127.0.0.1:" + server.getLocalPort()).put("protocol", "6");
             ReminderAlarms.sync(context, ACCOUNT, settings, alarms(wall(5)));
+            ReminderAlarms.schedule(context);
             Robolectric.buildService(ReminderRefreshService.class).create().get().refresh();
             server.close();
             answering.join();

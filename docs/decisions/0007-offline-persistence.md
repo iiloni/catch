@@ -327,8 +327,8 @@ clock.
 server did not answer), and whether the session was refused. Writes alone cannot tell that the
 server is gone: the outbox sends one at a time and holds the next until the last one streams
 back. So a shape request that fails makes the device ask `/api/compatibility`, and no answer
-there means offline (`lib/compatibility.ts`). So does a table that a proxy answers with a 401, until one
-gets through. `blocked` is the change that something in front of the
+there means offline (`lib/compatibility.ts`). So does a table that a proxy answers with a 401, until the
+proxy lets one or a change through. `blocked` is the change that something in front of the
 server refuses, known only to the tab with the outbox. The page headers show a cloud
 button while changes cannot reach the server, with the number waiting; the editor says
 "Saved on this device" instead of spinning. Pages that waited for collections to be ready

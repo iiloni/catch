@@ -73,10 +73,11 @@ reached: it keeps the session and its changes, says that it is offline and tries
   session. Requests that were under way together share one question. The compatibility check also runs
   before the next request, so a server that was put back to an older version is believed on the next try.
 
-The proxy can let the compatibility check through and refuse the tables, so the app stays offline until
-a table is answered, not only the check. Better Auth's client forgets the session's user over any 401,
-which closed the admin pages, so one without the mark is handed to it as a 503 (`lib/auth.ts`). A 401 to
-a request for another account on the device says nothing of this page's session, whoever gave it.
+The proxy can let the compatibility check through and refuse the tables, so the check alone does not end
+“Offline” then. A table does that the server answers, or holds for two seconds, as it does while nothing
+changes, and so does a change that gets through. Better Auth's client forgets the session's user over
+any 401, which closed the admin pages, so one without the mark is handed to it as a 511 (`lib/auth.ts`).
+A 401 to a request for another account on the device says nothing of this page's session, whoever gave it.
 
 Android's hourly reminder check does not know whether the server marks its answers, so it asks about
 every 401 without the mark. Older servers answer that question the same way.

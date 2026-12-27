@@ -594,8 +594,8 @@ describe('a 401 to the question whether the session stands', () => {
     }).status;
 
   it('is no answer when a proxy gave it, so the user is kept', () => {
-    expect(passedOn('get-session')).toBe(503);
-    expect(passedOn('get-session?disableCookieCache=true')).toBe(503);
+    expect(passedOn('get-session')).toBe(511);
+    expect(passedOn('get-session?disableCookieCache=true')).toBe(511);
   });
 
   it('counts when the server gave it, and so does one to anything else', () => {

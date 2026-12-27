@@ -12,6 +12,8 @@ const ACCOUNTS_KEY = 'catch-accounts';
 // Whose session this build last put in use. A build from before the list changes the session
 // without knowing either, which is how the list learns of it.
 const ACTIVE_KEY = 'catch-active-account';
+/** Stands in for a proxy's 401 to the question who is signed in: “Network Authentication Required”. */
+export const PROXY_SIGN_IN = 511;
 /** Set in the session when the next page load is a change of account, to say so once. */
 export const SWITCHED_KEY = 'catch-account-switched';
 
@@ -404,12 +406,13 @@ export const authClient = createAuthClient({
         ? context
         : { ...context, credentials: 'omit' as const },
     // Better Auth forgets the user over any 401 to this. The server answers null for a session that
-    // has ended, so a 401 without its mark is a proxy's, and the last answer stands (ADR 0013).
+    // has ended, so a 401 without its mark is a proxy's, and the last answer stands (ADR 0013). Not a
+    // 503, which the admin pages take for a restore.
     onResponse: ({ request, response }) =>
       response.status === 401 &&
       !response.headers.has(API_PROTOCOL_HEADER) &&
       /\/get-session(\?|$)/.test(String(request.url))
-        ? new Response(null, { status: 503 })
+        ? new Response(null, { status: PROXY_SIGN_IN })
         : response,
     onSuccess: (context) => {
       const token = context.response.headers.get('set-auth-token');

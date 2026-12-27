@@ -145,6 +145,41 @@ it('stays offline while a proxy refuses the tables but lets the check through', 
   expect(getSyncStatus()).toMatchObject({ offline: false, signedOut: false });
 });
 
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+it('is no longer offline once the server holds a table’s request, as while nothing changes', async () => {
+  const { fails, compatibleShapeFetch, getSyncStatus } = await app();
+  await fails('a synced table');
+  data = () => new Promise(() => {});
+  const held = new AbortController();
+  void compatibleShapeFetch(SHAPE, { signal: held.signal }).catch(() => {});
+  await wait(1000);
+  expect(getSyncStatus().offline).toBe(true);
+  await vi.waitFor(() => expect(getSyncStatus().offline).toBe(false), { timeout: 3000 });
+  held.abort();
+});
+
+it('stays offline while the server is slow to say whether the session stands', async () => {
+  const { fails, compatibleShapeFetch, getSyncStatus } = await app();
+  await fails('a synced table');
+  session = () => new Promise(() => {});
+  const held = new AbortController();
+  const refused = compatibleShapeFetch(SHAPE, { signal: held.signal });
+  await wait(2500);
+  expect(getSyncStatus().offline).toBe(true);
+  // Nor does a request that is called off wait for that.
+  held.abort(new Error('Called off'));
+  await expect(refused).rejects.toThrow('Called off');
+});
+
+it('is no longer offline once the server itself says that Electric is down', async () => {
+  const { fails, compatibleShapeFetch, getSyncStatus } = await app();
+  await fails('a synced table');
+  data = () => Response.json({ error: 'No Electric' }, { status: 502, headers: mark });
+  expect((await compatibleShapeFetch(SHAPE)).status).toBe(502);
+  expect(getSyncStatus().offline).toBe(false);
+});
+
 it('leaves it to a change that waits to say that the server can be reached again', async () => {
   const { fails, compatibleShapeFetch, getSyncStatus } = await app();
   const { addPendingWrite } = await import('./syncStatus');
