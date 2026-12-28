@@ -11,6 +11,7 @@ import {
   createTagSchema,
   createVaultNoteSchema,
   type HistoryCapture,
+  type HistoryVersion,
   historyArchiveSchema,
   historyCaptureResultSchema,
   historyListSchema,
@@ -93,8 +94,10 @@ import {
   cacheHistoryVersion,
   deleteHistoryStorage,
   getHistoryRecord,
+  historyRecordsForNote,
   markHistoryRejected,
   markHistoryUploaded,
+  type StoredHistory,
   storeHistoryRecord,
 } from './historyStorage';
 import {
@@ -1774,34 +1777,60 @@ async function versionWithContentOf(capture: HistoryCapture) {
   } while (cursor);
   return null;
 }
+/**
+ * Sends a version after the ones its tab made of the note before it. The server passes over one that
+ * comes after a newer one of the same tab, and a tab without the outbox leaves those that it could
+ * not send to the tab that has it.
+ */
 async function sendHistoryCapture(id: string): Promise<TxidResponse> {
-  let record = await getHistoryRecord(id);
-  if (!record?.capture || record.rejected) return { txid: null };
-  try {
-    let result: Awaited<ReturnType<typeof api.captureHistory>>;
-    // Sent this late, a text the server already has would be listed again, as the newest.
-    const known = record.recovered ? await versionWithContentOf(record.capture) : null;
+  const record = await getHistoryRecord(id);
+  if (!isUnsent(record)) return { txid: null };
+  const { originId } = record.capture;
+  const earlier = (await historyRecordsForNote(record.noteId))
+    .filter(isUnsent)
+    .filter((other) => other.capture.originId === originId && other.id < id)
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const other of earlier) await uploadHistoryCapture(other);
+  return uploadHistoryCapture(record);
+}
+type UnsentHistory = StoredHistory & { capture: HistoryCapture };
+const isUnsent = (record: StoredHistory | null): record is UnsentHistory =>
+  !!record?.capture && record.pending && !record.rejected;
+
+async function uploadHistoryCapture(record: UnsentHistory): Promise<TxidResponse> {
+  const { id, noteId, fallback } = record;
+  let { capture } = record;
+  const post = async (originId: string) => {
     try {
-      result = known
-        ? { txid: null, versionId: known.id, version: known }
-        : await api.captureHistory(record.noteId, record.capture);
+      return ownAnswer(await api.captureHistory(noteId, { ...capture, originId }));
     } catch (error) {
-      if (historyErrorCode(error) !== 'HISTORY_PARENT_MISSING' || !record.fallback) throw error;
-      record = { ...record, capture: record.fallback };
-      await storeHistoryRecord(record);
-      result = await api.captureHistory(record.noteId, record.capture!);
+      if (historyErrorCode(error) !== 'HISTORY_PARENT_MISSING' || !fallback) throw error;
+      capture = fallback;
+      await storeHistoryRecord({ ...record, capture });
+      return ownAnswer(await api.captureHistory(noteId, { ...capture, originId }));
     }
-    const parsed = historyCaptureResultSchema.parse(ownAnswer(result));
-    if (parsed.version && parsed.version.id !== id) {
-      const archive = historyArchiveSchema.parse(
-        await api.historyVersion(record.noteId, parsed.version.id),
-      );
-      for (const version of archive.versions) await cacheHistoryVersion(version);
+  };
+  const asKnown = (known: HistoryVersion) => ({ txid: null, versionId: known.id, version: known });
+  try {
+    // Sent this late, a text the server already has would be listed again, as the newest.
+    const known = record.recovered ? await versionWithContentOf(capture) : null;
+    let result = historyCaptureResultSchema.parse(
+      known ? asKnown(known) : await post(capture.originId),
+    );
+    if (!result.version) {
+      // The server has it from an earlier try, or passed over it for a newer one of the same tab. It
+      // does not say which. Under an origin of its own, there is no newer one, and it is saved once.
+      const saved = await versionWithContentOf(capture);
+      result = historyCaptureResultSchema.parse(saved ? asKnown(saved) : await post(id));
     }
-    if (parsed.version)
-      for (const listener of historyUploaded) listener(record.noteId, id, parsed.version);
-    await markHistoryUploaded(id, parsed.version);
-    return { txid: parsed.txid };
+    const { version } = result;
+    if (version && version.id !== id) {
+      const archive = historyArchiveSchema.parse(await api.historyVersion(noteId, version.id));
+      for (const each of archive.versions) await cacheHistoryVersion(each);
+    }
+    if (version) for (const listener of historyUploaded) listener(noteId, id, version);
+    await markHistoryUploaded(id, version);
+    return { txid: result.txid };
   } catch (error) {
     if (
       error instanceof ApiError &&

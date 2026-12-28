@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { historyDockSlot } from '@/lib/dockState';
+import { historyRecordsForNote, type StoredHistory } from '@/lib/historyStorage';
 import {
   clearNoteHistory,
   currentHistoryKey,
@@ -57,7 +58,7 @@ const older: HistoryVersion = {
 };
 const state: HistoryState = { content: [{ content: 'Earlier words' }], files: [] };
 vi.mock('@/lib/historyStorage', () => ({
-  historyRecordsForNote: async () => [],
+  historyRecordsForNote: vi.fn(async () => []),
   subscribeHistoryStorage: () => () => {},
 }));
 vi.mock('@/lib/noteHistory', () => ({
@@ -99,6 +100,7 @@ const summary = {
   updatedAt: new Date(0),
 };
 beforeEach(() => {
+  vi.mocked(historyRecordsForNote).mockResolvedValue([]);
   vi.mocked(currentHistoryKey).mockReturnValue(null);
   vi.mocked(historyReadingKey).mockReturnValue(null);
   vi.stubGlobal(
@@ -225,6 +227,57 @@ describe('version review', () => {
     const versions = screen.getByRole('navigation', { name: 'Saved versions' });
     expect(await within(versions).findByText(/^Saved /)).toBeVisible();
     expect(listed()).toHaveLength(0);
+  });
+  describe('a version sent from here that the server does not list', () => {
+    const day = 86_400_000;
+    /** As an app before this one left it: taken for sent, with no version of the server's. */
+    const passedOver = (changes: Partial<HistoryVersion> = {}): StoredHistory => ({
+      id: '0199a0a0-0000-7000-8000-000000000004',
+      noteId: note.id,
+      epoch: note.id,
+      capture: {
+        ...version,
+        id: '0199a0a0-0000-7000-8000-000000000004',
+        kind: 'note',
+        originId: note.id,
+        capturedAt: new Date(-day / 2),
+        contentKey: 'f'.repeat(64),
+        readingKey: '1'.repeat(64),
+        sourceKey: null,
+        format: 1,
+        data: 'AAAA',
+        ...changes,
+      },
+      fallback: null,
+      version: null,
+      pending: false,
+      rejected: false,
+      cachedAt: 0,
+    });
+    const onDevice = () => listed().filter((row) => row.textContent?.includes('On this device'));
+
+    it('is listed where its time puts it', async () => {
+      vi.mocked(historyRecordsForNote).mockResolvedValue([passedOver()]);
+      await open({ wide: true, versions: [version, older] });
+      expect(listed()).toHaveLength(3);
+      expect(listed()[1]).toBe(onDevice()[0]);
+    });
+    it.each([
+      ['has the content', { contentKey: older.contentKey }],
+      ['reads the same', { readingKey: older.readingKey }],
+    ])('is not when a listed one %s', async (_name, same) => {
+      vi.mocked(historyRecordsForNote).mockResolvedValue([passedOver(same)]);
+      await open({ wide: true, versions: [version, older] });
+      expect(listed()).toHaveLength(2);
+      expect(onDevice()).toHaveLength(0);
+    });
+    it('is not once the history was cleared', async () => {
+      vi.mocked(historyRecordsForNote).mockResolvedValue([
+        { ...passedOver(), epoch: '0199a0a0-0000-7000-8000-000000000009' },
+      ]);
+      await open({ wide: true, versions: [version, older] });
+      expect(listed()).toHaveLength(2);
+    });
   });
   it('marks what a version changed from the one before it, and nothing in the earliest', async () => {
     await open({ wide: true, changes: true, versions: [version, older] });

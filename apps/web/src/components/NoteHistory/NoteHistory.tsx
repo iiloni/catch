@@ -119,6 +119,20 @@ const failure = (error: unknown) => {
 const readsSame = (one: HistoryVersion, other: HistoryVersion) =>
   one.contentKey === other.contentKey ||
   (one.readingKey !== null && one.readingKey === other.readingKey);
+/**
+ * With the versions that this device has sent and that the list is without: an app before this one
+ * took a version for saved that the server had passed over. Only one whose text is not listed, since
+ * the server also keeps a text it has already as the version it has. Each goes where its time puts it.
+ */
+function withPassedOver(listed: HistoryVersion[], passedOver: readonly HistoryVersion[]) {
+  const all = [...listed];
+  for (const version of passedOver) {
+    if (all.some((other) => readsSame(other, version))) continue;
+    const next = all.findIndex((other) => other.receivedAt <= version.capturedAt);
+    all.splice(next < 0 ? all.length : next, 0, version);
+  }
+  return all;
+}
 type Snapshot = {
   id: string;
   /** The ones to read, a restorable one first; any of them is the snapshot. */
@@ -251,25 +265,17 @@ export function NoteHistory({
       const records = await historyRecordsForNote(note.id);
       if (!mounted.current) return;
       const known = new Set(history?.versions.map((row) => row.id));
-      const pending = records.filter(
-        (row) =>
-          row.capture &&
-          !known.has(row.id) &&
-          (row.pending ||
-            row.rejected ||
-            !history ||
-            (!!row.version && row.epoch === history.summary.epoch)),
-      );
-      const rows = pending.map((row) => ({
-        ...row.capture!,
-        sequence: 0,
-        receivedAt: row.capture!.capturedAt,
-      }));
-      const ids = new Set(rows.map((row) => row.id));
-      setVersions([
-        ...rows.reverse(),
-        ...(history?.versions ?? []).filter((row) => !ids.has(row.id)),
-      ]);
+      const rows: HistoryVersion[] = [];
+      const passedOver: HistoryVersion[] = [];
+      for (const { capture, ...row } of records) {
+        if (!capture || known.has(row.id)) continue;
+        const version = { ...capture, sequence: 0, receivedAt: capture.capturedAt };
+        if (row.pending || row.rejected || !history) rows.push(version);
+        else if (row.epoch === history.summary.epoch)
+          (row.version ? rows : passedOver).push(version);
+      }
+      const ids = new Set([...rows, ...passedOver].map((row) => row.id));
+      setVersions(withPassedOver([...rows.reverse(), ...(history?.versions ?? [])], passedOver));
       setLocal(ids);
       setAvailable(
         new Set(records.filter((row) => row.capture || row.version).map((row) => row.id)),
