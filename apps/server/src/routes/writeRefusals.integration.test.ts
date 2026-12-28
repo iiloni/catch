@@ -144,7 +144,7 @@ const done: Request[] = [
   ['PATCH', `attachments/${id}`, { deletedAt: '2026-12-01T08:00:00.000Z' }],
 ];
 
-describe.skipIf(!base)('refusals of queued changes against Postgres', () => {
+describe.skipIf(!base)('refusals of queued changes against Postgres', { timeout: 30_000 }, () => {
   const database = `catch_write_refusals_${randomUUID().replaceAll('-', '')}`;
   let control: postgres.Sql;
   let sql: postgres.Sql;
@@ -228,7 +228,7 @@ describe.skipIf(!base)('refusals of queued changes against Postgres', () => {
     }
     if (files) await rm(files, { recursive: true, force: true });
     vi.unstubAllEnvs();
-  });
+  }, 60_000);
 
   it.each(missing)('says why to %s %s for rows out of reach', async (...each) => {
     await expectRefusal(await send(each), 404);

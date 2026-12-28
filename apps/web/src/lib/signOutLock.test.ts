@@ -10,39 +10,72 @@ let lock: typeof import('./signOutLock');
 const isLeaving = (userId: string) => lock.isLeaving(userId);
 const isSigningOut = (userId: string) => lock.isSigningOut(userId);
 const signOutSettled = (userId: string) => lock.signOutSettled(userId);
-const whileSigningOut = (userId: string, leave: () => Promise<void>) =>
-  lock.whileSigningOut(userId, leave);
+const whileSigningOut = (
+  userId: string,
+  leave: (goesOn: () => Promise<boolean>) => Promise<void>,
+) => lock.whileSigningOut(userId, leave);
 
 const mark = (userId: string) => localStorage.setItem(`catch-account-removed:${userId}`, 'true');
 const never = () => new Promise<never>(() => {});
 
 type Lock = { name: string; mode: LockMode };
 let held: Lock[];
+let waiting: { lock: Lock; grant: () => void }[];
 
-/** Web Locks as far as a sign-out uses them: shared ones, and exclusive ones that do not wait. */
+const isTaken = ({ name, mode }: Lock) =>
+  held.some((other) => other.name === name && (mode === 'exclusive' || other.mode === 'exclusive'));
+
+/** Gives the locks that are free to those who wait for them, in order. */
+function grantNext() {
+  const stillWaiting: typeof waiting = [];
+  for (const next of waiting) {
+    const isBehind = stillWaiting.some(({ lock }) => lock.name === next.lock.name);
+    if (isBehind || isTaken(next.lock)) stillWaiting.push(next);
+    else {
+      held.push(next.lock);
+      next.grant();
+    }
+  }
+  waiting = stillWaiting;
+}
+
+/** Web Locks as far as signing out and in use them. */
 function useLocks() {
   Object.defineProperty(navigator, 'locks', {
     configurable: true,
     value: {
       request: async (
         name: string,
-        { mode = 'exclusive', ifAvailable = false }: LockOptions,
-        run: (lock: Lock | null) => unknown,
+        optionsOrRun: LockOptions | (() => unknown),
+        given?: (lock: Lock | null) => unknown,
       ) => {
-        const taken = held.some(
-          (other) => other.name === name && (mode === 'exclusive' || other.mode === 'exclusive'),
-        );
-        if (taken && !ifAvailable) throw new Error('Nothing here waits for a lock.');
-        if (taken) return run(null);
+        const {
+          mode = 'exclusive',
+          ifAvailable,
+          signal,
+        } = given ? (optionsOrRun as LockOptions) : {};
+        const run = given ?? (optionsOrRun as () => unknown);
         const lock = { name, mode };
-        held.push(lock);
+        const isBehind = waiting.some((other) => other.lock.name === name);
+        if (ifAvailable && (isTaken(lock) || isBehind)) return run(null);
+        await new Promise<void>((grant, reject) => {
+          const entry = { lock, grant };
+          waiting.push(entry);
+          signal?.addEventListener('abort', () => {
+            if (!waiting.includes(entry)) return;
+            waiting = waiting.filter((other) => other !== entry);
+            reject(signal.reason);
+          });
+          grantNext();
+        });
         try {
           return await run(lock);
         } finally {
           held = held.filter((other) => other !== lock);
+          grantNext();
         }
       },
-      query: async () => ({ held: [...held], pending: [] }),
+      query: async () => ({ held: [...held], pending: waiting.map(({ lock }) => lock) }),
     },
   });
 }
@@ -64,6 +97,7 @@ function signOutElsewhere(userId: string) {
 }
 const closeTab = () => {
   held = [];
+  grantNext();
 };
 
 /** What `promise` came to, or `pending`. */
@@ -82,10 +116,18 @@ beforeEach(async () => {
   localStorage.clear();
   mocks.listed = ['ada'];
   held = [];
+  waiting = [];
   useLocks();
+  // Fake timers do not reach the browser's own.
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(new DOMException('Too late', 'TimeoutError')), ms);
+    return abort.signal;
+  });
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   Reflect.deleteProperty(navigator, 'locks');
 });
 
@@ -232,4 +274,94 @@ describe('without Web Locks', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(await settled).toBe(true);
   });
+});
+
+describe.each(['with', 'without'])('signing in again %s Web Locks', (locks) => {
+  beforeEach(() => {
+    if (locks === 'without') Reflect.deleteProperty(navigator, 'locks');
+  });
+  const unmark = () => localStorage.removeItem('catch-account-removed:ada');
+
+  it('goes ahead at once when nobody is signing the account out', async () => {
+    const store = vi.fn();
+    void lock.afterSignOut('ada', store);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store).toHaveBeenCalledOnce();
+    expect(lock.waitsForSignOut.get()).toBe(false);
+  });
+
+  it('waits for the sign-out to finish, and says so', async () => {
+    let finish = () => {};
+    const leaving = whileSigningOut('ada', () => {
+      mark('ada');
+      return new Promise<void>((resolve) => (finish = resolve));
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const store = vi.fn();
+    const signedIn = lock.afterSignOut('ada', store);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(store).not.toHaveBeenCalled();
+    expect(lock.waitsForSignOut.get()).toBe(true);
+    finish();
+    await leaving;
+    await vi.advanceTimersByTimeAsync(2000);
+    await signedIn;
+    expect(store).toHaveBeenCalledOnce();
+    expect(lock.waitsForSignOut.get()).toBe(false);
+  });
+
+  it('does not wait for another account’s sign-out', async () => {
+    void whileSigningOut('bob', never);
+    await vi.advanceTimersByTimeAsync(0);
+    const store = vi.fn();
+    void lock.afterSignOut('ada', store);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store).toHaveBeenCalledOnce();
+  });
+
+  it('stops waiting for a tab that is stuck, which then deletes nothing more', async () => {
+    let thaw = () => {};
+    let goesOn: boolean[] = [];
+    void whileSigningOut('ada', async (ask) => {
+      mark('ada');
+      goesOn = [await ask()];
+      await new Promise<void>((resolve) => (thaw = resolve));
+      goesOn.push(await ask());
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const store = vi.fn(unmark);
+    void lock.afterSignOut('ada', store);
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(store).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(store).toHaveBeenCalledOnce();
+    thaw();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(goesOn).toEqual([true, false]);
+  });
+});
+
+it('gives a stuck sign-out time to hear of the sign-in that went ahead', async () => {
+  let asked = never();
+  let thaw = () => {};
+  void whileSigningOut('ada', async (goesOn) => {
+    mark('ada');
+    await new Promise<void>((resolve) => (thaw = resolve));
+    asked = goesOn() as Promise<never>;
+  });
+  await vi.advanceTimersByTimeAsync(25_000);
+  thaw();
+  await vi.advanceTimersByTimeAsync(500);
+  // Removed by the other tab before, and only now to be seen here.
+  localStorage.removeItem('catch-account-removed:ada');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await asked).toBe(false);
+});
+
+it('has a sign-out that begins during a sign-in wait until the new session is stored', async () => {
+  const order: string[] = [];
+  void lock.afterSignOut('ada', () => void order.push('in'));
+  void whileSigningOut('ada', async () => void order.push('out'));
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(order).toEqual(['in', 'out']);
 });

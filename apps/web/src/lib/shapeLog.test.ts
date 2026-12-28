@@ -10,6 +10,7 @@ import { type TakenStore, TakenWrites } from './takenWrites';
 
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock('./compatibility', () => ({
+  areTablesTurnedAway: () => false,
   checkCompatibility: async () => {
     if (!online) throw new Error('Offline');
   },
@@ -215,6 +216,12 @@ function keptWrites() {
     take: async (id, value) => void kept.set(id, value),
     all: async () => [...kept].map(([id, value]) => ({ id, value })),
     get: async (id) => kept.get(id) ?? null,
+    revise: async (id, revise) => {
+      const value = kept.get(id);
+      const next = value === undefined ? null : revise(value);
+      if (next === null) kept.delete(id);
+      else kept.set(id, next);
+    },
     forget: async (id, value) => {
       if (value === undefined || kept.get(id) === value) kept.delete(id);
     },
@@ -423,7 +430,9 @@ describe('when the device’s rows cannot be read', () => {
   describe('for a long time', () => {
     beforeEach(async () => {
       await visited();
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      });
       reading = new Promise(() => {});
     });
     afterEach(() => {

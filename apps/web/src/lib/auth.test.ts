@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type SuccessContext = { response: Response; request: { url: string }; data: unknown };
+type ResponseContext = { response: Response; request: { url: string } };
 type RequestContext = { url: URL; headers: Headers; credentials?: RequestCredentials };
 const mocks = vi.hoisted(() => ({
   native: vi.fn(() => true),
   server: vi.fn(() => 'http://llm:24085'),
   updateUser: vi.fn(),
-  success: undefined as ((context: SuccessContext) => void) | undefined,
+  success: undefined as ((context: SuccessContext) => Promise<void>) | undefined,
+  response: undefined as ((context: ResponseContext) => Response) | undefined,
   request: undefined as ((context: RequestContext) => RequestContext) | undefined,
 }));
 vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: mocks.native } }));
@@ -14,12 +16,14 @@ vi.mock('./serverUrl', () => ({ getServerUrl: mocks.server }));
 vi.mock('better-auth/react', () => ({
   createAuthClient: (options: {
     fetchOptions: {
-      onSuccess: (context: SuccessContext) => void;
+      onSuccess: (context: SuccessContext) => Promise<void>;
       onRequest: (context: RequestContext) => RequestContext;
+      onResponse: (context: ResponseContext) => Response;
     };
   }) => {
     mocks.success = options.fetchOptions.onSuccess;
     mocks.request = options.fetchOptions.onRequest;
+    mocks.response = options.fetchOptions.onResponse;
     return { updateUser: mocks.updateUser };
   },
 }));
@@ -34,7 +38,7 @@ async function load() {
 const user = { id: 'first-user', name: 'Test', email: 'test@example.com' };
 const other = { id: 'second-user', name: 'Other', email: 'other@example.com' };
 function respond(path: string, token: string | null, data: unknown) {
-  mocks.success?.({
+  return mocks.success?.({
     response: new Response(null, { headers: token ? { 'set-auth-token': token } : {} }),
     request: { url: `${mocks.server()}/api/auth/${path}` },
     data,
@@ -68,7 +72,7 @@ describe('bundled development sessions', () => {
     await load();
     expect(auth.getAuthToken()).toBeNull();
     expect(auth.getSignedInUser()).toBeNull();
-    signIn('current-token');
+    await signIn('current-token');
     auth.clearAuthToken();
     expect(auth.getAuthToken()).toBeNull();
     expect(localStorage.getItem('catch-auth-token')).toBe('legacy-token');
@@ -76,12 +80,12 @@ describe('bundled development sessions', () => {
   });
 
   it('keeps sessions separate and restores the right one when switching worktrees', async () => {
-    signIn('first-token');
+    await signIn('first-token');
     mocks.server.mockReturnValue('http://llm:24086');
     await load();
     expect(auth.getAuthToken()).toBeNull();
     expect(auth.getSignedInUser()).toBeNull();
-    signIn('second-token', other);
+    await signIn('second-token', other);
     expect(auth.getSignedInUser()?.id).toBe('second-user');
     auth.clearAuthToken();
     mocks.server.mockReturnValue('http://llm:24085');
@@ -92,10 +96,10 @@ describe('bundled development sessions', () => {
 
   it.each(['web', 'native release', 'native live reload'])(
     'keeps the existing storage keys for %s',
-    (platform) => {
+    async (platform) => {
       if (platform === 'web') mocks.native.mockReturnValue(false);
       else vi.stubEnv('CATCH_DEV_SERVER_URL', '');
-      signIn('ordinary-token');
+      await signIn('ordinary-token');
       expect(localStorage.getItem('catch-auth-token')).toBe('ordinary-token');
       expect(auth.getSignedInUser()).toEqual(user);
       auth.clearAuthToken();
@@ -109,9 +113,9 @@ describe('several accounts on one device', () => {
 
   /** Two accounts signed in one after the other, on a page loaded for the second. */
   async function signInBoth() {
-    signIn('first-token');
+    await signIn('first-token');
     await load();
-    signIn('second-token', other);
+    await signIn('second-token', other);
     await load();
   }
 
@@ -126,9 +130,9 @@ describe('several accounts on one device', () => {
   });
 
   it('keeps sending the first account’s token until the page loads for the one added', async () => {
-    signIn('first-token');
+    await signIn('first-token');
     await load();
-    signIn('second-token', other);
+    await signIn('second-token', other);
     // The first account's collections and outbox are still running on this page.
     expect(auth.getAuthToken()).toBe('first-token');
     expect(auth.getSignedInUser()).toEqual(user);
@@ -142,7 +146,7 @@ describe('several accounts on one device', () => {
     localStorage.setItem('catch-user', JSON.stringify(user));
     await load();
     expect(auth.getAccounts()).toEqual([{ user, token: 'legacy-token' }]);
-    signIn('second-token', other);
+    await signIn('second-token', other);
     expect(auth.getAccounts().map((account) => account.token)).toEqual([
       'legacy-token',
       'second-token',
@@ -153,14 +157,14 @@ describe('several accounts on one device', () => {
     localStorage.setItem('catch-auth-token', 'legacy-token');
     await load();
     expect(auth.getAuthToken()).toBe('legacy-token');
-    respond('get-session', null, { user });
+    await respond('get-session', null, { user });
     expect(auth.getSignedInUser()).toEqual(user);
     expect(auth.getAccounts()).toEqual([{ user, token: 'legacy-token' }]);
   });
 
   it('replaces the session of an account that signs in again', async () => {
     await signInBoth();
-    signIn('newer-token');
+    await signIn('newer-token');
     expect(auth.getAccounts()).toEqual([
       { user, token: 'newer-token' },
       { user: other, token: 'second-token' },
@@ -217,7 +221,7 @@ describe('several accounts on one device', () => {
   it('gives a new token to the account the page uses, not the one the device switched to', async () => {
     await signInBoth();
     auth.activateAccount(user.id);
-    respond('change-password', 'changed-token', {});
+    await respond('change-password', 'changed-token', {});
     expect(localStorage.getItem('catch-auth-token')).toBe('first-token');
     expect(auth.getAccounts()).toEqual([
       { user, token: 'first-token' },
@@ -226,7 +230,7 @@ describe('several accounts on one device', () => {
   });
 
   it('remembers a changed name after reload and keeps the session', async () => {
-    signIn('first-token');
+    await signIn('first-token');
     mocks.updateUser.mockResolvedValue({ error: null, data: { status: true } });
     await auth.changeAccountName('New Name');
     expect(mocks.updateUser).toHaveBeenCalledWith({ name: 'New Name' });
@@ -250,7 +254,7 @@ describe('several accounts on one device', () => {
   });
 
   it('keeps the remembered name when the server refuses the change', async () => {
-    signIn('first-token');
+    await signIn('first-token');
     mocks.updateUser.mockResolvedValue({ error: { message: 'Session expired' } });
     await auth.changeAccountName('New Name');
     expect(auth.getSignedInUser()).toEqual(user);
@@ -300,7 +304,7 @@ describe('several accounts on one device', () => {
     expect(auth.getAuthToken()).toBeNull();
     expect(auth.getSignedInUser()).toBeNull();
     // An answer that was already on its way must not sign the account back in.
-    respond('get-session', null, { user: other });
+    await respond('get-session', null, { user: other });
     expect(auth.getAccounts()).toEqual([{ user, token: 'first-token' }]);
     expect(localStorage.getItem('catch-auth-token')).toBe('first-token');
     expect(JSON.parse(localStorage.getItem('catch-user') ?? '')).toEqual(user);
@@ -310,7 +314,7 @@ describe('several accounts on one device', () => {
     await signInBoth();
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
     // Another tab has signed this account out, and Better Auth asks every tab for its session.
-    respond('get-session', null, null);
+    await respond('get-session', null, null);
     // Not even what is there: landing after that tab forgets the account, it would bring it back.
     expect(setItem).not.toHaveBeenCalled();
     setItem.mockRestore();
@@ -325,8 +329,8 @@ describe('several accounts on one device', () => {
     localStorage.setItem('catch-account-removed:second-user', 'true');
     const setItem = vi.spyOn(Storage.prototype, 'setItem');
     // Answers on their way when that tab marked it, before it has forgotten it.
-    respond('get-session', null, { user: other });
-    respond('get-session', 'second-token', { user: other });
+    await respond('get-session', null, { user: other });
+    await respond('get-session', 'second-token', { user: other });
     expect(setItem).not.toHaveBeenCalled();
     setItem.mockRestore();
   });
@@ -336,21 +340,21 @@ describe('several accounts on one device', () => {
     // That tab closed after marking the account, which is still signed in.
     localStorage.setItem('catch-account-removed:second-user', 'true');
     // The change ended the session the old token was for.
-    respond('change-password', 'changed-token', {});
+    await respond('change-password', 'changed-token', {});
     expect(auth.getAuthToken()).toBe('changed-token');
   });
 
   it('saves the answers of an account that signs in again after it was removed', async () => {
     localStorage.setItem('catch-account-removed:first-user', 'true');
-    signIn('new-token');
-    respond('get-session', null, { user: { ...user, name: 'Renamed' } });
+    await signIn('new-token');
+    await respond('get-session', null, { user: { ...user, name: 'Renamed' } });
     expect(auth.getSignedInUser()?.name).toBe('Renamed');
   });
 
-  it('does not sign a removed account back in when a late response arrives', () => {
-    signIn('first-token');
+  it('does not sign a removed account back in when a late response arrives', async () => {
+    await signIn('first-token');
     localStorage.clear();
-    respond('get-session', null, { user });
+    await respond('get-session', null, { user });
     expect(auth.getAccounts()).toEqual([]);
   });
 
@@ -394,7 +398,7 @@ describe('several accounts on one device', () => {
     const address = () => window.location.pathname + window.location.search;
 
     it('leaves addresses alone while one account is signed in', async () => {
-      signIn('first-token');
+      await signIn('first-token');
       window.history.replaceState(null, '', '/archive');
       await load();
       expect(address()).toBe('/archive');
@@ -431,7 +435,7 @@ describe('several accounts on one device', () => {
     });
 
     it('keeps an address that names the only account', async () => {
-      signIn('first-token');
+      await signIn('first-token');
       window.history.replaceState(null, '', '/u/1/deck');
       await load();
       expect(auth.getSignedInUser()).toEqual(user);
@@ -445,10 +449,10 @@ describe('several accounts on one device', () => {
       const host = (path: string) =>
         new URL(auth.accountPath(user.id, path), 'https://catch.example').host;
       const paths = [`${start}elsewhere`, `/u/1${start}elsewhere`];
-      signIn('first-token');
+      await signIn('first-token');
       await load();
       expect(paths.map(host)).toEqual(['catch.example', 'catch.example']);
-      signIn('second-token', other);
+      await signIn('second-token', other);
       expect(paths.map(host)).toEqual(['catch.example', 'catch.example']);
       mocks.native.mockReturnValue(true);
       expect(paths.map(host)).toEqual(['catch.example', 'catch.example']);
@@ -472,9 +476,9 @@ describe('several accounts on one device', () => {
     it('gives an account its number back when it signs in again, and to nobody else', async () => {
       await signInBoth();
       auth.forgetAccount(user.id);
-      signIn('third-token', { id: 'third-user', name: '', email: 'third@example.com' });
+      await signIn('third-token', { id: 'third-user', name: '', email: 'third@example.com' });
       expect(auth.accountPath('third-user')).toBe('/u/3/');
-      signIn('first-again');
+      await signIn('first-again');
       expect(auth.accountPath(user.id)).toBe('/u/1/');
     });
 
@@ -528,21 +532,21 @@ describe('several accounts on one device', () => {
 
     it('gives a signed-out account a number nobody has once a reorder takes its own', async () => {
       await signInBoth();
-      signIn('third-token', { id: 'third-user', name: '', email: 'third@example.com' });
+      await signIn('third-token', { id: 'third-user', name: '', email: 'third@example.com' });
       auth.forgetAccount(other.id);
       // First 1, third 3: the reorder makes them 1 and 2, and the second, signed out, moves on.
       auth.reorderAccounts(['third-user', user.id]);
       expect(auth.accountPath('third-user')).toBe('/u/1/');
       expect(auth.accountPath(user.id)).toBe('/u/2/');
-      signIn('second-again', other);
+      await signIn('second-again', other);
       expect(auth.accountPath(other.id)).toBe('/u/3/');
     });
 
     it('puts an account that signs in again back in its numbered place', async () => {
       await signInBoth();
-      signIn('third-token', { id: 'third-user', name: '', email: 'third@example.com' });
+      await signIn('third-token', { id: 'third-user', name: '', email: 'third@example.com' });
       auth.forgetAccount(other.id);
-      signIn('second-again', other);
+      await signIn('second-again', other);
       expect(auth.getAccounts().map(({ user }) => user.id)).toEqual([
         user.id,
         other.id,
@@ -561,7 +565,7 @@ describe('several accounts on one device', () => {
     });
   });
 
-  it('sends the browser’s cookies only beside a token, or to sign in', () => {
+  it('sends the browser’s cookies only beside a token, or to sign in', async () => {
     const credentials = (path: string, headers: HeadersInit = {}) =>
       mocks.request?.({
         url: new URL(`http://server/api/auth/${path}`),
@@ -575,9 +579,27 @@ describe('several accounts on one device', () => {
     expect(credentials('sign-up/email')).toBe('include');
   });
 
-  it('refuses to switch to an account that is not signed in', () => {
-    signIn('first-token');
+  it('refuses to switch to an account that is not signed in', async () => {
+    await signIn('first-token');
     expect(auth.activateAccount('nobody')).toBe(false);
     expect(auth.getAuthToken()).toBe('first-token');
+  });
+});
+
+describe('a 401 to the question whether the session stands', () => {
+  const passedOn = (path: string, headers: Record<string, string> = {}) =>
+    mocks.response?.({
+      request: { url: `${mocks.server()}/api/auth/${path}` },
+      response: new Response(null, { status: 401, headers }),
+    }).status;
+
+  it('is no answer when a proxy gave it, so the user is kept', async () => {
+    expect(passedOn('get-session')).toBe(511);
+    expect(passedOn('get-session?disableCookieCache=true')).toBe(511);
+  });
+
+  it('counts when the server gave it, and so does one to anything else', async () => {
+    expect(passedOn('get-session', { 'X-Catch-Protocol': '6' })).toBe(401);
+    expect(passedOn('sign-in/email')).toBe(401);
   });
 });

@@ -29,14 +29,16 @@ if [[ "${BEFORE_APPROVAL:-}" == true ]]; then
 fi
 
 case "${EVENT_NAME:-}/${SCOPE:-}" in
-    pull_request/full|push/full|merge_group/full|workflow_dispatch/full|workflow_call/full) ;;
+    pull_request/full|push/full|merge_group/full|workflow_dispatch/full|workflow_call/full|schedule/full) ;;
+    # The full suite runs on a schedule, so a merge that can't reuse its PR's result is only checked.
+    push/merged) ;;
     pull_request/docs|push/docs|pull_request/site|pull_request/web|pull_request/server|pull_request/specs) ;;
     *) fail 'Unknown or incomplete CI scope for this event.' ;;
 esac
 if [[ "${FORCE_FULL:-}" == true && "$SCOPE" != full ]]; then
     fail 'The run e2e label requires full CI.'
 fi
-if [[ "$SCOPE" == docs ]]; then
+if [[ "$SCOPE" == docs || "$SCOPE" == merged ]]; then
     [[ "${E2E_REQUESTED:-}" == false ]] || fail 'Inconsistent E2E plan.'
 elif [[ "$before_approval" == true && "${E2E_REQUESTED:-}" == false && "${FORCE_FULL:-}" != true ]]; then
     : # It runs once the PR is approved.
@@ -46,7 +48,7 @@ fi
 
 if [[ "${RUN_CHECKS:-}" == false ]]; then
     case "${EVENT_NAME:-}" in
-        push|workflow_dispatch)
+        push|workflow_dispatch|schedule)
             if [[ -n "${PR_CI_SOURCE:-}" ]]; then
                 [[ "$EVENT_NAME" == push && "$PR_CI_SOURCE" =~ ^[1-9][0-9]*$ ]] ||
                     fail 'Only a main push can reuse a verified PR tree.'
@@ -70,6 +72,8 @@ else
     [[ "${CHECK_RESULT:-}" == success ]] || fail 'The selected checks must pass.'
     if [[ "$SCOPE" == docs ]]; then
         passed='Checks passed; E2E is not required for an E2E-exempt change'
+    elif [[ "$SCOPE" == merged ]]; then
+        passed='Checks passed (not a full pass: the rest waits for the scheduled run on main)'
     elif [[ "$E2E_REQUESTED" == false ]]; then
         passed='Checks passed; E2E runs once the PR is approved'
     elif [[ "$SCOPE" == specs ]]; then

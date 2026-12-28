@@ -4,8 +4,9 @@ import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
-import postgres from 'postgres';
+import type postgres from 'postgres';
 import { z } from 'zod';
+import { connect as openConnection } from '../db/connect';
 import type { DatabaseInfo } from './archive';
 import { BackupError, CommandError, RolledBackError } from './errors';
 import { ANSWER_TIMEOUT_MS, LOCK_TIMEOUT_MS } from './lockTimeout';
@@ -55,11 +56,9 @@ async function connect(url: string, name = NAME) {
   const target = new URL(url);
   // One in the URL would win over the name given here.
   target.searchParams.delete('application_name');
-  const sql = postgres(target.href, {
+  const sql = openConnection(target.href, {
     max: 1,
     max_lifetime: null,
-    // As in db/client.ts: cut off while it asks for them, it would stop the server.
-    fetch_types: false,
     onnotice: () => {},
     connection: { application_name: name },
   });
@@ -540,16 +539,21 @@ export async function restoreDatabase(
     });
   } finally {
     if (scratch) await close(scratch);
-    // What is wrong with the connection shows in the next statement, which says what is left behind.
-    await applySettings(live).catch(() => {});
-    await live
-      .unsafe(`DROP DATABASE IF EXISTS "${scratchName}" WITH (FORCE)`)
-      .catch((error: unknown) => console.error(`Could not drop ${scratchName}`, error));
-    if (sandboxed) {
-      await live
-        .unsafe(`DROP ROLE IF EXISTS "${scratchName}"`)
-        .catch((error: unknown) => console.error(`Could not drop role ${scratchName}`, error));
-    }
+    // Each after an answer, without which it could wait for good, for a proxy that has no Postgres.
+    // The first try for one may only find out that the connection was cut off before.
+    const drop = (what: string) =>
+      applySettings(live)
+        .catch(() => applySettings(live))
+        .then(() =>
+          live.unsafe(
+            `DROP ${what} IF EXISTS "${scratchName}"${what === 'DATABASE' ? ' WITH (FORCE)' : ''}`,
+          ),
+        )
+        .catch((error: unknown) =>
+          console.error(`Could not drop ${what.toLowerCase()} ${scratchName}`, error),
+        );
+    await drop('DATABASE');
+    if (sandboxed) await drop('ROLE');
     await close(live);
   }
 }

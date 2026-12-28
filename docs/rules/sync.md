@@ -26,8 +26,12 @@ paths:
    the server has leaves the outbox at once, and is kept beside it and shown, but never sent again,
    until its rows are saved on the device (`lib/takenWrites.ts`).
    Every transaction on the outbox's IndexedDB, a read too, is committed as it is made (`commitNow` in
-   `lib/localStore.ts`), or a reload just after a change could lose it (ADR 0007). One that writes
-   after a read is committed in that read's `onsuccess`, since nothing can be added after a commit.
+   `lib/localStore.ts`), or a reload just after a change could lose it (ADR 0007), in another tab too.
+   So none may write what depends on its own read. Tabs share the record of a taken write: once it is
+   stored, change it only through `revise`, which reads and writes apart, under a Web Lock.
+   Take a change that is done out of the outbox only through `finished` (`lib/finishedWrites.ts`), and ask
+   its `clear()` before changing a stored one. On a device whose storage fails, an older one could
+   otherwise stay behind alone, and the next page would send it over the newer one.
 4. IDs are UUIDv7 and are generated **on the client** so notes can be created offline.
 5. Note content is BlockNote JSON (`blocks`). The server derives `searchText` from it on
    write; Markdown only appears at import and export boundaries.
@@ -68,6 +72,9 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
 - Tabs take turns with the database's files, a burst of statements at a time (ADR 0007). An upgrade of
   `@tanstack/browser-db-sqlite-persistence` must keep what `patches/` changes in its worker:
   `e2e/shared-database.spec.ts` checks it. Run that in Firefox too.
+- A page waits for the device's database for as long as that answers anything (`onSilence` in
+  `localStore.ts`). Never limit the time of one read: on a slow device it is mostly spent in line, and a
+  page that opens early shows text from before a change the server has. `slowDevice.test.ts` checks it.
 - A new collection takes its shape's options from `streamOf`, which has a stream that failed try again
   (`shapeRetry.ts`, ADR 0007). Only a connection, the compatibility check or a stream that was away
   itself may call `tryAgainSoon`: a table that syncs must not hurry one that keeps failing.

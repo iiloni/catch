@@ -12,7 +12,8 @@ import {
   type StorageAdapter,
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
-import { checkCompatibility, onServerBack } from './compatibility';
+import { areTablesTurnedAway, checkCompatibility, onServerBack } from './compatibility';
+import { finishedWrites } from './finishedWrites';
 import {
   isPast,
   type LogPosition,
@@ -37,7 +38,7 @@ export type LocalDatabase = {
 };
 
 const databaseName = (userId: string) => `catch-${userId}`;
-const outboxName = (userId: string) => `catch-outbox-${userId}`;
+export const outboxName = (userId: string) => `catch-outbox-${userId}`;
 
 /**
  * Opens the user's database, or returns null when this device cannot keep one. `onUnread` is called
@@ -80,6 +81,11 @@ export function createOutboxStorage(
 type OutboxStorage = StorageAdapter & {
   /** Rejects when the store cannot be opened. */
   open: () => Promise<void>;
+  /**
+   * Takes a queued write out and puts it back, both or neither, so it is never missing. Rejects when
+   * the device can do neither.
+   */
+  rehearseRemoval: (id: string) => Promise<void>;
   /** The writes the server has taken, kept in the same store. Null where nothing is. */
   taken: TakenStore | null;
 };
@@ -115,8 +121,6 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   private deleted = false;
   /** New writes wait here for a sign-out to settle. */
   private waiting: Promise<void> | null = null;
-  /** Settles as the transaction does, which `work` may still add to once it has an answer. */
-  private readonly waitForAll: (store: IDBObjectStore, work: () => void) => Promise<void>;
 
   constructor(
     dbName: string,
@@ -126,11 +130,11 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   ) {
     super(dbName, storeName);
     // biome-ignore lint/complexity/useLiteralKeys: private.
-    this.waitForAll = this['waitForWrite'].bind(this);
+    const waitForWrite = this['waitForWrite'].bind(this);
     // A change is on the screen by now, so a reload must not lose it.
     // biome-ignore lint/complexity/useLiteralKeys: private.
     this['waitForWrite'] = (asked: IDBObjectStore, write: () => void) =>
-      this.waitForAll(asked, () => {
+      waitForWrite(asked, () => {
         write();
         commitNow(asked);
       });
@@ -210,7 +214,26 @@ class IndexedDBOutbox extends IndexedDBAdapter {
 
   override async delete(key: string) {
     if (key.startsWith(QUEUED)) this.gone.add(key);
-    await super.delete(key);
+    // The library's own would say that it went well when the store cannot be opened.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const store = await this['getStore']('readwrite');
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    await this['waitForWrite'](store, () => store.delete(key));
+  }
+
+  async rehearseRemoval(id: string) {
+    this.refuseWhileSigningOut();
+    const key = QUEUED + id;
+    const value = await this.get(key);
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const store = await this['getStore']('readwrite');
+    // One that has left meanwhile must not come back.
+    if (value === null || this.gone.has(key)) return commitNow(store);
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    await this['waitForWrite'](store, () => {
+      store.delete(key);
+      store.put(value, key);
+    });
   }
 
   readonly taken: TakenStore = {
@@ -233,20 +256,35 @@ class IndexedDBOutbox extends IndexedDBAdapter {
       return kept.flatMap(({ id, value }) => (value === null ? [] : [{ id, value }]));
     },
     get: (id) => this.get(TAKEN + id),
-    forget: async (id, value) => {
-      this.refuseWhileSigningOut();
-      if (value === undefined) return this.delete(TAKEN + id);
-      // biome-ignore lint/complexity/useLiteralKeys: private.
-      const store = await this['getStore']('readwrite');
-      await this.waitForAll(store, () => {
-        const kept = store.get(TAKEN + id);
-        kept.onsuccess = () => {
-          if (kept.result === value) store.delete(TAKEN + id);
-          commitNow(store);
-        };
-      });
-    },
+    revise: (id, revise) => this.revise(TAKEN + id, revise),
+    forget: (id, value) =>
+      this.revise(TAKEN + id, (kept) => (value === undefined || kept === value ? null : kept)),
   };
+
+  /**
+   * Stores what `revise` makes of an entry, or deletes it for null. Not one that is not there.
+   * One transaction could do this too, but it would wait for this page to hear what it read. A change
+   * made meanwhile would wait behind it, in another tab as well, and be lost if its page went away.
+   * So the two parts are committed as they are made, and a lock keeps other tabs out in between. Each
+   * entry has its own, since a tab that is busy keeps it until it has heard both answers.
+   */
+  private async revise(key: string, revise: (value: string) => string | null) {
+    const run = async () => {
+      this.refuseWhileSigningOut();
+      const kept = await this.get(key);
+      if (kept === null) return;
+      const next = revise(kept);
+      if (next === kept) return;
+      // The account may have started to sign out since.
+      this.refuseWhileSigningOut();
+      await (next === null ? this.delete(key) : super.set(key, next));
+    };
+    // Without locks there is one page only, as in the app with live reload. A browser over plain HTTP
+    // has none either, but keeps no rows there, and so no taken writes.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const name = `${this['dbName']}:${key}`;
+    await (navigator.locks ? navigator.locks.request(name, run) : run());
+  }
 
   private waitForSignOut() {
     this.waiting ??= Promise.race([this.signOutSettled(), wait(SIGN_OUT_WAIT_MS)]).finally(() => {
@@ -283,11 +321,13 @@ export function deleteOutbox(userId: string) {
 }
 
 /**
- * The ids of the writes in an account's outbox, read from its store without starting it: for
- * an account this page has not opened, or whose outbox another tab keeps. Rejects when the
- * store cannot be read, which is not the same as having nothing in it.
+ * The ids of the writes in an account's outbox that are not sent, read from its store without
+ * starting it: for an account this page has not opened, or whose outbox another tab keeps. Rejects
+ * when the store cannot be read, which is not the same as having nothing in it.
  */
-export function queuedWriteIds(userId: string): Promise<string[]> {
+export async function queuedWriteIds(userId: string): Promise<string[]> {
+  // Before the outbox is read, or one that leaves it in between would count.
+  const finished = await finishedWrites(outboxName(userId));
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(outboxName(userId));
     let missing = false;
@@ -310,7 +350,8 @@ export function queuedWriteIds(userId: string): Promise<string[]> {
               .map(String)
               // Not those the server has taken.
               .filter((key) => key.startsWith(QUEUED))
-              .map((key) => key.slice(QUEUED.length)),
+              .map((key) => key.slice(QUEUED.length))
+              .filter((id) => !finished.has(id)),
           );
         keys.onerror = () => reject(keys.error);
       } catch (error) {
@@ -342,6 +383,7 @@ async function removeBrowserDatabase(name: string) {
 
 class MemoryStorage implements OutboxStorage {
   open = async () => {};
+  rehearseRemoval = async () => {};
   readonly taken = null;
   private readonly entries = new Map<string, string>();
   get = async (key: string) => this.entries.get(key) ?? null;
@@ -395,33 +437,136 @@ type Unsaved = {
   unread: Set<string>;
 };
 
-/** How long a page waits for the device's rows before it asks whether the server is there. */
-const READ_MS = 10_000;
+/** Who wants to know where the rows are that a page starts with, by collection. */
+type Starts = Map<string, Set<(position: LogPosition | null) => void>>;
+
+/** How many statements the database has answered, for every collection: it takes one at a time. */
+type Answers = { count: number };
+
+/** A database's function that runs a statement, with each answer counted. An error is one too. */
+const counted =
+  <A extends unknown[], T>(answers: Answers, run: (...asked: A) => Promise<T>) =>
+  async (...asked: A) => {
+    try {
+      return await run(...asked);
+    } finally {
+      answers.count++;
+    }
+  };
+
+/** How long the database may answer nothing before a page stops counting on it. */
+const SILENT_MS = 10_000;
+const TICK_MS = 1000;
 
 /**
- * Settles as the read does, but rejects one that is slow while the server answers, which can give
- * the rows instead. Offline, or while sync is paused, the device's are all there is, so it waits on.
+ * Calls back each time the database has answered nothing for `SILENT_MS`. One that is slow, or busy
+ * with other collections, is not silent. It counts ticks rather than looks at a clock: a device that
+ * slept, or a page that was busy, has not listened for that long. Returns how to stop.
  */
-function readOrGiveUp<T>(reading: Promise<T>) {
+function onSilence(answers: Answers, onSilent: () => void) {
+  let heard = answers.count;
+  let silentFor = 0;
+  const timer = setInterval(() => {
+    silentFor = answers.count === heard ? silentFor + TICK_MS : 0;
+    heard = answers.count;
+    if (silentFor < SILENT_MS) return;
+    silentFor = 0;
+    onSilent();
+  }, TICK_MS);
+  return () => clearInterval(timer);
+}
+
+/**
+ * Settles as the read does, but rejects one of a silent database while the server answers, which can
+ * give the rows instead. Offline, or while sync is paused, the device's are all there is, so it waits
+ * on.
+ */
+function readOrGiveUp<T>(reading: Promise<T>, answers: Answers) {
   return new Promise<T>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let settled = false;
-    const wait = () => {
-      timer = setTimeout(() => {
-        const goOn = () => settled || wait();
-        checkCompatibility(true).then(() => {
+    const stop = onSilence(answers, () => {
+      const heard = answers.count;
+      checkCompatibility(true).then(
+        () => {
           const { incompatibility, signedOut } = getSyncStatus();
-          if (incompatibility || signedOut) goOn();
-          else reject(new Error('The database does not answer.'));
-        }, goOn);
-      }, READ_MS);
-    };
-    wait();
-    reading.then(resolve, reject).finally(() => {
-      settled = true;
-      clearTimeout(timer);
+          if (incompatibility || signedOut || areTablesTurnedAway()) return;
+          if (answers.count !== heard) return;
+          stop();
+          reject(new Error('The database does not answer.'));
+        },
+        () => {},
+      );
     });
+    reading.then(resolve, reject).finally(stop);
   });
+}
+
+/** Settles as the work does, or resolves once the database is silent. */
+function whileAnswering(answers: Answers, work: Promise<void>, onSilent = () => {}) {
+  return new Promise<void>((resolve, reject) => {
+    const stop = onSilence(answers, () => {
+      stop();
+      onSilent();
+      resolve();
+    });
+    work.then(resolve, reject).finally(stop);
+  });
+}
+
+/** The collection whose rows a page needs first. */
+const FIRST = 'notes';
+
+/**
+ * Has an adapter's calls wait for their turn. `end` says that a collection's rows were read, or given
+ * up on.
+ *
+ * The notes go first until their rows are there. The database takes one statement at a time, and with
+ * a dozen collections in line they would come after most of the others.
+ *
+ * The calls that come while an adapter answers its first wait for that. The package sets up its tables
+ * before it answers any, and would do so again for each that comes before it is done: at the start
+ * that was half of all statements.
+ */
+function readInTurn() {
+  let isOver = false;
+  let end = () => {};
+  const ended = new Promise<void>((resolve) => {
+    end = resolve;
+  });
+  /** What is read of the notes now. */
+  let reading: Promise<unknown> | null = null;
+  async function turnOf(id: string) {
+    while (id !== FIRST && reading) {
+      const current = reading;
+      await current;
+      // The next one for them comes right after it, if there is one.
+      await wait(0);
+      if (reading === current) reading = null;
+    }
+  }
+  return {
+    /** A read for the collection has begun, which may wait for a lock before it asks the database. */
+    begin: (id: string, work: Promise<unknown>) => {
+      if (id === FIRST && !isOver) reading = Promise.race([work.catch(() => {}), ended]);
+    },
+    end: (id: string) => {
+      if (id !== FIRST) return;
+      isOver = true;
+      end();
+    },
+    /** For the calls of one adapter. */
+    forAdapter: () => {
+      let first: Promise<unknown> | null = null;
+      return <A extends unknown[], T>(ask: (id: string, ...asked: A) => Promise<T>) =>
+        async (id: string, ...asked: A) => {
+          await turnOf(id);
+          if (first) await first;
+          const answer = ask(id, ...asked);
+          // Only one that runs. The notes would wait for ever for one that still waits for them.
+          first ??= answer.catch(() => {});
+          return answer;
+        };
+    },
+  };
 }
 
 type StreamPosition = Awaited<ReturnType<NonNullable<PersistenceAdapter['getStreamPosition']>>>;
@@ -472,12 +617,20 @@ function saveInOrder(
   adapter: PersistenceAdapter,
   inTurn: SaveQueue,
   { behind, unread }: Unsaved,
+  starts: Starts,
+  answers: Answers,
+  turns: ReturnType<typeof readInTurn>,
   onUnread: (collectionId: string) => void,
 ) {
-  const apply = adapter.applyCommittedTx.bind(adapter);
-  const load = adapter.loadCollectionMetadata?.bind(adapter);
-  const streamPosition = adapter.getStreamPosition?.bind(adapter);
-  const loadRows = adapter.loadSubset.bind(adapter);
+  const inOrder = turns.forAdapter();
+  const apply = inOrder(adapter.applyCommittedTx.bind(adapter));
+  const load =
+    adapter.loadCollectionMetadata && inOrder(adapter.loadCollectionMetadata.bind(adapter));
+  const streamPosition =
+    adapter.getStreamPosition && inOrder(adapter.getStreamPosition.bind(adapter));
+  const loadRows = inOrder(adapter.loadSubset.bind(adapter));
+  /** How far along the log the collection's saved rows are. */
+  const savedPosition = async (id: string) => logPosition(resumeState(await load?.(id)));
   /** Collections whose rows this page has read. */
   const read = new Set<string>();
 
@@ -546,7 +699,9 @@ function saveInOrder(
   async function start<T>(id: string, ask: () => Promise<T>, nothing: T) {
     if (unread.has(id)) return nothing;
     try {
-      return await readOrGiveUp(ask());
+      const asking = ask();
+      turns.begin(id, asking);
+      return await readOrGiveUp(asking, answers);
     } catch (error) {
       giveUp(id, error);
       return nothing;
@@ -554,6 +709,7 @@ function saveInOrder(
   }
   function giveUp(id: string, error: unknown) {
     unread.add(id);
+    turns.end(id);
     console.warn(`This page takes all of ${id} from the server.`, error);
   }
   if (streamPosition)
@@ -581,9 +737,31 @@ function saveInOrder(
   adapter.loadSubset = async (id, ...asked) => {
     if (unread.has(id)) return [];
     if (read.has(id)) return loadRows(id, ...asked);
+    const ask = async () => {
+      const rows = await loadRows(id, ...asked);
+      // After the rows, since other tabs save too: read before, it could fall short of them. If this
+      // fails the rows are of use all the same, and whoever wants to know asks again.
+      const waiting = starts.get(id);
+      if (waiting?.size)
+        await savedPosition(id).then(
+          (position) => {
+            const all = [...waiting];
+            waiting.clear();
+            // The rows are in the collection by then.
+            setTimeout(() => {
+              for (const tell of all) tell(position);
+            });
+          },
+          () => {},
+        );
+      return rows;
+    };
     try {
-      const rows = await readOrGiveUp(loadRows(id, ...asked));
+      const asking = ask();
+      turns.begin(id, asking);
+      const rows = await readOrGiveUp(asking, answers);
       read.add(id);
+      turns.end(id);
       return rows;
     } catch (error) {
       // The stream goes on from the device's offset by now, which needs its rows.
@@ -593,20 +771,22 @@ function saveInOrder(
     }
   };
 
-  /** How far along the log the collection's saved rows are. */
-  return async (id: string) => logPosition(resumeState(await load?.(id)));
+  return savedPosition;
 }
 
 /** The collections' adapters, each made to save in order. The packages make one per schema version. */
 function orderedAdapters(
   persistence: PersistedCollectionPersistence,
   inTurn: SaveQueue,
+  answers: Answers,
   onUnread: (collectionId: string) => void,
 ) {
   type Position = () => Promise<LogPosition | null>;
   const ordered = new Map<PersistenceAdapter, ReturnType<typeof saveInOrder>>();
   const positions = new Map<string, Position>();
   const unsaved: Unsaved = { behind: new Set(), unread: new Set() };
+  const starts: Starts = new Map();
+  const turns = readInTurn();
   const resolve = (
     options: Parameters<
       NonNullable<PersistedCollectionPersistence['resolvePersistenceForCollection']>
@@ -614,16 +794,32 @@ function orderedAdapters(
   ) => {
     const resolved = persistence.resolvePersistenceForCollection?.(options) ?? persistence;
     const { adapter } = resolved;
-    const position = ordered.get(adapter) ?? saveInOrder(adapter, inTurn, unsaved, onUnread);
+    const position =
+      ordered.get(adapter) ??
+      saveInOrder(adapter, inTurn, unsaved, starts, answers, turns, onUnread);
     ordered.set(adapter, position);
     positions.set(options.collectionId, () => position(options.collectionId));
     return resolved;
   };
+  const savedPosition = async (id: string) => {
+    if (unsaved.unread.has(id)) throw new Error(`The device did not give the rows of ${id}.`);
+    return (await positions.get(id)?.()) ?? null;
+  };
   const rows: SavedRows = {
-    savedPosition: async (id) => {
-      if (unsaved.unread.has(id)) throw new Error(`The device did not give the rows of ${id}.`);
-      return (await positions.get(id)?.()) ?? null;
-    },
+    savedPosition,
+    startingPosition: (id, hydrated) =>
+      new Promise((resolve, reject) => {
+        // A tab that takes the outbox over as it starts asks twice.
+        const waiting = starts.get(id) ?? new Set();
+        starts.set(id, waiting.add(resolve));
+        hydrated.then(() => {
+          if (waiting.delete(resolve)) savedPosition(id).then(resolve, reject);
+        }, reject);
+      }),
+    whileAnswering: (work) =>
+      whileAnswering(answers, work, () =>
+        console.warn('This page goes on without a database that does not answer.'),
+      ),
     isBehind: (id) => unsaved.behind.has(id) || unsaved.unread.has(id),
   };
   return { resolve, rows };
@@ -646,7 +842,13 @@ async function openBrowserDatabase(
   const database = await openInTurn(() =>
     openBrowserWASQLiteOPFSDatabase({ databaseName: `${name}.sqlite` }),
   );
-  const persistence = createBrowserWASQLitePersistence({ database });
+  const answers: Answers = { count: 0 };
+  const persistence = createBrowserWASQLitePersistence({
+    database: {
+      execute: <T>(sql: string, params?: readonly unknown[]) =>
+        counted(answers, () => database.execute<T>(sql, params))(),
+    },
+  });
   type CoordinatorAdapter = NonNullable<
     ConstructorParameters<typeof BrowserCollectionCoordinator>[0]['adapter']
   >;
@@ -686,6 +888,7 @@ async function openBrowserDatabase(
   const { resolve, rows } = orderedAdapters(
     persistence,
     (id, save) => navigator.locks.request(`${name}:${id}:save`, save),
+    answers,
     onUnread,
   );
   return {
@@ -766,8 +969,14 @@ async function openNativeDatabase(
   const { createCapacitorSQLitePersistence } = await import(
     '@tanstack/capacitor-db-sqlite-persistence'
   );
+  const connection = await openNativeConnection(name);
+  const answers: Answers = { count: 0 };
   const persistence = createCapacitorSQLitePersistence({
-    database: await openNativeConnection(name),
+    database: Object.assign(Object.create(connection) as typeof connection, {
+      execute: counted(answers, connection.execute.bind(connection)),
+      query: counted(answers, connection.query.bind(connection)),
+      run: counted(answers, connection.run.bind(connection)),
+    }),
   });
   // The app is one page, so saves only wait for one another here. Live reload serves it from an
   // origin without Web Locks.
@@ -777,7 +986,7 @@ async function openNativeDatabase(
     saving.set(id, saved);
     return saved;
   };
-  const { resolve, rows } = orderedAdapters(persistence, inTurn, onUnread);
+  const { resolve, rows } = orderedAdapters(persistence, inTurn, answers, onUnread);
   return {
     persistence: { ...persistence, resolvePersistenceForCollection: resolve },
     rows,
