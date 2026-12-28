@@ -1,6 +1,14 @@
 import { API_PROTOCOL_HEADER } from '../packages/shared/src/protocol';
 import { expect, type Page, type Route, test } from './fixtures';
-import { APP_LOAD_TIMEOUT, card, openNote, seedNotes, signUp, waitForSyncedRow } from './helpers';
+import {
+  APP_LOAD_TIMEOUT,
+  card,
+  openNote,
+  reloadApp,
+  seedNotes,
+  signUp,
+  waitForSyncedRow,
+} from './helpers';
 
 // Something in front of the server can refuse a change that the server never saw (ADR 0007).
 
@@ -67,6 +75,42 @@ async function discard(page: Page, lost: string) {
   await expect(blocked(page)).toBeHidden();
 }
 
+/** Has a rule refuse the text of one note, which looks like an attack to it, with another note behind. */
+async function blockOneOfTwo(page: Page) {
+  await signUp(page);
+  await seedNotes(page, ['Simmer stock', 'Bake bread']);
+  await waitForSyncedRow(page, 'Bake bread');
+  await page.route('**/api/notes/*', (route) =>
+    route.request().postData()?.includes('<script>') ? route.fulfill(page403) : route.fallback(),
+  );
+  await retitle(page, 'Bake bread', 'Bake <script>');
+  await retitle(page, 'Simmer stock', 'Simmer broth');
+  await expect(blocked(page)).toHaveAccessibleName('Blocked, 2 changes waiting');
+}
+
+/** Presses Discard while the blocked change is on its way once more. Returns how to end that. */
+async function discardWhileSending(page: Page) {
+  await blocked(page).click();
+  await details(page).getByRole('button', { name: 'Discard change…' }).click();
+  const sent = Promise.withResolvers<Route>();
+  await page.route('**/api/notes/*', (route) => sent.resolve(route), { times: 1 });
+  await retry(page);
+  const route = await sent.promise;
+  await details(page).getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { createOutboxStorage } = await import('/src/lib/localStore.ts');
+        const { getSignedInUser } = await import('/src/lib/auth.ts');
+        const outbox = createOutboxStorage(getSignedInUser().id);
+        const writes = await Promise.all((await outbox.keys()).map((key) => outbox.get(key)));
+        return writes.filter((write) => write?.includes('"discarded":')).length;
+      }),
+    )
+    .toBe(1);
+  return route;
+}
+
 const proxyAnswers = [400, 403, 404, 413].flatMap((status) => [
   { status, contentType: 'text/html', body: `<html><h1>${status}</h1>nginx</html>` },
   { status, contentType: 'application/json', body: '{"message":"Request blocked"}' },
@@ -103,6 +147,57 @@ test('a change that a proxy refuses is kept, and sent once it lets it through', 
   await expect(blocked(page)).toBeHidden();
   await expect(unsaved(page)).toBeHidden();
 });
+
+for (const [name, answer] of [
+  ['a sign-in page', { status: 200, contentType: 'text/html', body: '<h1>Welcome</h1>' }],
+  ['a sign-in page that refuses', { ...page403, body: '<h1>Welcome</h1>' }],
+  [
+    'a proxy whose server restarts',
+    { status: 404, contentType: 'text/plain', body: '404 page not found' },
+  ],
+] as const)
+  test(`${name} in place of the server reads as offline, never as blocked`, async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(isMobile, NOT_LAYOUT);
+    await signUp(page);
+    await seedNotes(page, ['Bake bread']);
+    await waitForSyncedRow(page, 'Bake bread');
+    await page.evaluate(async () => {
+      const { getSyncStatus, subscribeToSyncStatus } = await import('/src/lib/syncStatus.ts');
+      const seen: string[] = [];
+      Object.assign(window, { blockedSeen: seen });
+      subscribeToSyncStatus(() => {
+        const { blocked } = getSyncStatus();
+        if (blocked) seen.push(blocked.label);
+      });
+    });
+    // From the moment the change is on its way: the app had just found the server there.
+    let isAway = true;
+    let refused = 0;
+    await page.route('**/api/**', (route) => {
+      if (isAway && route.request().method() === 'PATCH') refused += 1;
+      return isAway && refused > 0 ? route.fulfill(answer) : route.fallback();
+    });
+    await retitle(page, 'Bake bread', 'Bake rye');
+    const offline = page.getByRole('button', { name: 'Offline, 1 change waiting' });
+    await expect(offline).toBeVisible();
+    const check = page.waitForResponse('**/api/compatibility');
+    await retry(page);
+    await check;
+    await expect(offline).toBeVisible();
+    await expect(card(page, 'Bake rye')).toBeVisible();
+
+    isAway = false;
+    await retry(page);
+    await waitForSyncedRow(page, 'Bake rye');
+    await allSent(page);
+    expect(
+      await page.evaluate(() => (window as unknown as { blockedSeen: string[] }).blockedSeen),
+    ).toEqual([]);
+    await expect(unsaved(page)).toBeHidden();
+  });
 
 test('a released server that does not mark its answers can still refuse a change', async ({
   page,
@@ -172,6 +267,54 @@ test('a blocked change says so, also after a reload, and can be discarded to sen
   await waitForSyncedRow(page, 'Simmer broth');
   await allSent(page);
   await expect(unsaved(page)).toBeHidden();
+});
+
+test('a discard is not forgotten when the page reloads right after it', async ({ page }) => {
+  await blockOneOfTwo(page);
+  await discardWhileSending(page);
+  // Sent again, it would get through now. The routes stay: without them the one on its way would too.
+  const again: string[] = [];
+  await page.route('**/api/notes/*', (route) => {
+    if (route.request().postData()?.includes('<script>')) again.push(route.request().url());
+    return route.continue();
+  });
+  await reloadApp(page);
+  await expect(card(page, 'Bake bread')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await waitForSyncedRow(page, 'Simmer broth');
+  await allSent(page);
+  await expect(card(page, 'Bake <script>')).toBeHidden();
+  await waitForSyncedRow(page, 'Bake bread');
+  expect(again).toEqual([]);
+  await expect(unsaved(page)).toBeHidden();
+});
+
+test('a discard holds when the connection goes right after it', async ({ page, context }) => {
+  await blockOneOfTwo(page);
+  const sending = await discardWhileSending(page);
+  await context.setOffline(true);
+  await sending.abort('internetdisconnected');
+  await expect(card(page, 'Bake bread')).toBeVisible();
+  await expect(card(page, 'Simmer broth')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Offline, 1 change waiting' })).toBeVisible();
+  await context.setOffline(false);
+  await waitForSyncedRow(page, 'Simmer broth');
+  await allSent(page);
+  await waitForSyncedRow(page, 'Bake bread');
+  await expect(unsaved(page)).toBeHidden();
+});
+
+test('a change that gets through before it is discarded stays, and a notice says so', async ({
+  page,
+}) => {
+  await blockOneOfTwo(page);
+  const sending = await discardWhileSending(page);
+  await sending.continue();
+  await expect(page.getByText('The change was saved')).toBeVisible();
+  await expect(page.getByText('It got through before it was discarded.')).toBeVisible();
+  await expect(card(page, 'Bake <script>')).toBeVisible();
+  await waitForSyncedRow(page, 'Bake <script>');
+  await waitForSyncedRow(page, 'Simmer broth');
+  await allSent(page);
 });
 
 test('discarding a new note takes what was done to it since', async ({ page, isMobile }) => {

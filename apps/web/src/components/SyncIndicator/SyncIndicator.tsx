@@ -135,7 +135,8 @@ function BlockedDetails({ change, reason }: { change: BlockedChange; reason: str
     setDiscarding(true);
     try {
       const { discardBlocked } = await import('@/lib/discardBlocked');
-      await discardBlocked(change.id);
+      if ((await discardBlocked(change.id)) === 'saved')
+        toast('The change was saved', { description: 'It got through before it was discarded.' });
     } catch {
       toast.error('The change could not be discarded', {
         description: 'Reload Catch and try again.',
