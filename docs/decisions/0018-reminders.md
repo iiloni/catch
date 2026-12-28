@@ -52,7 +52,9 @@ there and tested:
 
 **The server rings reminders.** An in-process scheduler (`reminders/scheduler.ts`) looks for
 due reminders every few seconds, moves each on to its next occurrence, and then sends the
-notification. Moving on first means a crash loses one ring rather than repeating it. A
+notification. Moving on first means a crash loses one ring rather than repeating it. A server that
+is stopped sends the notification of the one it has moved on, for up to 8 seconds, and leaves the rest
+for its next start. A
 recurring reminder advances when it rings, whether or not anyone acknowledges it. One that
 came due while the server was off still rings at start-up if it is under a day late.
 

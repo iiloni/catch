@@ -184,4 +184,20 @@ describe.skipIf(!base)('the server when its connections to Postgres are cut', ()
     },
     60_000,
   );
+
+  // The last, as it ends the server.
+  it('answers a write that is cut off as the server is told to stop, and still stops cleanly', async () => {
+    await renew();
+    cutAt = (message, from) => {
+      const now = from === 'server' && /insert into/.test(message);
+      if (now) server.kill('SIGTERM');
+      return now;
+    };
+    const exited = once(server, 'exit');
+    const note = { id: uuidv7(), content: [], position: 'a0' };
+    expect((await send('/api/notes', note)).status, log).toBe(500);
+    expect(await exited, log).toEqual([0, null]);
+    expect(log).not.toContain('Stopping took too long');
+    expect(await sql`SELECT FROM notes WHERE id = ${note.id}`).toHaveLength(0);
+  }, 30_000);
 });

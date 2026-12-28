@@ -298,22 +298,53 @@ export async function caretToEnd(text: Locator, key: 'End' | 'Control+End' = 'En
   }).toPass();
 }
 
-/**
- * The text ProseMirror holds as selected in the editor around `element`. A selection made on the
- * page reaches it a moment later, and a shortcut pressed before then acts on the old one.
- */
-export function editorSelection(element: Locator) {
+/** The text ProseMirror holds as selected in the editor around `element`, and all of its text. */
+function editorText(element: Locator) {
   return element.evaluate((node) => {
     type View = {
       state: {
         selection: { from: number; to: number };
-        doc: { textBetween(from: number, to: number): string };
+        doc: { content: { size: number }; textBetween(from: number, to: number): string };
       };
     };
     const root = node.closest<HTMLElement & { editor?: { view: View } }>('.ProseMirror');
     const state = root?.editor?.view.state;
-    return state ? state.doc.textBetween(state.selection.from, state.selection.to) : null;
+    if (!state) return null;
+    const { doc, selection } = state;
+    return {
+      selected: doc.textBetween(selection.from, selection.to),
+      all: doc.textBetween(0, doc.content.size),
+    };
   });
+}
+
+/**
+ * Selects the whole note in a focused editor, returning once the editor has taken that selection.
+ * The browser makes the selection, and ProseMirror reads it a moment later.
+ *
+ * Until then it can be lost. Two timers run 20 ms after a click focuses the editor: the app's
+ * has ProseMirror read the clicked caret (see `clickFocus.ts`), then ProseMirror's own puts back
+ * the last selection it read if the page shows another. A Select All that lands between the two,
+ * as a test's can on a busy machine, is undone, and typing adds to the note instead of
+ * replacing it. It happens once per focus, so this selects again until ProseMirror has it all.
+ */
+export async function selectAll(editor: Locator) {
+  await expect(async () => {
+    await editor.page().keyboard.press('ControlOrMeta+A');
+    const text = await editorText(editor);
+    expect(text?.all).toBeTruthy();
+    expect(text?.selected).toBe(text?.all);
+  }).toPass();
+}
+
+/** Selects an element's text in a focused editor, as `selectAll` does the whole note's. */
+export async function selectTextOf(element: Locator) {
+  await expect(async () => {
+    await element.selectText();
+    const text = await element.textContent();
+    expect(text).toBeTruthy();
+    expect((await editorText(element))?.selected).toBe(text);
+  }).toPass();
 }
 
 /**

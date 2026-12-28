@@ -861,3 +861,16 @@ Download the signed APK and its SHA-256 checksum below. Stable and preview Andro
   );
   assert.equal(missing.status, 1);
 });
+
+test('Release waits long enough for the full run that a tag may need', () => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/release.yml', import.meta.url),
+    'utf8',
+  );
+  const job = workflow.match(/^ {2}checks:\n(?: {4}.*\n|\n)+/m)?.[0] ?? '';
+  const wait = Number(job.match(/^ +CI_WAIT_MINUTES: (\d+)$/m)?.[1]);
+  // A full run has taken over an hour when GitHub had few machines free.
+  assert.ok(wait >= 120, String(wait));
+  assert.ok(Number(job.match(/^ {4}timeout-minutes: (\d+)$/m)?.[1]) >= wait + 5);
+  assert.match(job, /^ {8}run: node scripts\/wait-for-ci\.ts$/m);
+});
