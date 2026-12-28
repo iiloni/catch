@@ -1,4 +1,11 @@
-import type { Attachment, Note, NoteTags, Reminder, Tag } from '@catch/shared';
+import {
+  API_PROTOCOL_VERSION,
+  type Attachment,
+  type Note,
+  type NoteTags,
+  type Reminder,
+  type Tag,
+} from '@catch/shared';
 import type { PendingMutation } from '@tanstack/react-db';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,6 +66,10 @@ let collections: typeof import('./collections');
 let status: typeof import('./syncStatus');
 let discardBlocked: typeof import('./discardBlocked').discardBlocked;
 let isLeader = true;
+/** What is answered when the device asks whether the server is there. */
+const isThere = async () =>
+  new Response(JSON.stringify({ min: API_PROTOCOL_VERSION, max: API_PROTOCOL_VERSION }));
+const check = vi.fn<() => Promise<Response>>();
 
 /** Opens the app, as a page that loads does. */
 async function load() {
@@ -72,6 +83,8 @@ async function load() {
 
 beforeEach(async () => {
   isLeader = true;
+  check.mockReset().mockImplementation(isThere);
+  vi.stubGlobal('fetch', () => check());
   vi.stubGlobal('indexedDB', new IDBFactory());
   // Each page has the outbox at once: those before it are gone as far as the lock is concerned.
   Object.defineProperty(navigator, 'locks', {
@@ -244,6 +257,52 @@ describe('a change that something in front of the server refuses', () => {
     expect(mocks.toast).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['nothing answers', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['a sign-in page answers', async () => new Response('<h1>Welcome to the hotel</h1>')],
+    ['a sign-in page refuses', async () => new Response('<h1>Welcome</h1>', { status: 403 })],
+    ['a proxy answers for it', async () => new Response('404 page not found', { status: 404 })],
+  ])('is offline, and never blocked, while the server is not there (%s)', async (_, answers) => {
+    check.mockImplementation(answers);
+    const seen: unknown[] = [];
+    status.subscribeToSyncStatus(() => seen.push(blocked()));
+    mocks.request.mockRejectedValue(await answer(404, { refused: false }));
+    createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    await vi.waitFor(() => expect(status.getSyncStatus().offline).toBe(true));
+    retry();
+    await vi.waitFor(() => expect(sent()).toHaveLength(2));
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    expect(seen.filter(Boolean)).toEqual([]);
+    expect(await stored()).toHaveLength(2);
+    expect(names()).toEqual(['Garden', 'Kitchen']);
+
+    // The same refusal by a firewall, in front of a server that is there.
+    check.mockImplementation(isThere);
+    retry();
+    await isBlocked();
+    expect(blocked()?.label).toBe('Tag “Kitchen”');
+    expect(status.getSyncStatus().offline).toBe(false);
+    for (const [, body] of mocks.request.mock.calls) expect(body).toMatchObject({ id: first });
+  });
+
+  it('is asked about once for each try that was refused', async () => {
+    mocks.request.mockRejectedValue(await answer(403, { refused: false }));
+    createTag(first, 'Kitchen');
+    await isBlocked();
+    for (const tries of [2, 3]) {
+      retry();
+      await vi.waitFor(() => expect(sent()).toHaveLength(tries));
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(tries));
+    }
+    // The server's own refusal says that it is there.
+    check.mockClear();
+    mocks.request.mockReset().mockRejectedValueOnce(await answer(400, { refused: true }));
+    retry();
+    await isDone();
+    expect(check).not.toHaveBeenCalled();
+  });
+
   it('is still dropped when the server itself refuses it, which says why', async () => {
     mocks.request.mockRejectedValueOnce(await answer(413, { refused: true }));
     createTag(first, 'Kitchen');
@@ -276,6 +335,18 @@ describe('a change that something in front of the server refuses', () => {
     expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('A change could not be saved', {
       description: 'Something between this device and your server refused it.',
     });
+  });
+
+  it('is not said to be refused in such a tab when the server is not there', async () => {
+    isLeader = false;
+    await load();
+    check.mockImplementation(async () => new Response('<h1>Welcome</h1>'));
+    mocks.request.mockRejectedValue(await answer(403, { refused: false }));
+    await expect(createTag(first, 'Kitchen').isPersisted.promise).rejects.toThrow();
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('A change could not be saved', {
+      description: 'Catch is open in another tab, and only that tab can save changes offline.',
+    });
+    expect(status.getSyncStatus().offline).toBe(true);
   });
 
   it('is kept if it is a version of a note, which only the server itself can turn down', async () => {

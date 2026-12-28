@@ -81,7 +81,13 @@ import {
 } from './attachmentFiles';
 import { getAuthToken, resolveSignedInUser } from './auth';
 import { BlockedError, describeWrite, madeAnew, ownAnswer, withoutGone } from './blockedWrites';
-import { CompatibilityError, noteWriteDone, onServerBack, watchWritesSent } from './compatibility';
+import {
+  CompatibilityError,
+  isServerThere,
+  noteWriteDone,
+  onServerBack,
+  watchWritesSent,
+} from './compatibility';
 import { FinishedWrites } from './finishedWrites';
 import {
   historyOriginId,
@@ -615,13 +621,17 @@ async function pushWrites({
   } catch (error) {
     const isDiscarded = discarded.has(transaction.id);
     const classified = classifyWriteError(error, isDiscarded);
-    // What was sent directly is undone rather than tried again, so it holds nothing up.
-    if (isQueued)
-      noteHeldUp(
-        classified instanceof BlockedError ? { id: transaction.id, left, accepted } : null,
-      );
     addImplied();
     await splitTaken(transaction, taken);
+    if (classified instanceof BlockedError) {
+      // Such as a hotel's sign-in page, or a proxy whose server restarts. Waiting helps there.
+      const isThere = await isServerThere();
+      // What was sent directly is undone rather than tried again, so it holds nothing up.
+      if (isQueued) noteHeldUp(isThere ? { id: transaction.id, left, accepted } : null);
+      updateSyncStatus({ offline: !isThere });
+      throw isThere ? classified : new Error('Server unreachable');
+    }
+    if (isQueued) noteHeldUp(null);
     if (classified instanceof NonRetriableError) {
       await dropRefused(executor, transaction.id, accepted).catch((problem) =>
         console.warn('The writes after a refused one could not be corrected.', problem),
@@ -941,10 +951,7 @@ function classifyWriteError(error: unknown, quiet: boolean): Error {
   if (error instanceof NonRetriableError) return reject(error.message, quiet);
   if (error instanceof z.ZodError) return reject('Invalid change', quiet);
   // A page in place of the answer, such as a firewall's or a sign-in's, though it says it went well.
-  if (error instanceof BlockedError || error instanceof SyntaxError) {
-    updateSyncStatus({ offline: false });
-    return new BlockedError();
-  }
+  if (error instanceof BlockedError || error instanceof SyntaxError) return new BlockedError();
   if (error instanceof ApiError) {
     if (error.status === 401) {
       updateSyncStatus({ signedOut: true });
@@ -954,9 +961,9 @@ function classifyWriteError(error: unknown, quiet: boolean): Error {
       updateSyncStatus({ offline: true });
       return new Error('Server unavailable');
     }
+    if (!error.refused) return new BlockedError();
     // Refused, so the server is there, and no later success of this write will say so.
     updateSyncStatus({ offline: false });
-    if (!error.refused) return new BlockedError();
     // A 404 is an edit to a note or column deleted on another device before it arrived.
     if (error.status === 404) return reject('It was deleted on another device.', quiet);
     // A 413 is the server's limit on one request or on an account's attachment storage, or

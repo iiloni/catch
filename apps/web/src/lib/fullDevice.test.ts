@@ -1,4 +1,4 @@
-import type { Note, Tag, VaultNote } from '@catch/shared';
+import { API_PROTOCOL_VERSION, type Note, type Tag, type VaultNote } from '@catch/shared';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -174,6 +174,9 @@ beforeEach(async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.stubGlobal('indexedDB', new IDBFactory());
+  // The server is there when the device asks.
+  const range = { min: API_PROTOCOL_VERSION, max: API_PROTOCOL_VERSION };
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify(range)));
   localStorage.clear();
   isTaken = false;
   inLine = [];
