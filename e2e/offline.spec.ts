@@ -144,8 +144,7 @@ test('a table that has waited long for the server syncs as soon as another gets 
 }) => {
   test.skip(isMobile, 'What a stream does after a failure does not depend on the layout.');
   test.slow();
-  // Waits between tries are random. At their longest, the one after the fifth failure is 16 seconds
-  // in Electric's client and 10 in the app's own.
+  // Waits between tries are random. At their longest they are 1, 2, 4, 8 and then 10 seconds.
   await page.addInitScript(() => {
     Math.random = () => 0.999;
   });
@@ -153,21 +152,26 @@ test('a table that has waited long for the server syncs as soon as another gets 
   await seedNotes(page, ['Synced before']);
   await waitForSyncedRow(page, 'Synced before');
   const refused = { notes: false, tags: false };
-  let failures = 0;
-  // The tags get through once they are answered, which in production can take 20 seconds.
-  await answerEverySecond(page, /\/api\/shapes\/tags\b/);
+  let failedAt = 0;
+  let waited = 0;
+  // Another table gets through once it is answered, which in production can take 20 seconds.
+  await answerEverySecond(page, /\/api\/shapes\/(?!notes\b)/);
   await page.route(/\/api\/shapes\/(notes|tags)\b/, async (route) => {
     const shape = route.request().url().includes('/shapes/notes') ? 'notes' : 'tags';
+    if (shape === 'notes') {
+      if (failedAt) waited = Date.now() - failedAt;
+      failedAt = refused.notes ? Date.now() : 0;
+    }
     if (!refused[shape]) return route.fallback();
-    if (shape === 'notes') failures += 1;
     // One failed try is enough for the tags, which are away only for a moment.
-    else refused.tags = false;
+    if (shape === 'tags') refused.tags = false;
     await route.abort('connectionrefused');
   });
   refused.notes = true;
   // A production build holds them open, and asks again only once they end.
   await endOpenRequests(page);
-  await expect.poll(() => failures, { timeout: 40_000 }).toBe(5);
+  // Their waits start over as the other tables, whose requests ended too, get through again.
+  await expect.poll(() => waited, { timeout: 60_000 }).toBeGreaterThan(7000);
   refused.notes = false;
   // As another device adds it.
   const token = await page.evaluate(() => localStorage.getItem('catch-auth-token'));
@@ -187,6 +191,8 @@ test('a table that has waited long for the server syncs as soon as another gets 
     (response) => !refused.tags && response.url().includes('/api/shapes/tags'),
   );
   await expect(card(page, 'From another device')).toBeVisible();
+  // By itself it would have waited for ten seconds.
+  expect(waited).toBeLessThan(9000);
 });
 
 test('closing the tab that keeps the queue hands it to another open tab', async ({
