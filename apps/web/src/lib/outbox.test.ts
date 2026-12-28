@@ -74,7 +74,7 @@ it('signs out although the outbox cannot be read', async () => {
     return transaction.apply(this, args);
   });
   const deleted = vi.spyOn(indexedDB, 'deleteDatabase');
-  await clearLocalData();
+  await clearLocalData(async () => true);
   expect(deleted).toHaveBeenCalledWith(`catch-outbox-${USER}`);
 });
 
@@ -971,7 +971,7 @@ describe('a server that comes back while the device keeps its connection', {
     failing.add('compatibility');
     await waitLong();
     await check();
-    void collections.clearLocalData();
+    void collections.clearLocalData(async () => true);
     await pass(1000);
     takes();
     failing.clear();

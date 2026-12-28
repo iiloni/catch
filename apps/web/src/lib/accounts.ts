@@ -16,7 +16,7 @@ import {
   type SignedInUser,
   SWITCHED_KEY,
 } from './auth';
-import { clearLocalData, resumeOutbox } from './collections';
+import { clearLocalData, resumeOutbox, waitForPendingWritesStored } from './collections';
 import { editorNote, quickNote, quickNoteMounted } from './dockState';
 import { deleteHistoryStorage } from './historyStorage';
 import { forgetImport } from './imports';
@@ -35,7 +35,7 @@ import {
 } from './push';
 import { getServerUrl } from './serverUrl';
 import { clearIncomingShares } from './shareInbox';
-import { isLeaving, signOutSettled, whileSigningOut } from './signOutLock';
+import { type GoesOn, isLeaving, signOutSettled, whileSigningOut } from './signOutLock';
 import { getPendingWriteIds, isSettledWrite } from './syncStatus';
 import { forgetUnfinished, rememberUnfinished, unfinishedSignOuts } from './unfinishedSignOuts';
 import { isUpdateReloadBlocked } from './useUpdateReloadBlocked';
@@ -153,7 +153,8 @@ async function leaveServer(
   await Promise.race([endSession().catch(() => undefined), timeUp]);
 }
 
-const isListed = (userId: string) => getAccounts().some(({ user }) => user.id === userId);
+const listed = (userId: string) => getAccounts().find(({ user }) => user.id === userId);
+const isListed = (userId: string) => listed(userId) !== undefined;
 
 const resolving = new Set<string>();
 
@@ -185,43 +186,67 @@ async function resolveSignOut(userId: string) {
 
 /**
  * Signs an account out with `leave`, where every tab can see that it is running. Does nothing
- * for one that has left meanwhile.
+ * for one that has left meanwhile, or has signed in again.
  */
-async function signingOut(userId: string, leave: () => Promise<void>) {
+async function signingOut(userId: string, leave: (goesOn: GoesOn) => Promise<void>) {
+  const token = listed(userId)?.token;
   try {
-    await whileSigningOut(userId, async () => {
-      if (isListed(userId)) await leave();
+    await whileSigningOut(userId, async (goesOn) => {
+      if (token && listed(userId)?.token === token) await leave(goesOn);
     });
   } finally {
-    // It failed, and the account stays.
+    // It failed or was given up, and the account stays.
     if (isListed(userId)) void resolveSignOut(userId);
   }
 }
 
 /**
+ * Deletes what the tab that signed this page's account out could not: a database this one had open.
+ * Returns whether the account has left, and deletes nothing if it is back.
+ */
+async function clearAfterSignOut() {
+  if (!pageUser || !isLeaving(pageUser.id)) return pageAccountGone();
+  const { id } = pageUser;
+  return whileSigningOut(id, async (goesOn) => {
+    if (!pageAccountGone()) return false;
+    await clearLocalData(goesOn).catch(() => rememberUnfinished(id));
+    return true;
+  });
+}
+
+/**
  * Leaves an account that was signed out in another tab. This page holds its notes and
  * outbox, so it loads again as another account, or at sign-in, once it holds no open note
- * or composer whose text the load would drop. A switch in another tab changes nothing here;
- * a reorder there changes only the number in this page's address.
+ * or composer whose text the load would drop. If the account has signed in again by then, the page
+ * loads as it: the sign-out may have deleted the database under this one. A switch in another tab
+ * changes nothing here; a reorder there changes only the number in this page's address.
  */
 export function followAccountChanges() {
   let waiting: (() => void)[] = [];
+  let hasLeft = false;
   let leaving = false;
   const follow = () => {
-    if (leaving || !pageAccountGone()) return;
+    hasLeft ||= pageAccountGone();
+    if (leaving || !hasLeft) return;
     if (isUpdateReloadBlocked()) {
       if (waiting.length === 0) waiting = openStores.map((store) => store.subscribe(follow));
       return;
     }
     leaving = true;
-    const user = pageUser;
-    // The tab that signed it out could not delete a database this one had open.
-    const cleared =
-      user && isLeaving(user.id)
-        ? clearLocalData().catch(() => rememberUnfinished(user.id))
-        : Promise.resolve();
+    void loadAgain();
+  };
+  const loadAgain = async () => {
     // Not a reload: the address names this account, and maybe a note the next does not have.
-    void cleared.then(() => window.location.assign('/'));
+    if (await clearAfterSignOut()) return window.location.assign('/');
+    // What was written since then goes to the new session. A page that cannot store it stays, and
+    // sends it.
+    const isStored = await waitForPendingWritesStored().then(
+      () => true,
+      () => false,
+    );
+    if (isStored && !isUpdateReloadBlocked() && !pageAccountGone()) return window.location.reload();
+    leaving = false;
+    if (isStored) follow();
   };
   const onStorage = (event: StorageEvent) => {
     if (event.storageArea !== localStorage) return;
@@ -305,9 +330,12 @@ async function deleteAccountData(id: string) {
  */
 export async function finishSignOuts() {
   for (const userId of unfinishedSignOuts()) {
-    // One that signed in again uses that data.
-    const isListed = getAccounts().some(({ user }) => user.id === userId);
-    if (isListed || (await deleteAccountData(userId))) forgetUnfinished(userId);
+    // It may be signing in now, which then waits until this is done.
+    await whileSigningOut(userId, async () => {
+      // One that signed in again uses that data, also after its session has ended.
+      const isBack = isListed(userId) || !isLeaving(userId);
+      if (isBack || (await deleteAccountData(userId))) forgetUnfinished(userId);
+    });
   }
 }
 
@@ -315,10 +343,10 @@ export async function finishSignOuts() {
 export async function signOutAccount(account: Account) {
   if (account.user.id === getSignedInUser()?.id) return signOutCurrentAccount();
   if (!(await clearAccountWidgets(account.user.id))) return;
-  await signingOut(account.user.id, () => leaveOther(account));
+  await signingOut(account.user.id, (goesOn) => leaveOther(account, goesOn));
 }
 
-async function leaveOther(account: Account) {
+async function leaveOther(account: Account, goesOn: GoesOn) {
   localStorage.setItem(removedKey(account.user.id), 'true');
   await leaveServer(account.user.id, account, () =>
     fetch(`${getServerUrl()}/api/auth/sign-out`, {
@@ -331,7 +359,11 @@ async function leaveOther(account: Account) {
     }),
   );
   const { id } = account.user;
+  if (!(await goesOn())) return;
   if (!(await deleteAccountData(id))) rememberUnfinished(id);
+  // The last time it is asked: all that follows is a moment's work, and the phone cannot give back
+  // what it forgets.
+  if (!(await goesOn())) return;
   // What the device remembered for this user: a later sign-in starts as on a new device,
   // with notifications off until they are turned on.
   for (const key of [
@@ -357,22 +389,34 @@ export async function signOutCurrentAccount() {
   const user = getSignedInUser();
   const account = getAccounts().find((other) => other.user.id === user?.id);
   if (!(await clearAccountWidgets(user?.id))) return;
-  if (user) await signingOut(user.id, () => leaveCurrent(user, account));
-  else await leaveCurrent(null, undefined);
+  if (user) await signingOut(user.id, (goesOn) => leaveCurrent(user, account, goesOn));
+  // Nobody is known to sign in again.
+  else await leaveCurrent(null, undefined, async () => true);
 }
 
-async function leaveCurrent(user: SignedInUser | null, account: Account | undefined) {
+async function leaveCurrent(
+  user: SignedInUser | null,
+  account: Account | undefined,
+  goesOn: GoesOn,
+) {
   if (user) localStorage.setItem(removedKey(user.id), 'true');
   // Read now: by the time a late request is sent, this device can have forgotten it.
   const token = getAuthToken() ?? '';
   await leaveServer(user?.id, account, () =>
     authClient.signOut({ fetchOptions: { auth: { type: 'Bearer', token }, keepalive: true } }),
   );
-  await clearLocalData().catch((error: unknown) => {
+  // Nothing is deleted yet, and this page can go on as the account's new session.
+  if (!(await goesOn())) return resumeOutbox();
+  await clearLocalData(goesOn).catch((error: unknown) => {
     // Staying signed in would keep all of it. What is left goes with a later page.
     console.warn("Some of a signed-out account's data is still on this device.", error);
     if (user) rememberUnfinished(user.id);
   });
+  if (user && !(await goesOn())) {
+    // This page has no outbox any more.
+    window.location.assign(accountPath(user.id));
+    return;
+  }
   forgetImport();
   await clearPhone(user?.id);
   if (user) forgetPush(user.id);

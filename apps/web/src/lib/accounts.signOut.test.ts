@@ -2,13 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const account = (id: string) => ({ user: { id, name: '', email: '' }, token: id });
 const mocks = vi.hoisted(() => ({
-  accounts: [] as { user: { id: string } }[],
+  accounts: [] as { user: { id: string }; token: string }[],
   serverSignOut: vi.fn(),
   leavePush: vi.fn(),
   dropPush: vi.fn(),
   clearReminders: vi.fn(),
   holdReminders: vi.fn(),
   clearLocal: vi.fn(),
+  resumeOutbox: vi.fn(),
   deleteDatabase: vi.fn(),
   deleteOutbox: vi.fn(),
   deleteRest: vi.fn(),
@@ -28,7 +29,7 @@ vi.mock('./auth', () => ({
 }));
 vi.mock('./collections', () => ({
   clearLocalData: mocks.clearLocal,
-  resumeOutbox: async () => {},
+  resumeOutbox: mocks.resumeOutbox,
 }));
 vi.mock('./localStore', () => ({
   deleteLocalDatabase: mocks.deleteDatabase,
@@ -63,6 +64,7 @@ beforeEach(() => {
   mocks.accounts = [account('ada')];
   mocks.deleteDatabase.mockResolvedValue(undefined);
   mocks.clearLocal.mockResolvedValue(undefined);
+  mocks.resumeOutbox.mockResolvedValue(undefined);
   mocks.serverSignOut.mockResolvedValue({});
   mocks.leavePush.mockResolvedValue(undefined);
   mocks.dropPush.mockResolvedValue(undefined);
@@ -86,8 +88,21 @@ it('leaves nothing to finish when all of it went', async () => {
   expect(unfinishedSignOuts()).toEqual([]);
 });
 
+/** What a sign-out leaves on the device for as long as the account is gone. */
+const mark = (id: string) => localStorage.setItem(`catch-account-removed:${id}`, 'true');
+/** As another tab stores a new session for the account. */
+function signInAgain(id: string) {
+  localStorage.removeItem(`catch-account-removed:${id}`);
+  mocks.accounts = [
+    ...mocks.accounts.filter(({ user }) => user.id !== id),
+    { ...account(id), token: `${id}-again` },
+  ];
+}
+
 it('deletes the rest from a later page, and tries again until it is gone', async () => {
   mocks.accounts = [];
+  mark('ada');
+  mark('bob');
   rememberUnfinished('ada');
   rememberUnfinished('bob');
   mocks.deleteDatabase.mockImplementation(async (id: string) => {
@@ -104,6 +119,7 @@ it('deletes the rest from a later page, and tries again until it is gone', async
 
 it('leaves the changes of an account that signs in again while its old data goes', async () => {
   mocks.accounts = [];
+  mark('ada');
   rememberUnfinished('ada');
   let finish = () => {};
   mocks.deleteDatabase.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
@@ -212,4 +228,70 @@ it('gives the server the time it needs when it answers', async () => {
   await signOutCurrentAccount();
   // The phone last: until then the sign-out can still be cut short.
   expect(order).toEqual(['reminders', 'phone holds', 'session', 'data', 'phone forgets']);
+});
+
+it('keeps the data of an account that signed in again and whose new session has ended', async () => {
+  mocks.accounts = [];
+  rememberUnfinished('ada');
+  await finishSignOuts();
+  expect(mocks.deleteOutbox).not.toHaveBeenCalled();
+  expect(unfinishedSignOuts()).toEqual([]);
+});
+
+/** A sign-in waits for a sign-out, but not forever (`afterSignOut`). */
+describe('an account that signs in again before its sign-out is through', () => {
+  const newSession = expect.objectContaining({ token: 'ada-again' });
+
+  it('keeps all of it when only the server had been asked, and ends the old session', async () => {
+    mocks.serverSignOut.mockImplementation(async () => signInAgain('ada'));
+    await signOutCurrentAccount();
+    expect(mocks.serverSignOut).toHaveBeenCalledWith({
+      fetchOptions: { auth: { type: 'Bearer', token: 'ada' }, keepalive: true },
+    });
+    expect(mocks.clearLocal).not.toHaveBeenCalled();
+    expect(mocks.resumeOutbox).toHaveBeenCalled();
+    expect(mocks.clearReminders).not.toHaveBeenCalled();
+    expect(mocks.accounts).toEqual([newSession]);
+  });
+
+  it('keeps its session when its old data was being deleted', async () => {
+    mocks.clearLocal.mockImplementation(async () => signInAgain('ada'));
+    await signOutCurrentAccount();
+    expect(mocks.clearReminders).not.toHaveBeenCalled();
+    expect(mocks.accounts).toEqual([newSession]);
+  });
+
+  it('is left alone when another account is in use', async () => {
+    mocks.accounts = [account('ada'), account('bob')];
+    vi.stubGlobal('fetch', async () => signInAgain('bob'));
+    await signOutAccount(account('bob'));
+    vi.unstubAllGlobals();
+    expect(mocks.deleteOutbox).not.toHaveBeenCalled();
+    expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+    expect(mocks.clearReminders).not.toHaveBeenCalled();
+    expect(mocks.accounts).toContainEqual(expect.objectContaining({ token: 'bob-again' }));
+  });
+
+  it('keeps what the device remembers when another account’s old data was being deleted', async () => {
+    mocks.accounts = [account('ada'), account('bob')];
+    vi.stubGlobal('fetch', async () => ({}));
+    mocks.deleteDatabase.mockImplementation(async () => {
+      signInAgain('bob');
+      localStorage.setItem('catch-snooze:bob:unsent', 'new');
+    });
+    await signOutAccount(account('bob'));
+    vi.unstubAllGlobals();
+    expect(localStorage.getItem('catch-snooze:bob:unsent')).toBe('new');
+    expect(mocks.clearReminders).not.toHaveBeenCalled();
+    expect(mocks.accounts).toContainEqual(expect.objectContaining({ token: 'bob-again' }));
+  });
+});
+
+it('tells the phone to forget the account after its data has gone', async () => {
+  const order: string[] = [];
+  mocks.clearLocal.mockImplementation(async () => void order.push('data'));
+  mocks.clearReminders.mockImplementation(async () => void order.push('phone'));
+  await signOutCurrentAccount();
+  expect(order).toEqual(['data', 'phone']);
+  expect(mocks.accounts).toEqual([]);
 });

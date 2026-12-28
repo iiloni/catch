@@ -119,7 +119,7 @@ it('resyncs an upgraded collection without resetting other collections during le
       { collection_id: 'shared-notes', schema_version: 2 },
     ]);
   } finally {
-    await local.destroy();
+    await local.destroy(async () => true);
   }
 });
 
@@ -138,7 +138,7 @@ it('reads the notes and another collection of the same version that start togeth
   try {
     expect(await Promise.all([start('tags'), start('notes')])).toEqual([[], []]);
   } finally {
-    await local?.destroy();
+    await local?.destroy(async () => true);
   }
 });
 
@@ -161,7 +161,7 @@ it('says where the rows are to all who ask as a collection starts', async () => 
     hydrate();
     expect(await Promise.all([...asked, late])).toEqual([null, null, null]);
   } finally {
-    await local?.destroy();
+    await local?.destroy(async () => true);
   }
 });
 
@@ -395,7 +395,7 @@ describe('opening the database while other tabs do', () => {
     const tabs = await Promise.all([first, second]);
     expect(tabs.every(Boolean)).toBe(true);
     expect(mocks.open).toHaveBeenCalledTimes(2);
-    await Promise.all(tabs.map((tab) => tab?.destroy()));
+    await Promise.all(tabs.map((tab) => tab?.destroy(async () => true)));
   });
 
   it('tries once more when a tab on an older build got in the way', async () => {
@@ -404,7 +404,7 @@ describe('opening the database while other tabs do', () => {
     expect(tab).not.toBeNull();
     expect(mocks.open).toHaveBeenCalledTimes(2);
     expect(console.warn).not.toHaveBeenCalled();
-    await tab?.destroy();
+    await tab?.destroy(async () => true);
   });
 
   it('works from memory when it cannot open at all', async () => {
@@ -426,7 +426,7 @@ describe('opening the database while other tabs do', () => {
     const tab = await openLocalDatabase('one');
     expect(tab).not.toBeNull();
     expect(mocks.open).toHaveBeenCalledOnce();
-    await tab?.destroy();
+    await tab?.destroy(async () => true);
   });
 
   it('stops waiting for a database that never closes', async () => {
@@ -452,7 +452,7 @@ describe('opening the database while other tabs do', () => {
       });
       const tab = await openLocalDatabase('one');
       const done = vi.fn();
-      void tab?.destroy().then(done, done);
+      void tab?.destroy(async () => true).then(done, done);
       await vi.advanceTimersByTimeAsync(4000);
       expect(done).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2000);

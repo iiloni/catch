@@ -14,13 +14,14 @@ const MINUTE = 60 * SECOND;
 
 const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
+  token: 'token',
   createOnlineDetector: null as typeof import('./localStore').createOnlineDetector | null,
 }));
 
 vi.mock('sonner', () => ({ toast: { error: mocks.toast } }));
 vi.mock('./serverUrl', () => ({ getServerUrl: () => 'https://catch.example' }));
 vi.mock('./auth', () => ({
-  getAuthToken: () => 'token',
+  getAuthToken: () => mocks.token,
   getSignedInUser: () => ({ id: USER }),
   getAccounts: () => [{ user: { id: USER } }],
   resolveSignedInUser: async () => ({ id: USER, name: 'Ada', email: 'ada@example.com' }),
@@ -81,7 +82,12 @@ const tables: Record<string, { id: string }[]> = {
   'vault-notes': [{ id: NEW, ...{ user_id: USER, data: 'AAAA', ...times } }],
 };
 
-type Sent = { name: string; body: string; signal: AbortSignal | null | undefined };
+type Sent = {
+  name: string;
+  body: string;
+  token: string | null;
+  signal: AbortSignal | null | undefined;
+};
 type Answer = (sent: Sent) => Promise<Response>;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -174,6 +180,7 @@ beforeEach(async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   localStorage.clear();
   mocks.toast.mockReset();
+  mocks.token = 'token';
   isAway = isTaken = false;
   sent = [];
   answers = [];
@@ -187,6 +194,7 @@ beforeEach(async () => {
     const each = {
       name: `${init?.method} ${path}`,
       body: String(init?.body),
+      token: new Headers(init?.headers).get('Authorization'),
       signal: init?.signal,
     };
     sent.push(each);
@@ -349,6 +357,40 @@ describe('a text edit that the server never answers', { timeout: 20_000 }, () =>
     localStorage.removeItem(`removed:${USER}`);
     await syncFor(20 * SECOND);
     expect(names()).toEqual([first, first]);
+  });
+
+  it('is sent again once, as the new session, if the account signs in again meanwhile', async () => {
+    answers = [silence];
+    await make(edit(NOTE, 'new'));
+    localStorage.setItem(`removed:${USER}`, 'true');
+    await syncFor(3 * MINUTE);
+    // Another tab signs in, and the sign-out finds that out before it has deleted anything.
+    mocks.token = 'new-token';
+    localStorage.removeItem(`removed:${USER}`);
+    await collections.resumeOutbox();
+    await syncFor(3 * MINUTE);
+    expect(names()).toEqual([first, first]);
+    expect(sent.map(({ token }) => token)).toEqual(['Bearer token', 'Bearer new-token']);
+    expect(sent[1]?.body).toBe(sent[0]?.body);
+    expect(status.getSyncStatus().pending).toBe(0);
+  });
+
+  it('is neither sent nor stored again if the account is back once the outbox is empty', async () => {
+    answers = [silence];
+    await make(edit(NOTE, 'new'));
+    localStorage.setItem(`removed:${USER}`, 'true');
+    const { queuedWriteIds } = await import('./localStore');
+    expect(await queuedWriteIds(USER)).toHaveLength(1);
+    await collections.clearLocalData(async () => {
+      if ((await queuedWriteIds(USER)).length > 0) return true;
+      localStorage.removeItem(`removed:${USER}`);
+      return false;
+    });
+    await syncFor(5 * MINUTE);
+    expect(sent[0]?.signal?.aborted).toBe(true);
+    expect(names()).toEqual([first]);
+    // It may be the new session's outbox by now.
+    expect(await queuedWriteIds(USER)).toEqual([]);
   });
 
   it('is waited for in a tab without the outbox, which could not send it again', async () => {
