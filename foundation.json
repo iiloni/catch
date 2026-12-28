@@ -1,6 +1,6 @@
 {
   "source": "iiloni/foundation",
-  "commit": "f6590d1e9250a06149c0a23c70c0dbdc2d102b9d",
+  "commit": "38dd3ed885c77214714edb8fb58ec8e791f20461",
   "app": {
     "slug": "catch",
     "name": "Catch",
@@ -23,8 +23,8 @@
     "apps/web/src/lib/shapeRetry.test.ts": "88c8bc9e180fc1f9c977797f162d235e366b226a4fd28690a688d436b3e2f63a",
     "apps/web/src/lib/shapeRetry.ts": "8a9056a31b6b18b35ff4007beda54c83b2513f42e86166e727f0d15d14120633",
     "e2e/fixtures.ts": "b99382040442af03f34ab1013b613a543310d6e500b532893e6d15a914215c48",
-    "scripts/android-device.sh": "7fc7a29032382b986ae0a0ab93e14f7e0ef543b9f57826508396fb04e22e7b48",
-    "scripts/android-device.test.ts": "5b6de3942d9b2bc9b2229cdba29091128e386cbe3c82a4cf187030da89bb8e51",
+    "scripts/android-device.sh": "d506da34e77a16b18f28bbd2390c4a6aa2e59686b6cb6ffc50a552a7f14019c8",
+    "scripts/android-device.test.ts": "ed164b075a6e7b4c0c6671eb73c64779361424bc29a23ffcd36844ee097d8231",
     "scripts/changelog.ts": "993542437e82125a09d3468f03e6a8eec90edcaeb185fc961511fb45c232802a",
     "scripts/chosen-e2e.test.ts": "998daac869321316df1324674a26995a5f5ac5ad896bb8dfbbc865226745d148",
     "scripts/chosen-e2e.ts": "32d90f97f116abf32e8ecc9bf4ef91f27407972c8285a04f70ddd53987a96364",
