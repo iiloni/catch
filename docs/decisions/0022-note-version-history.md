@@ -74,14 +74,19 @@ has that text, and the server keeps it once something replaces it.
 The server takes a tab's versions in order only: one that comes after a newer one of the same tab is
 passed over, and answered as a version it has already. A tab without the outbox could bring that
 about, since what it cannot send offline stays on the device while its next version goes straight to
-the server. So a version is sent after the unsent ones that its tab made of the note before it. When
-the server still answers without a version, the device looks for the content in the server's history,
-and sends a version that is not there once more, with the version's own ID as its origin: nothing
-newer has that origin, and sending it again adds nothing. The answer and the request are as they
-were, so this works with older servers too. Apps before this took a version that was passed over for
-sent. The list shows such a version, where its time puts it, on the device that still has it and as
-long as no listed version reads the same. It is not sent, since the device cannot tell it from one
-whose content the server had under another ID.
+the server. So a version is sent after the unsent ones that its tab made of the note before it, each
+of which is looked up first, as above. One of them that is turned down does not hold up the others.
+When the server still answers without a version, the device looks for the content in the server's
+history, and sends a version that is not there once more, with the version's own ID as its origin:
+nothing newer has that origin, and sending it again adds nothing. Like any version, it is listed by
+when it arrived. One from before the oldest version that the server still keeps may have been there
+and expired, so it is not sent again.
+
+The answer and the shape of the request are as they were, so this works with older servers too. Apps
+before this took a version that was passed over for sent. The list shows such a version, where its
+time puts it, on the device that still has it and as long as no listed version reads the same. It is
+not sent, since the device cannot tell it from one whose content the server had under another ID, and
+can be saved as a new note.
 
 Ordinary data is compressed; vault drafts, fallbacks and
 cached payloads are ciphertext. Sign-out deletes this user's history database.

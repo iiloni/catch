@@ -120,14 +120,19 @@ const readsSame = (one: HistoryVersion, other: HistoryVersion) =>
   one.contentKey === other.contentKey ||
   (one.readingKey !== null && one.readingKey === other.readingKey);
 /**
- * With the versions that this device has sent and that the list is without: an app before this one
- * took a version for saved that the server had passed over. Only one whose text is not listed, since
- * the server also keeps a text it has already as the version it has. Each goes where its time puts it.
+ * The server's versions, with those that this device has sent and the server does not list: an app
+ * before this one took a version for saved that the server had passed over. Only one whose text is not
+ * listed, here or in `rows`, since the server also keeps a text it has already as the version it has.
+ * Each goes where its time puts it.
  */
-function withPassedOver(listed: HistoryVersion[], passedOver: readonly HistoryVersion[]) {
+function withPassedOver(
+  listed: readonly HistoryVersion[],
+  passedOver: readonly HistoryVersion[],
+  rows: readonly HistoryVersion[],
+) {
   const all = [...listed];
   for (const version of passedOver) {
-    if (all.some((other) => readsSame(other, version))) continue;
+    if ([...rows, ...all].some((other) => readsSame(other, version))) continue;
     const next = all.findIndex((other) => other.receivedAt <= version.capturedAt);
     all.splice(next < 0 ? all.length : next, 0, version);
   }
@@ -226,6 +231,8 @@ export function NoteHistory({
   const [versions, setVersions] = useState<HistoryVersion[]>([]);
   const [available, setAvailable] = useState(new Set<string>());
   const [local, setLocal] = useState(new Set<string>());
+  /** Of those, the ones that are still to be sent. */
+  const [unsent, setUnsent] = useState(new Set<string>());
   const [selected, setSelected] = useState<HistoryVersion | null>(null);
   const [state, setState] = useState<HistoryState | null>(null);
   // The snapshot before the one being read, to mark what changed; null when it cannot be read.
@@ -275,8 +282,12 @@ export function NoteHistory({
           (row.version ? rows : passedOver).push(version);
       }
       const ids = new Set([...rows, ...passedOver].map((row) => row.id));
-      setVersions(withPassedOver([...rows.reverse(), ...(history?.versions ?? [])], passedOver));
+      setVersions([
+        ...rows.reverse(),
+        ...withPassedOver(history?.versions ?? [], passedOver, rows),
+      ]);
       setLocal(ids);
+      setUnsent(new Set(records.filter((row) => row.pending).map((row) => row.id)));
       setAvailable(
         new Set(records.filter((row) => row.capture || row.version).map((row) => row.id)),
       );
@@ -743,7 +754,9 @@ export function NoteHistory({
         !connected
           ? 'Restoring the original requires a connection to check for newer edits.'
           : local.has(selected.id)
-            ? 'This local version can be restored after it syncs.'
+            ? unsent.has(selected.id)
+              ? 'This local version can be restored after it syncs.'
+              : 'This version is only on this device. Save it as a new note to use it.'
             : null,
       ].filter((note) => note !== null);
   const dockButton =

@@ -250,3 +250,44 @@ it('adds nothing, and keeps the order, when the full device cannot note that one
     version: { id: uuid(10) },
   });
 });
+
+it('does not add an earlier version whose text the server has by now', async () => {
+  // Another device went on from the text that this tab's first version has.
+  save(capture(5, 'a', { originId: otherTab }));
+  save(capture(6, 'd', { originId: otherTab }));
+  for (const each of [capture(10, 'a'), capture(11, 'b'), capture(12, 'c')]) await stage(each);
+  await send(uuid(12));
+  expect(ids()).toEqual([uuid(5), uuid(6), uuid(11), uuid(12)]);
+});
+
+it('does not bring back a version that expired after its answer was lost', async () => {
+  await stage(capture(11, 'b'));
+  save(capture(11, 'b'));
+  save(capture(12, 'c'));
+  saved.pop();
+  await send(uuid(11));
+  expect(ids()).toEqual([uuid(12)]);
+  expect(await storage.getHistoryRecord(uuid(11))).toMatchObject({ pending: false, version: null });
+});
+
+it.each([
+  ['the server', 400, true],
+  ['something in front of it', 403, false],
+])('sends the others past one that %s turns down', async (_name, code, refused) => {
+  const { ApiError } = await import('./api');
+  const answer = mocks.request.getMockImplementation()!;
+  let isTurnedDown = true;
+  mocks.request.mockImplementation(async (name, ...args) => {
+    if (isTurnedDown && name === 'captureHistory' && (args[1] as HistoryCapture).id === uuid(10))
+      throw new ApiError(code, '{"error":"Refused"}', refused);
+    return answer(name, ...args);
+  });
+  await stage(capture(10, 'a'));
+  await stage(capture(11, 'b'));
+  await send(uuid(11));
+  expect(ids()).toEqual([uuid(11)]);
+  expect(await storage.getHistoryRecord(uuid(10))).toMatchObject({ pending: true });
+  isTurnedDown = false;
+  await send(uuid(10));
+  expect(ids()).toEqual([uuid(11), uuid(10)]);
+});

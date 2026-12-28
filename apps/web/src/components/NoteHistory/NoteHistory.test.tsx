@@ -261,6 +261,24 @@ describe('version review', () => {
       await open({ wide: true, versions: [version, older] });
       expect(listed()).toHaveLength(3);
       expect(listed()[1]).toBe(onDevice()[0]);
+      fireEvent.click(listed()[1]!);
+      expect(await screen.findByText(/^This version is only on this device/)).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Restore original' })).toBeDisabled();
+    });
+    it('is listed below one the server refused, however old that is', async () => {
+      const refused = passedOver({
+        capturedAt: new Date(-3 * day),
+        contentKey: '2'.repeat(64),
+        readingKey: '3'.repeat(64),
+      });
+      vi.mocked(historyRecordsForNote).mockResolvedValue([
+        { ...refused, id: note.id, capture: { ...refused.capture!, id: note.id }, rejected: true },
+        passedOver(),
+      ]);
+      vi.mocked(readHistoryVersion).mockResolvedValue(state);
+      await open({ wide: true, read: false, versions: [version, older] });
+      expect(listed()).toHaveLength(4);
+      expect(onDevice()).toEqual([listed()[0], listed()[2]]);
     });
     it.each([
       ['has the content', { contentKey: older.contentKey }],
