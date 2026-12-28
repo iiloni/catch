@@ -179,6 +179,33 @@ export async function waitForSyncedRow(page: Page, title: string) {
     .toBe(true);
 }
 
+/**
+ * Waits until the device's database has these rows, which the server or another device made. They are
+ * on screen before that, and a page that loses the server and reloads in between is without them until
+ * it is back. A change this page made itself needs no wait: the outbox keeps it.
+ */
+export async function waitForSavedRows(
+  page: Page,
+  collectionId: 'tags' | 'board-columns',
+  ids: readonly string[],
+) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async (collectionId) => {
+          const { boardColumnsCollection, tagsCollection } = await import(
+            '/src/lib/collections.ts'
+          );
+          const { adapter } = (collectionId === 'tags' ? tagsCollection : boardColumnsCollection)
+            .config.persistence;
+          const rows = (await adapter.scanRows?.(collectionId)) ?? [];
+          return rows.map((row) => String(row.key));
+        }, collectionId),
+      { message: `The device has not saved its ${collectionId}.`, timeout: APP_LOAD_TIMEOUT },
+    )
+    .toEqual(expect.arrayContaining([...ids]));
+}
+
 /** Opens Reminders, Archive or Trash from the switcher floating above the dock. */
 export async function openGalleryPage(page: Page, name: 'Reminders' | 'Archive' | 'Trash') {
   await page.getByRole('link', { name: 'Gallery' }).click();
