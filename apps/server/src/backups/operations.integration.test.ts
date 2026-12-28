@@ -334,6 +334,16 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       }
     }
   }
+  /** Holds a scratch database as a restore under way does, also another server's on this Postgres. */
+  const named = (name: string) =>
+    postgres(serverUrl, { max: 1, connection: { application_name: name } });
+  /** Ends such a hold, and waits until Postgres has noticed. */
+  async function letGo(name: string, holder: postgres.Sql) {
+    await holder.end();
+    await expect
+      .poll(() => admin`SELECT 1 FROM pg_stat_activity WHERE application_name = ${name}`)
+      .toHaveLength(0);
+  }
   /** A session that has a table in use until it is ended. */
   async function hold(statement: string) {
     const holder = connect(config.databaseUrl);
@@ -417,6 +427,8 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       },
     );
     const ended = new Promise((resolve) => restore.once('exit', resolve));
+    let left = '';
+    let kept: postgres.Sql | undefined;
     try {
       await expect
         .poll(
@@ -429,6 +441,11 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
           { timeout: 40_000, interval: 100 },
         )
         .toBe(1);
+      // Until it has been seen that they are left, or a look by the stack's own server could take
+      // them first.
+      left = (await scratch())[0]!;
+      kept = named(left);
+      await kept`SELECT 1`;
       // Already in its place: once the rows are in, nobody may be left to put it there.
       expect(await content()).toBe('photo');
     } finally {
@@ -437,7 +454,8 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       await reader.end();
     }
     expect(await notes()).toEqual(['later']);
-    expect(await scratch()).toHaveLength(2);
+    expect(await scratch()).toEqual([left, left]);
+    await letGo(left, kept!);
 
     expect((await restoreBackup(config, at(name))).missingAttachments).toBe(0);
     expect(await scratch()).toEqual([]);
@@ -674,8 +692,6 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     const [left, used] = ['a', 'b'].map((id) => `catch_restore_${id}${suffix.slice(1)}`);
     // As a restore under way is seen, also another server's on the same Postgres. Both are held from
     // before they are made, or a look by the stack's own server could take them too early.
-    const named = (name: string) =>
-      postgres(serverUrl, { max: 1, connection: { application_name: name } });
     const killed = named(left!);
     const restoring = named(used!);
     let monitor: postgres.Sql | undefined;
@@ -688,10 +704,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       // Someone else's connection to one, such as a monitor's, does not make it one in use.
       monitor = connect(urlOf(left!));
       await monitor`SELECT 1`;
-      await killed.end();
-      await expect
-        .poll(() => admin`SELECT 1 FROM pg_stat_activity WHERE application_name = ${left!}`)
-        .toHaveLength(0);
+      await letGo(left!, killed);
       const url = new URL(config.databaseUrl);
       // Every connection of this server says so, whatever it is for.
       url.searchParams.set('application_name', left!);
