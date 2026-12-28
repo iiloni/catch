@@ -43,25 +43,26 @@ const unanswered = () =>
 /** The connections' sockets, to tell when one is gone that the package still takes for open. */
 class Sockets {
   private readonly all = new Set<Socket>();
-  /** Which host is used, of several in the URL: the first until one cannot be reached. */
+  /** Which host is used, of several in the URL: the first until one lets no connection in. */
   private at = 0;
-  /** How many queries were answered, on any connection. */
-  answered = 0;
+  /** How many queries were sent, on any connection. One is sent only once Postgres has let that in. */
+  sent = 0;
 
   /** As the package does it. It goes on at once, and what it writes waits until this is connected. */
   open({ host, port, path, target_session_attrs: only }: Address) {
     const socket = new Socket();
-    const { at, answered } = this;
+    const { at, sent } = this;
     this.all.add(socket);
     // Not a listener: for TLS, the package takes them all away.
     const emit = socket.emit.bind(socket) as (event: string, ...args: unknown[]) => boolean;
     socket.emit = (event: string, ...args: unknown[]) => {
       if (event === 'close') {
         this.all.delete(socket);
-        // One that starts, stops or is full turns the connection away with an error. The package also
+        // One that starts, stops or is full answers too, but with an error. One that has vanished
+        // never does, and queries may still be sent on older connections to it. The package also
         // leaves one that is not of the kind asked for.
-        if (at === this.at && (answered === this.answered || only))
-          this.at = (at + 1) % port.length;
+        const isLetIn = socket.bytesRead > 0 && sent !== this.sent;
+        if (at === this.at && (!isLetIn || only)) this.at = (at + 1) % port.length;
       }
       return emit(event, ...args);
     };
@@ -108,18 +109,25 @@ function holdWhileClosing(sql: postgres.Sql, sockets: Sockets) {
     if (!(asked instanceof Promise)) return asked;
     const query = asked as unknown as Query;
     const { handler, resolve, reject } = query;
+    let { state } = query;
+    // The package sets it as it sends the query.
+    Object.defineProperty(query, 'state', {
+      get: () => state,
+      set: (connection: unknown) => {
+        state = connection;
+        sockets.sent++;
+      },
+    });
     const send = () =>
       sockets.closing ? void sockets.closed().then(() => handler(query)) : handler(query);
     query.handler = send;
     query.resolve = (result) => {
-      sockets.answered++;
       used.add(query.state);
       resolve(result);
     };
     query.reject = (error) => {
       if (query.state) {
         used.add(query.state);
-        if (error instanceof postgres.PostgresError) sockets.answered++;
       } else if (error instanceof postgres.PostgresError && used.size > 0) {
         used.delete(used.values().next().value);
         return send();
