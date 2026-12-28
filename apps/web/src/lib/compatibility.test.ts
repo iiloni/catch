@@ -24,6 +24,25 @@ afterEach(() => {
 });
 
 describe('client compatibility transport', () => {
+  it.each([
+    ['answers', async () => json(compatible), true],
+    ['answers that it is newer', async () => json(newer), true],
+    ['is behind a proxy without it', async () => new Response('404', { status: 404 }), false],
+    ['is behind a sign-in page', async () => new Response('<h1>Sign in</h1>'), false],
+    ['is out of reach', () => Promise.reject(new TypeError('Failed to fetch')), false],
+  ] as const)('asks afresh whether the server is there, which %s', async (_, answer, isThere) => {
+    fetcher.mockResolvedValueOnce(json(compatible)).mockImplementation(answer);
+    const { checkCompatibility, compatibleFetch, isServerThere } = await import('./compatibility');
+    await checkCompatibility();
+    expect(await isServerThere()).toBe(isThere);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    if (isThere) return;
+    // Nothing is sent before it answers again.
+    await compatibleFetch('https://catch.example/api/tags', { method: 'POST' }).catch(() => {});
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(String(fetcher.mock.lastCall?.[0])).toMatch(/\/compatibility$/);
+  });
+
   it('does not take another account’s ended session for this page’s', async () => {
     fetcher.mockResolvedValueOnce(json(compatible)).mockResolvedValue(json({}, 401));
     const { compatibleFetch, compatibleFetchAsOther } = await import('./compatibility');

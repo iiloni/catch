@@ -7,6 +7,7 @@ import {
   type TxidResponse,
 } from '@catch/shared';
 import type { PendingMutation } from '@tanstack/react-db';
+import { z } from 'zod';
 
 /** Something in front of the server refused a write, which says nothing about the write itself. */
 export class BlockedError extends Error {
@@ -23,6 +24,15 @@ export function ownAnswer<Answer extends TxidResponse>(answer: Answer): Answer {
   if ((answer as Partial<TxidResponse> | null)?.txid === undefined) throw new BlockedError();
   return answer;
 }
+
+const discardSchema = z.object({ discarded: z.array(z.string()) });
+
+/**
+ * What a write that the user discarded says of that in the outbox, for the next page: the rows whose
+ * change the server has all the same, by their global keys. Null for a write that is not discarded.
+ */
+export const discardOf = ({ metadata }: { metadata?: unknown }) =>
+  discardSchema.safeParse(metadata).data?.discarded ?? null;
 
 type Lookup = {
   note: (id: string) => Pick<Note, 'content'> | undefined;

@@ -89,11 +89,15 @@ export class FinishedWrites {
     return this.clear();
   }
 
-  /** Rejects if the device could not take out this write now, which is not done and stays as it is. */
-  rehearse(id: string): Promise<void> {
+  /**
+   * Rejects if the device could not take out this write now, which is not done and stays as it is.
+   * `then` comes before anything else changes the outbox.
+   */
+  rehearse(id: string, then: () => Promise<void>): Promise<void> {
     const rehearsed = this.last.then(async () => {
       if (!(await this.removeLeft())) throw new Error('An older change is still in the outbox.');
       await this.device.rehearse(id);
+      await then();
     });
     this.last = rehearsed.catch(() => {});
     return rehearsed;

@@ -1,4 +1,4 @@
-import type { Note, Tag, VaultNote } from '@catch/shared';
+import { API_PROTOCOL_VERSION, type Note, type Tag, type VaultNote } from '@catch/shared';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -174,6 +174,9 @@ beforeEach(async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.stubGlobal('indexedDB', new IDBFactory());
+  // The server is there when the device asks.
+  const range = { min: API_PROTOCOL_VERSION, max: API_PROTOCOL_VERSION };
+  vi.stubGlobal('fetch', async () => new Response(JSON.stringify(range)));
   localStorage.clear();
   isTaken = false;
   inLine = [];
@@ -781,6 +784,7 @@ describe('a device that cannot store how a try went', { timeout: 20_000 }, () =>
       expect(await stored()).toHaveLength(2);
 
       await collections.discardBlockedWrite(kitchen);
+      await pass(100);
       expect(names()).toEqual(['Garden']);
       expect(await stored()).not.toContain(`tx:${kitchen}`);
       mocks.request.mockReset().mockResolvedValue(done);
@@ -849,30 +853,57 @@ describe('a device that cannot store how a try went', { timeout: 20_000 }, () =>
       await pass(100);
       const corrected = asked.indexOf(`put tx:${later}`);
       expect(corrected).toBeGreaterThan(-1);
-      // Before that it was only tried, and put back at once.
+      // Before that it was only tried, and put back at once. Then it was noted as discarded.
       const before = asked.slice(0, corrected);
-      expect(before).toEqual([`delete tx:${kitchen}`, `put tx:${kitchen}`]);
+      const again = `put tx:${kitchen}`;
+      expect(before).toEqual([`delete tx:${kitchen}`, again, again]);
       expect(asked.slice(corrected)).toContain(`delete tx:${kitchen}`);
       expect(await stored()).toEqual([]);
     });
 
-    it('waits for the connection to discard it, but says at once if the device cannot', async () => {
+    it('needs no connection, and says at once if the device cannot', async () => {
       const kitchen = await block();
       vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
-      const prepare = vi.fn();
       const empty = fill(true);
-      await expect(collections.discardBlockedWrite(kitchen, prepare)).rejects.toThrow('Full');
-      expect(prepare).not.toHaveBeenCalled();
-      empty();
-      await collections.discardBlockedWrite(kitchen, prepare);
+      await expect(collections.discardBlockedWrite(kitchen)).rejects.toThrow('Full');
+      await pass(120_000);
+      expect(names()).toEqual(['Garden', 'Kitchen']);
       expect(await stored()).toHaveLength(2);
-      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+      empty();
+      await collections.discardBlockedWrite(kitchen);
+      await pass(100);
+      expect(names()).toEqual(['Garden']);
+      expect(await stored()).toHaveLength(1);
       mocks.request.mockReset().mockResolvedValue(done);
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
       online();
       await pass(100);
-      expect(prepare).toHaveBeenCalledOnce();
       expect(sentNames()).toEqual(['Garden']);
       expect(await stored()).toEqual([]);
+    });
+
+    it('stays when the device cannot note that, also on the next page', async () => {
+      const kitchen = await block();
+      const { put } = IDBObjectStore.prototype;
+      // As one that fills up in between: what is there can be put back, but nothing longer.
+      const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        value,
+        key,
+      ) {
+        if (!String(value).includes('"discarded"')) return put.call(this, value, key);
+        this.transaction.abort();
+        throw new DOMException('Full', 'QuotaExceededError');
+      });
+      await expect(collections.discardBlockedWrite(kitchen)).rejects.toThrow('Full');
+      expect(blocked()?.id).toBe(kitchen);
+      await pass(120_000);
+      full.mockRestore();
+      expect(names()).toEqual(['Garden', 'Kitchen']);
+      mocks.request.mockReset().mockResolvedValue(done);
+      await load();
+      await pass(100);
+      expect(sentNames()).toEqual(['Kitchen', 'Garden']);
     });
   });
 });

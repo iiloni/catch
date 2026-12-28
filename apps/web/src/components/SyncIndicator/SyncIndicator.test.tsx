@@ -3,8 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { SyncStatus } from '@/lib/syncStatus';
 import { SyncIndicator, showsSyncIndicator } from './SyncIndicator';
 
-const mocks = vi.hoisted(() => ({ discard: vi.fn(async () => {}), toast: vi.fn() }));
-vi.mock('sonner', () => ({ toast: { error: mocks.toast } }));
+const mocks = vi.hoisted(() => ({
+  discard: vi.fn(async () => 'discarded'),
+  toast: vi.fn(),
+  notice: vi.fn(),
+}));
+vi.mock('sonner', () => ({ toast: Object.assign(mocks.notice, { error: mocks.toast }) }));
 vi.mock('@/lib/discardBlocked', () => ({ discardBlocked: mocks.discard }));
 
 const status = (changes: Partial<SyncStatus>): SyncStatus => ({
@@ -74,6 +78,23 @@ describe('SyncIndicator', () => {
     expect(mocks.discard).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     await vi.waitFor(() => expect(mocks.discard).toHaveBeenCalledExactlyOnceWith('write-1'));
+    expect(mocks.notice).not.toHaveBeenCalled();
+  });
+
+  it('says so when the change got through first, also once nothing is blocked any more', async () => {
+    const answered = Promise.withResolvers<string>();
+    mocks.discard.mockReturnValueOnce(answered.promise);
+    const { rerender } = render(<SyncIndicator status={status({ blocked, pending: 1 })} />);
+    fireEvent.click(screen.getByRole('button', { name: /Blocked/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard change…' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    rerender(<SyncIndicator status={status({})} />);
+    answered.resolve('saved');
+    await vi.waitFor(() =>
+      expect(mocks.notice).toHaveBeenCalledExactlyOnceWith('The change was saved', {
+        description: 'It got through before it was discarded.',
+      }),
+    );
   });
 
   it('says so when the change could not be discarded', async () => {
