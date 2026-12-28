@@ -1,5 +1,6 @@
 // @vitest-environment node
 import type { Note, Reminder, Vault, VaultFile, VaultNote } from '@catch/shared';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BiometricFailure } from './vaultBiometrics';
 import type { KeptVaultBiometric, KeptVaultPin } from './vaultKeyStore';
@@ -22,7 +23,11 @@ const store = vi.hoisted(() => {
       delete: (id: string) => void rows.delete(id),
       isReady: () => true,
       onFirstReady: () => () => {},
-      subscribeChanges: () => ({ unsubscribe: () => {} }),
+      listeners: [] as (() => void)[],
+      subscribeChanges(changed: () => void) {
+        this.listeners.push(changed);
+        return { unsubscribe: () => {} };
+      },
     };
   };
   return {
@@ -114,7 +119,8 @@ vi.mock('./vaultKeyStore', () => ({
   vaultSeenKey: (id: string) => `catch-vault:${id}`,
   rememberVaultKey: vi.fn(async () => {}),
   loadVaultKey: vi.fn(async () => null),
-  forgetVaultKey: vi.fn(async () => {}),
+  forgetVaultKey: vi.fn(async () => true),
+  isMarkedLocked: () => false,
   keepVaultPin: vi.fn(async (_id: string, kept: KeptVaultPin) => {
     device.pin = kept;
   }),
@@ -135,7 +141,13 @@ vi.mock('./vaultKeyStore', () => ({
     phone.keys.delete(id);
   }),
 }));
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), {
+    error: vi.fn(() => 'toast'),
+    success: vi.fn(),
+    dismiss: vi.fn(),
+  }),
+}));
 vi.mock('./api', () => ({
   ApiError: class extends Error {},
   api: {
@@ -159,11 +171,13 @@ import { hideFromAppSwitcher } from './appSwitcher';
 import { closeSealedFiles } from './attachmentFiles';
 import { publishVaultAssignments } from './collections';
 import {
+  beforeVaultLock,
   changeVaultNote,
   changeVaultNoteFiles,
   changeVaultNoteTags,
   changeVaultPassword,
   createVault,
+  deleteLeftKey,
   deleteVault,
   enableVaultBiometrics,
   enterVault,
@@ -188,6 +202,7 @@ import {
   vaultBiometrics,
   vaultBiometricsLost,
   vaultFileNote,
+  vaultKeyLeft,
   vaultMode,
   vaultNotes,
   vaultPin,
@@ -348,7 +363,7 @@ describe('the vault', () => {
     expect(vaultStatus.get()).toBe('locked');
     expect(vaultNotes.get()).toEqual([]);
     expect(isVaultNote(id)).toBe(false);
-    expect(forgetVaultKey).toHaveBeenCalledWith('user-1');
+    expect(forgetVaultKey).toHaveBeenCalledWith('user-1', { remembered: false });
     expect(() => insertVaultNote(note([]))).toThrow('locked');
     expect(await unlockVault('wrong horse', false)).toBe(false);
     expect(vaultStatus.get()).toBe('locked');
@@ -400,6 +415,27 @@ describe('the vault', () => {
     expect(getVaultNote(id)?.content).toEqual(paragraph('kept'));
     await lockVault();
     expect(await unlockVault('after recovery', false)).toBe(true);
+  });
+
+  it('gives the recovery code even when the device cannot remember the vault', async () => {
+    await deleteVault();
+    vi.mocked(rememberVaultKey).mockRejectedValueOnce(new Error('full'));
+    expect(await createVault('correct horse', true)).toMatch(/^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
+    expect(vaultRemembered.get()).toBe(false);
+    expect(vaultStatus.get()).toBe('unlocked');
+  });
+
+  it('shows itself gone when it was deleted on another device, once a save is finished', async () => {
+    startVault();
+    const save = async () => {};
+    beforeVaultLock.add(save);
+    try {
+      store.vault.rows.clear();
+      for (const changed of store.vault.listeners) changed();
+      await vi.waitFor(() => expect(vaultStatus.get()).toBe('none'));
+    } finally {
+      beforeVaultLock.delete(save);
+    }
   });
 
   it('is gone once deleted', async () => {
@@ -495,8 +531,120 @@ describe('the vault', () => {
     expect(device.pin).toBeNull();
     await setVaultPin('1357');
     expect(vaultRemembered.get()).toBe(false);
-    expect(forgetVaultKey).toHaveBeenCalledWith('user-1');
+    expect(forgetVaultKey).toHaveBeenCalledWith('user-1', { remembered: true, orStay: true });
     expect(vaultPin.get()).toEqual({ length: 4, left: 5 });
+  });
+
+  describe('when the device cannot delete the remembered key', () => {
+    beforeEach(async () => {
+      await rememberVault(true);
+      vi.mocked(toast.error).mockClear();
+      vi.mocked(forgetVaultKey).mockResolvedValueOnce(false);
+    });
+    afterEach(() => vi.mocked(forgetVaultKey).mockReset().mockResolvedValue(true));
+
+    it('locks all the same, says so, and can try again', async () => {
+      const id = add('secret');
+      await lockVault();
+      expect(vaultStatus.get()).toBe('locked');
+      expect(isVaultNote(id)).toBe(false);
+      expect(vaultKeyLeft.get()).toBe(true);
+      expect(toast.error).toHaveBeenCalledOnce();
+      expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).not.toContain('secret');
+
+      vi.mocked(forgetVaultKey).mockResolvedValueOnce(false);
+      vi.mocked(toast.success).mockClear();
+      // The second press, while the first is still trying, does nothing.
+      await Promise.all([deleteLeftKey(), deleteLeftKey()]);
+      expect(vaultKeyLeft.get()).toBe(true);
+      expect(toast.error).toHaveBeenCalledTimes(2);
+      expect(toast.success).not.toHaveBeenCalled();
+      vi.mocked(toast.dismiss).mockClear();
+      await deleteLeftKey();
+      expect(toast.dismiss).toHaveBeenCalledWith('toast');
+      expect(toast.success).toHaveBeenCalledOnce();
+      expect(vaultKeyLeft.get()).toBe(false);
+      expect(await unlockVault('correct horse', false)).toBe(true);
+    });
+
+    it('stays remembered when asked to lock automatically, and says so', async () => {
+      await expect(rememberVault(false)).rejects.toThrow('could not delete');
+      expect(vaultRemembered.get()).toBe(true);
+      expect(vaultStatus.get()).toBe('unlocked');
+      await rememberVault(false);
+      expect(vaultRemembered.get()).toBe(false);
+    });
+
+    it('sets no PIN, which nothing would ask for', async () => {
+      await expect(setVaultPin('2468')).rejects.toThrow('could not delete');
+      expect(device.pin).toBeNull();
+      expect(vaultPin.get()).toBeNull();
+      expect(vaultRemembered.get()).toBe(true);
+    });
+
+    it('turns no fingerprint on', async () => {
+      await expect(enableVaultBiometrics({ title: '', cancel: '' })).rejects.toThrow(
+        'could not delete',
+      );
+      expect(device.biometric).toBeNull();
+      expect(phone.keys.size).toBe(0);
+      expect(vaultBiometrics.get()).toBe(false);
+    });
+  });
+
+  it('shows itself locked without waiting for the device to delete the key', async () => {
+    const id = add('secret');
+    await rememberVault(true);
+    let deleted = (_gone: boolean) => {};
+    vi.mocked(forgetVaultKey).mockReturnValueOnce(
+      new Promise((resolve) => {
+        deleted = resolve;
+      }),
+    );
+    const locking = lockVault();
+    await vi.waitFor(() => expect(vaultStatus.get()).toBe('locked'));
+    expect(isVaultNote(id)).toBe(false);
+    deleted(true);
+    await locking;
+    expect(vaultKeyLeft.get()).toBe(false);
+  });
+
+  it('asks the device to forget the key before a save under way is finished, and finishes it', async () => {
+    const id = add('draft');
+    await rememberVault(true);
+    vi.mocked(forgetVaultKey).mockClear();
+    let finish = () => {};
+    const saving = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const save = async () => {
+      await saving;
+      changeVaultNote(id, (draft) => {
+        draft.content = paragraph('finished');
+      });
+    };
+    beforeVaultLock.add(save);
+    try {
+      const locking = lockVault();
+      expect(forgetVaultKey).toHaveBeenCalledOnce();
+      expect(vaultStatus.get()).toBe('unlocked');
+      finish();
+      await locking;
+    } finally {
+      beforeVaultLock.delete(save);
+    }
+    expect(vaultStatus.get()).toBe('locked');
+    await unlockVault('correct horse', false);
+    expect(getVaultNote(id)?.content).toEqual(paragraph('finished'));
+  });
+
+  it('does not store the key for a vault locked while it was being remembered', async () => {
+    const remembering = rememberVault(true);
+    const locking = lockVault();
+    await Promise.all([remembering, locking]);
+    expect(rememberVaultKey).not.toHaveBeenCalled();
+    expect(vaultRemembered.get()).toBe(false);
+    expect(vaultStatus.get()).toBe('locked');
   });
 
   it('keeps the PIN through a password change, and forgets it with the vault', async () => {

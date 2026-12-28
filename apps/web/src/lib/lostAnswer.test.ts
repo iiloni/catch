@@ -369,7 +369,7 @@ it('is sent by a newer app as an older one queued it, and left to the rows', asy
   await isSent();
   // The same operation, so that the server knows it again.
   const [first, second] = mocks.updateNote.mock.calls;
-  expect(second).toEqual(first);
+  expect(second?.slice(0, 2)).toEqual(first?.slice(0, 2));
   await vi.waitFor(async () => expect(await kept()).toEqual([]));
   expect(text()).toBe('old');
 });

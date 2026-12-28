@@ -1,10 +1,13 @@
-import { expect, test } from './fixtures';
+import { expect, type Page, test } from './fixtures';
 import {
   APP_LOAD_TIMEOUT,
   card,
+  caretToEnd,
   openNote,
+  recordFades,
   reloadApp,
   seedNotes,
+  settledBox,
   signIn,
   signUp,
   waitForPageTransition,
@@ -23,7 +26,10 @@ const picture = {
   ),
 };
 
-async function upload(page: Parameters<typeof openNote>[0], file = picture) {
+const EDITOR_IMAGE = '.note-editor [data-content-type="image"] img';
+const OPEN_NOTE_IMAGE = `[role="dialog"] .note-preview-editor img, ${EDITOR_IMAGE}`;
+
+async function upload(page: Page, file = picture) {
   await page.getByRole('button', { name: 'Attach files', exact: true }).click();
   const picker = page.getByRole('region', { name: 'Add attachment' });
   await expect(picker).toBeVisible();
@@ -32,6 +38,71 @@ async function upload(page: Parameters<typeof openNote>[0], file = picture) {
     picker.getByRole('button', { name: 'Files', exact: true }).click(),
   ]);
   await chooser.setFiles(file);
+}
+
+/**
+ * Records the open note's inline image in every frame from now on, in the opening preview and then
+ * in the editor. The returned function reads the frames so far: how soon the editor takes over
+ * depends on the machine, so only the test can tell when it has seen enough.
+ */
+async function recordInlineImage(page: Page) {
+  const recorded = await page.evaluateHandle((selector) => {
+    const frames: {
+      height: number;
+      width: number;
+      editor: boolean;
+      loaded: boolean;
+      decoding: string;
+      naturalWidth: number;
+      radius: string;
+    }[] = [];
+    const sample = () => {
+      const image = document.querySelector<HTMLImageElement>(selector);
+      if (image) {
+        const bounds = image.getBoundingClientRect();
+        frames.push({
+          height: bounds.height,
+          width: bounds.width,
+          editor: Boolean(image.closest('.note-editor')),
+          loaded: image.complete && image.naturalWidth > 0,
+          decoding: image.decoding,
+          naturalWidth: image.naturalWidth,
+          radius: getComputedStyle(image).borderTopLeftRadius,
+        });
+      }
+      requestAnimationFrame(sample);
+    };
+    sample();
+    return frames;
+  }, OPEN_NOTE_IMAGE);
+  return () => recorded.jsonValue();
+}
+
+/**
+ * Waits until the server has the open note's files, and then for the note to say so.
+ *
+ * A file is sent after every change made before it, and each of those first waits for its row to
+ * stream back, which takes a dev server up to a second. So how long "Waiting to upload" shows
+ * depends on what else was waiting. Once the server has the file, only its own row is left.
+ */
+async function waitForUploads(page: Page) {
+  const files = page.getByRole('region', { name: 'Media' }).locator('[data-attachment]');
+  await expect(files).not.toHaveCount(0);
+  const ids = await files.evaluateAll((all) =>
+    all.map((file) => file.getAttribute('data-attachment')),
+  );
+  const headers = await page.evaluate(() => ({
+    Authorization: `Bearer ${localStorage.getItem('catch-auth-token')}`,
+  }));
+  for (const id of ids)
+    await expect
+      .poll(
+        async () =>
+          (await page.request.get(`/api/attachments/${id}/content`, { headers })).status(),
+        { message: 'The server does not have the file.', timeout: APP_LOAD_TIMEOUT },
+      )
+      .toBe(200);
+  await expect(files.getByText('Waiting to upload')).toHaveCount(0);
 }
 
 test('inline images keep their space when the opening preview becomes the editor', async ({
@@ -57,9 +128,7 @@ test('inline images keep their space when the opening preview becomes the editor
     buffer: Buffer.from(buffer, 'base64'),
   });
   await expect(page.locator('.note-editor [data-content-type="image"] img')).toBeVisible();
-  await expect(
-    page.getByRole('region', { name: 'Media' }).getByText('Waiting to upload'),
-  ).toBeHidden();
+  await waitForUploads(page);
   const attachmentId = await page
     .getByRole('region', { name: 'Media' })
     .locator('[data-attachment]')
@@ -115,51 +184,32 @@ test('inline images keep their space when the opening preview becomes the editor
       '8px',
     );
 
-    const samples = page.evaluate(async () => {
-      const frames: {
-        height: number;
-        width: number;
-        editor: boolean;
-        loaded: boolean;
-        decoding: string;
-        naturalWidth: number;
-        radius: string;
-      }[] = [];
-      const end = performance.now() + 3000;
-      while (performance.now() < end) {
-        const image = document.querySelector<HTMLImageElement>(
-          '[role="dialog"] .note-preview-editor img, .note-editor [data-content-type="image"] img',
-        );
-        if (image) {
-          const bounds = image.getBoundingClientRect();
-          frames.push({
-            height: bounds.height,
-            width: bounds.width,
-            editor: Boolean(image.closest('.note-editor')),
-            loaded: image.complete && image.naturalWidth > 0,
-            decoding: image.decoding,
-            naturalWidth: image.naturalWidth,
-            radius: getComputedStyle(image).borderTopLeftRadius,
-          });
-        }
-        await new Promise(requestAnimationFrame);
-      }
-      return frames;
-    });
+    const recordedFrames = await recordInlineImage(page);
     await card(page, 'Stable inline image').getByRole('button', { name: 'Open note' }).click();
-    await expect(page.locator('[role="dialog"] .note-preview-editor img')).toBeVisible();
+    // For the picture below only: whether the preview came first is in the recorded frames.
+    await expect(page.locator(OPEN_NOTE_IMAGE)).toBeVisible();
     await testInfo.attach(`opening-inline-image-${width ?? 'natural'}`, {
       body: await page.screenshot({
         path: testInfo.outputPath(`opening-inline-image-${width ?? 'natural'}.png`),
       }),
       contentType: 'image/png',
     });
-    await expect(page.getByRole('dialog').getByRole('textbox')).toBeVisible();
-    const frames = await samples;
+    await expect(page.locator(EDITOR_IMAGE)).toBeVisible();
+    await settledBox(page.locator(EDITOR_IMAGE));
+    const frames = await recordedFrames();
     releaseOriginal();
+    await expect
+      .poll(() =>
+        page.locator(EDITOR_IMAGE).evaluate((image: HTMLImageElement) => image.naturalWidth),
+      )
+      .toBe(800);
+    await settledBox(page.locator(EDITOR_IMAGE));
+    // The original takes the thumbnail's place without moving anything either. Only the space is
+    // checked here: a browser keeps painting the old picture while it reports the new one's state.
+    const replacing = (await recordedFrames()).slice(frames.length);
     expect(frames.some((frame) => !frame.editor)).toBe(true);
     expect(frames.some((frame) => frame.editor)).toBe(true);
-    for (const frame of frames) {
+    for (const frame of [...frames, ...replacing]) {
       expect(frame.decoding).toBe('sync');
       expect(frame.radius).toBe('8px');
       expect(frame.height).toBeGreaterThan(0);
@@ -176,13 +226,6 @@ test('inline images keep their space when the opening preview becomes the editor
         frames.filter((frame) => frame.loaded).map(() => 800),
       );
     }
-    await expect
-      .poll(() =>
-        page
-          .locator('.note-editor [data-content-type="image"] img')
-          .evaluate((image: HTMLImageElement) => image.naturalWidth),
-      )
-      .toBe(800);
     await testInfo.attach(`inline-image-${width ?? 'natural'}`, {
       body: await page.screenshot({
         path: testInfo.outputPath(`inline-image-${width ?? 'natural'}.png`),
@@ -235,7 +278,7 @@ test('video posters and playback work on the upload device and another device', 
   };
   await upload(page, video);
   const media = page.getByRole('region', { name: 'Media' });
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   await expect(media.getByRole('img', { name: 'clip.mp4' })).toBeVisible();
   await expect
     .poll(() => media.getByRole('img').evaluate((image: HTMLImageElement) => image.naturalWidth))
@@ -305,8 +348,7 @@ test('a card opens when its thumbnail arrives during the press', async ({
   await seedNotes(page, ['Pressed']);
   await openNote(page, 'Pressed');
   await upload(page);
-  const media = page.getByRole('region', { name: 'Media' });
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   await expect(page.getByRole('dialog').getByText('Synced', { exact: true })).toBeVisible();
 
   // Another device has to download the picture, and its card shows a placeholder until then.
@@ -350,7 +392,7 @@ test('attachments preview, retain their catalog without blocks, and remove priva
   const media = page.getByRole('region', { name: 'Media' });
   await expect(media.getByTitle('pixel.png', { exact: true })).toBeVisible();
   await expect(page.locator('.note-editor [data-content-type="image"] img')).toBeVisible();
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   const id = await media.locator('[data-attachment]').getAttribute('data-attachment');
   const headers = await page.evaluate(() => ({
     Authorization: `Bearer ${localStorage.getItem('catch-auth-token')}`,
@@ -497,7 +539,7 @@ test('copied notes keep independent attachments and files use download blocks', 
   await upload(page, file);
   await expect(page.locator('.note-editor [data-content-type="file"]')).toHaveCount(1);
   const media = page.getByRole('region', { name: 'Media' });
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   const originalId = await media.locator('[data-attachment]').getAttribute('data-attachment');
   const headers = await page.evaluate(() => ({
     Authorization: `Bearer ${localStorage.getItem('catch-auth-token')}`,
@@ -528,7 +570,7 @@ test('copied notes keep independent attachments and files use download blocks', 
   await expect(card(page, 'Copy with files')).toHaveCount(2);
   await card(page, 'Copy with files').first().getByRole('button', { name: 'Open note' }).click();
   await expect(media.getByTitle('details.txt')).toBeVisible();
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   const copyId = await media.locator('[data-attachment]').getAttribute('data-attachment');
   expect(copyId).not.toBe(originalId);
   const copyUrl = `/api/attachments/${copyId}/content`;
@@ -559,6 +601,10 @@ test('copied notes keep independent attachments and files use download blocks', 
 });
 
 test.describe('live capture', () => {
+  // Any time from one second on: each second shows only once, and Playwright looks about once a
+  // second, so it can miss any one of them.
+  const CLOCK_RUNNING = /Recording · 0:(?!00)\d\d/;
+
   test.use({
     permissions: ['camera', 'microphone'],
   });
@@ -591,7 +637,7 @@ test.describe('live capture', () => {
     await page.getByRole('button', { name: 'Record', exact: true }).click();
     await expect(
       page.getByRole('group', { name: 'Audio recorder' }).getByRole('status'),
-    ).toContainText('0:01');
+    ).toContainText(CLOCK_RUNNING);
     await page.getByRole('button', { name: 'Save recording', exact: true }).click();
     await expect(page.locator('.note-editor [data-content-type="audio"] audio')).toBeVisible();
     await expect(page.getByRole('region', { name: 'Add attachment' })).toBeHidden();
@@ -600,13 +646,13 @@ test.describe('live capture', () => {
     await page.getByRole('button', { name: 'Camera', exact: true }).click();
     await page.getByRole('button', { name: 'Record', exact: true }).click();
     await expect(page.getByRole('group', { name: 'Camera' }).getByRole('status')).toContainText(
-      '0:01',
+      CLOCK_RUNNING,
     );
     await page.getByRole('button', { name: 'Save recording', exact: true }).click();
     await expect(page.locator('.note-editor [data-content-type="video"] video')).toBeVisible();
     const media = page.getByRole('region', { name: 'Media' });
     await expect(media.getByRole('listitem')).toHaveCount(3);
-    await expect(media.getByText('Waiting to upload')).toHaveCount(0);
+    await waitForUploads(page);
     // Upload completion does not mean the debounced note content has been saved.
     await expect(page.getByRole('dialog').getByText('Synced', { exact: true })).toBeVisible({
       timeout: 30000,
@@ -665,8 +711,7 @@ test('catalog actions insert at the cursor and toolbar uploads retain their capt
   const paragraph = page
     .locator('.note-editor [data-content-type="paragraph"]')
     .filter({ hasText: 'First paragraph' });
-  await paragraph.click();
-  await page.keyboard.press('End');
+  await caretToEnd(paragraph);
   await media.getByRole('button', { name: 'Manage pixel.png' }).click();
   await page.getByRole('menuitem', { name: 'Add to note' }).click();
   const order = await page.locator('.note-editor [data-content-type]').evaluateAll((blocks) =>
@@ -751,13 +796,13 @@ test('media viewer fills the viewport and supports zoom, pan, pinch, navigation,
   await expect(thumbnail).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   await page.evaluate(() => {
     const decode = HTMLImageElement.prototype.decode;
+    const held = new Promise<void>((resolve) => Reflect.set(window, 'finishDecoding', resolve));
     HTMLImageElement.prototype.decode = function () {
       const decoded = decode.call(this);
-      return this.closest('[data-media-stage]')
-        ? decoded.then(() => new Promise<void>((resolve) => setTimeout(resolve, 350)))
-        : decoded;
+      return this.closest('[data-media-stage]') ? decoded.then(() => held) : decoded;
     };
   });
+  const fades = await recordFades(page, '[data-media-viewer-content]');
   await media.getByRole('button', { name: 'Manage landscape.png' }).click();
   await expect(page.getByRole('menuitem', { name: 'Keep offline' })).toBeVisible();
   await expect(page.locator('[data-media-viewer]')).toHaveCount(0);
@@ -770,20 +815,13 @@ test('media viewer fills the viewport and supports zoom, pan, pinch, navigation,
   const viewer = page.locator('[data-media-viewer]');
   const fadingContent = viewer.locator('[data-media-viewer-content]');
   await expect(viewer).toHaveAccessibleName('landscape.png');
-  await expect(fadingContent).toHaveCSS('opacity', '0');
+  // Loaded but not decoded yet: nothing shows, and nothing has begun to fade in.
   await expect(viewer).toContainText('800 × 600');
-  const entrance = await fadingContent.evaluate(async (node) => {
-    const samples: number[] = [];
-    const started = performance.now();
-    while (performance.now() - started < 750) {
-      const opacity = Number(getComputedStyle(node).opacity);
-      samples.push(opacity);
-      if (opacity === 1) break;
-      await new Promise(requestAnimationFrame);
-    }
-    return samples;
-  });
-  expect(entrance.some((opacity) => opacity > 0 && opacity < 1)).toBe(true);
+  await expect(fadingContent).toHaveCSS('opacity', '0');
+  expect(await fades()).toEqual([]);
+  await page.evaluate(() => Reflect.get(window, 'finishDecoding')());
+  const entrance = { from: 0, to: 1, duration: 180, finished: true };
+  await expect.poll(fades).toEqual([entrance]);
   await expect(fadingContent).toHaveCSS('opacity', '1');
   const frame = await viewer.boundingBox();
   const viewport = page.viewportSize();
@@ -978,27 +1016,10 @@ test('media viewer fills the viewport and supports zoom, pan, pinch, navigation,
     expect(controls.x + controls.width).toBeLessThan(close.x);
     await page.screenshot({ path: testInfo.outputPath('media-viewer-small-phone.png') });
   }
-  // Sample from before the close: on a slow runner the 180ms fade can end while the close
-  // gesture's round trip is still returning.
-  await page.evaluate(() => {
-    const samples: number[] = [];
-    (window as unknown as { __exitOpacity: number[] }).__exitOpacity = samples;
-    const started = performance.now();
-    const sample = () => {
-      const viewer = document.querySelector('[data-media-viewer-content]');
-      if (!viewer || performance.now() - started > 10_000) return;
-      samples.push(Number(getComputedStyle(viewer).opacity));
-      requestAnimationFrame(sample);
-    };
-    sample();
-  });
   if (isMobile) await page.keyboard.press('Escape');
   else await stage.click({ button: 'right', position: center });
   await expect(viewer).toBeHidden();
-  const exitOpacity = await page.evaluate(
-    () => (window as unknown as { __exitOpacity: number[] }).__exitOpacity,
-  );
-  expect(exitOpacity.some((opacity) => opacity > 0 && opacity < 1)).toBe(true);
+  await expect.poll(fades).toEqual([entrance, { ...entrance, from: 1, to: 0 }]);
   await expect(page.getByRole('dialog', { name: 'Edit note' })).toBeVisible();
   await expect(thumbnail).toBeFocused();
 });

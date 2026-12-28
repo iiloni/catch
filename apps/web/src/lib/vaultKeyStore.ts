@@ -50,6 +50,9 @@ async function run<T>(
     return await new Promise<T>((resolve, reject) => {
       const transaction = database.transaction(STORE, mode);
       const request = action(transaction.objectStore(STORE));
+      // The browser otherwise waits for the page to hear the answer before it finishes, and undoes
+      // the change if the page is gone by then (ADR 0007). Webviews from before 2019 cannot do this.
+      transaction.commit?.();
       transaction.oncomplete = () => resolve(request.result);
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
@@ -71,8 +74,48 @@ async function remove(userId: string, entry: string) {
   await run(userId, 'readwrite', (store) => store.delete(entry));
 }
 
+/**
+ * Where a device notes that the vault was locked, until the remembered key is gone. Deleting the key
+ * takes a moment, in which the page may reload or close, and can fail. This is stored at once, and a
+ * key found beside it opens nothing. It says nothing about the PIN, the fingerprint or the password,
+ * which open the vault as ever.
+ *
+ * Each lock has a value of its own, so that a deletion one tab asked for earlier does not clear the
+ * mark of another tab's later lock.
+ */
+const lockedKey = (userId: string) => `catch-vault-locked:${userId}`;
+
+function lockMark(userId: string) {
+  try {
+    return localStorage.getItem(lockedKey(userId));
+  } catch {
+    return null;
+  }
+}
+
+/** Marks the vault as locked and returns the mark, or null when the browser cannot store one. */
+function markLocked(userId: string) {
+  try {
+    const mark = crypto.randomUUID();
+    localStorage.setItem(lockedKey(userId), mark);
+    return mark;
+  } catch {
+    return null;
+  }
+}
+
+function clearLockMark(userId: string, mark: string | null) {
+  if (mark !== null && lockMark(userId) === mark) localStorage.removeItem(lockedKey(userId));
+}
+
+/** Whether the vault was locked here while the device may still hold the key it remembered. */
+export const isMarkedLocked = (userId: string) => lockMark(userId) !== null;
+
 export async function rememberVaultKey(userId: string, kept: KeptVaultKey) {
+  const mark = lockMark(userId);
   await run(userId, 'readwrite', (store) => store.put(kept, REMEMBERED));
+  // Last: a page that goes in between asks for the password once more, and no old key opens.
+  clearLockMark(userId, mark);
 }
 
 /** The remembered key, or null when there is none or this browser cannot keep one. */
@@ -85,11 +128,36 @@ export async function loadVaultKey(userId: string): Promise<KeptVaultKey | null>
   }
 }
 
-/** Forgets the remembered key; a PIN set on the device stays. */
-export async function forgetVaultKey(userId: string) {
+/**
+ * Forgets the remembered key; a PIN set on the device stays. From the moment this is called the key
+ * opens nothing at the next start, however long deleting it takes. Never rejects. Returns whether the
+ * key is gone.
+ *
+ * `remembered` says that the device is known to have had one: if it can then neither delete the key
+ * nor be read, the key may still be there. With `orStay` a device that fails to delete it goes on
+ * remembering the vault.
+ */
+export async function forgetVaultKey(
+  userId: string,
+  { remembered, orStay = false }: { remembered: boolean; orStay?: boolean },
+): Promise<boolean> {
+  const before = lockMark(userId);
+  const mark = markLocked(userId);
+  let gone = true;
   try {
     await remove(userId, REMEMBERED);
-  } catch {}
+  } catch {
+    // Since then remembered again, or deleted for a later lock.
+    if (mark !== null && lockMark(userId) === null) return true;
+    try {
+      gone = (await load(userId, REMEMBERED)) === undefined;
+    } catch {
+      gone = !remembered && before === null;
+    }
+  }
+  // One that was locked before stays so: that lock may have been another tab's.
+  if (gone || (orStay && before === null)) clearLockMark(userId, mark);
+  return gone;
 }
 
 export async function keepVaultPin(userId: string, kept: KeptVaultPin) {
@@ -151,11 +219,16 @@ export function forgetVault(userId: string) {
  * by the Keystore, whose key goes too so that no copy of it left behind opens again.
  */
 export async function forgetVaultDevice(userId: string): Promise<void> {
-  await forgetBiometricKey(userId).catch(() => {});
+  // It stays if the device fails to delete the key, so that signing in again does not open the vault.
+  const mark = markLocked(userId);
+  const keystoreKey = forgetBiometricKey(userId).catch(() => {});
   await new Promise<void>((resolve) => {
     try {
       const request = indexedDB.deleteDatabase(databaseName(userId));
-      request.onsuccess = () => resolve();
+      request.onsuccess = () => {
+        clearLockMark(userId, mark);
+        resolve();
+      };
       request.onerror = () => resolve();
       // Another tab holds it open; the deletion goes through once that tab lets go.
       request.onblocked = () => resolve();
@@ -163,4 +236,5 @@ export async function forgetVaultDevice(userId: string): Promise<void> {
       resolve();
     }
   });
+  await keystoreKey;
 }

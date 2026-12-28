@@ -25,5 +25,7 @@ and the opened notes and the key live in memory.
 - A vault note's tags and its files' names are sealed inside it; its files are `attachments` rows
   named "Vault file" holding ciphertext, read with `useNoteAttachments` and opened through
   `lib/attachmentFiles.ts`.
+- Forget a remembered key only with `forgetVaultKey` (`lib/vaultKeyStore.ts`), which marks the vault as
+  locked before it deletes anything, and act on what it returns: a key that is left must be reported.
 
 Map of the code: `docs/code/vault.md`.

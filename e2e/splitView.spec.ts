@@ -50,8 +50,7 @@ test.describe('expanded Gallery panes', () => {
     const close = await dialog.getByRole('button', { name: 'Close', exact: true }).boundingBox();
     const control = await expand.boundingBox();
     expect(close && control && control.x >= close.x + close.width).toBe(true);
-    await editor.click();
-    await editor.press('Control+End');
+    await caretToEnd(editor, 'Control+End');
     await page.keyboard.type(' extra');
     await expect(editor).toContainText('extra');
 
@@ -626,34 +625,26 @@ test('a quick note and its dock center over the split view with one formatting b
   });
   await expect(page.getByRole('toolbar', { name: 'Formatting' })).toHaveCount(1);
 
-  const dockMotion = page.evaluate(
-    () =>
-      new Promise<{ center: number; searchOffset: number }[]>((resolve) => {
-        const dock = document.querySelector('[data-dock] > div');
-        const search = document.querySelector('[data-dock] a[aria-label="Search"]');
-        const icon = document.querySelector('[data-dock] search svg');
-        if (!dock || !search || !icon) return resolve([]);
-        const samples: { center: number; searchOffset: number }[] = [];
-        const end = performance.now() + 650;
-        const record = () => {
-          const dockBox = dock.getBoundingClientRect();
-          const searchBox = search.getBoundingClientRect();
-          const iconBox = icon.getBoundingClientRect();
-          samples.push({
-            center: dockBox.x + dockBox.width / 2,
-            searchOffset: iconBox.x + iconBox.width / 2 - (searchBox.x + searchBox.width / 2),
-          });
-          if (performance.now() < end) requestAnimationFrame(record);
-          else resolve(samples);
-        };
-        requestAnimationFrame(record);
-      }),
-  );
+  const dockMotion = await page.evaluateHandle(() => {
+    const dock = document.querySelector('[data-dock] > div');
+    const search = document.querySelector('[data-dock] a[aria-label="Search"]');
+    const icon = document.querySelector('[data-dock] search svg');
+    if (!dock || !search || !icon) throw new Error('Missing dock');
+    const samples: { center: number; searchOffset: number }[] = [];
+    const record = () => {
+      const dockBox = dock.getBoundingClientRect();
+      const searchBox = search.getBoundingClientRect();
+      const iconBox = icon.getBoundingClientRect();
+      samples.push({
+        center: dockBox.x + dockBox.width / 2,
+        searchOffset: iconBox.x + iconBox.width / 2 - (searchBox.x + searchBox.width / 2),
+      });
+      requestAnimationFrame(record);
+    };
+    record();
+    return samples;
+  });
   await page.getByRole('button', { name: 'New note' }).click();
-  const samples = await dockMotion;
-  expect(samples.some(({ center }) => center > initialDockCenter + 20 && center < 570)).toBe(true);
-  expect(Math.max(...samples.map(({ center }) => center))).toBeLessThan(593);
-  expect(Math.max(...samples.map(({ searchOffset }) => Math.abs(searchOffset)))).toBeLessThan(5);
   const quickNote = page.getByRole('region', { name: 'New note' });
   await expect(quickNote.locator('[contenteditable]')).toBeFocused();
   await expect
@@ -668,6 +659,11 @@ test('a quick note and its dock center over the split view with one formatting b
       return box ? Math.abs(box.x + box.width / 2 - 1180 / 2) : Number.POSITIVE_INFINITY;
     })
     .toBeLessThan(2);
+  // Read once the dock has arrived, however long that took.
+  const samples = await dockMotion.jsonValue();
+  expect(samples.some(({ center }) => center > initialDockCenter + 20 && center < 570)).toBe(true);
+  expect(Math.max(...samples.map(({ center }) => center))).toBeLessThan(593);
+  expect(Math.max(...samples.map(({ searchOffset }) => Math.abs(searchOffset)))).toBeLessThan(5);
   expect(
     await quickNote.evaluate((element) => {
       const box = element.getBoundingClientRect();
@@ -776,8 +772,7 @@ test('narrow note panes keep header actions and undo reachable', async ({ page }
   };
 
   await expectActionsInside();
-  await editor.click();
-  await page.keyboard.press('End');
+  await caretToEnd(editor);
   await page.keyboard.type(' extra');
   const history = page.getByRole('toolbar', { name: 'Undo and redo' });
   await expect(history).toBeVisible();

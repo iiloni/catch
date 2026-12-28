@@ -58,6 +58,7 @@ import {
   mayBeOwnAnswer,
 } from './compatibility';
 import { getServerUrl } from './serverUrl';
+import type { SignalFor } from './unanswered';
 
 export class ApiError extends Error {
   constructor(
@@ -115,6 +116,16 @@ async function request<T>(path: string, init: RequestInit & { as?: string }): Pr
     throw new ApiError(response.status, body, isRefusal(response, body));
   }
   return response.json() as Promise<T>;
+}
+
+/**
+ * A change that is safe to give up: its operation id has the server ignore a copy that arrives late,
+ * after a newer change too. The other requests have none, so such a copy would undo that one.
+ */
+function updateText(path: string, body: UpdateNote | UpdateVaultNote, signalFor?: SignalFor) {
+  const json = JSON.stringify(body);
+  const signal = signalFor?.(new Blob([json]).size);
+  return request<TxidResponse>(path, { method: 'PATCH', body: json, signal });
 }
 
 export const api = {
@@ -214,8 +225,9 @@ export const api = {
     request<TxidResponse>('/notes', { method: 'POST', body: JSON.stringify(body) }),
   createNotes: (body: CreateNotes) =>
     request<TxidResponse>('/notes/batch', { method: 'POST', body: JSON.stringify(body) }),
-  updateNote: (id: string, body: UpdateNote) =>
-    request<TxidResponse>(`/notes/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** Pass `signalFor` only if the content is all that changes. */
+  updateNote: (id: string, body: UpdateNote, signalFor?: SignalFor) =>
+    updateText(`/notes/${id}`, body, signalFor),
   deleteNote: (id: string) => request<TxidResponse>(`/notes/${id}`, { method: 'DELETE' }),
   createBoardColumn: (body: CreateBoardColumn) =>
     request<TxidResponse>('/board-columns', { method: 'POST', body: JSON.stringify(body) }),
@@ -230,8 +242,8 @@ export const api = {
   deleteVault: () => request<TxidResponse>('/vault', { method: 'DELETE' }),
   createVaultNote: (body: CreateVaultNote) =>
     request<TxidResponse>('/vault/notes', { method: 'POST', body: JSON.stringify(body) }),
-  updateVaultNote: (id: string, body: UpdateVaultNote) =>
-    request<TxidResponse>(`/vault/notes/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  updateVaultNote: (id: string, body: UpdateVaultNote, signalFor?: SignalFor) =>
+    updateText(`/vault/notes/${id}`, body, signalFor),
   deleteVaultNote: (id: string) =>
     request<TxidResponse>(`/vault/notes/${id}`, { method: 'DELETE' }),
   saveReminder: (noteId: string, body: SaveReminder) =>
