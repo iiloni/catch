@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { card, noteAction, openApp, openNote, seedNotes, signUp } from './helpers';
+import { card, caretToEnd, noteAction, openApp, openNote, seedNotes, signUp } from './helpers';
 
 test.beforeEach(async ({ page }) => {
   await signUp(page);
@@ -18,8 +18,7 @@ async function closeNote(page: Page) {
 test('a preview cutoff ends the card and leaves the full note', async ({ page }) => {
   await seedNotes(page, [{ title: 'Reading list', body: 'Worth a look' }]);
   const dialog = await openNote(page, 'Reading list');
-  await dialog.locator('[data-content-type="paragraph"]').click();
-  await page.keyboard.press('End');
+  await caretToEnd(dialog.locator('[data-content-type="paragraph"]'));
   await page.keyboard.press('Enter');
   await chooseCutoff(page);
   await expect(dialog.getByText('Card preview ends here')).toBeVisible();
@@ -42,8 +41,7 @@ test('a preview cutoff ends the card and leaves the full note', async ({ page })
 test('a note keeps one cutoff, which can be moved and removed', async ({ page }) => {
   await seedNotes(page, [{ title: 'Moved', body: 'First line' }]);
   const dialog = await openNote(page, 'Moved');
-  await dialog.locator('[data-content-type="paragraph"]').click();
-  await page.keyboard.press('End');
+  await caretToEnd(dialog.locator('[data-content-type="paragraph"]'));
   await page.keyboard.press('Enter');
   await chooseCutoff(page);
   await page.keyboard.type('Second line');
