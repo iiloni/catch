@@ -222,6 +222,43 @@ describe('a page that opens after a write was taken', () => {
     expect(kept.taken.size).toBe(0);
   });
 
+  /** A page whose device had no room for "mine" as the server took it as 7, and has some by now. */
+  async function keptLate(type?: string) {
+    const kept = device();
+    kept.saved.position = at('10_0');
+    const page = kept.open();
+    let late = '';
+    const { take } = kept.store;
+    kept.store.take = async (_, value) => {
+      late = value;
+      throw new DOMException('Full', 'QuotaExceededError');
+    };
+    expect(await page.take('w', 'mine', 7, type)).toBe(false);
+    await take('w', late);
+    return { kept, page };
+  }
+
+  it('moves one along, and forgets it, that the device could keep only later', async () => {
+    const { kept, page } = await keptLate();
+    page.stream(at('11_0'), { id: 'a', text: 'theirs, before' }, 6);
+    await settle();
+    expect(kept.taken.get('w')).toContain('11_0');
+    expect(await textOffline(kept)).toBe('mine');
+    page.stream(at('12_0'), { id: 'a', text: 'mine' }, 7);
+    await settle();
+    expect(kept.taken.size).toBe(0);
+  });
+
+  it('does not bring back a deleted row by one that the device could keep only later', async () => {
+    const { kept, page } = await keptLate('insert');
+    page.stream(at('12_0'), { id: 'a', text: 'mine' }, 7);
+    page.stream(at('13_0'), null, 8);
+    // The server's log is made anew, so the place of what is kept says nothing.
+    page.stream(at('0_inf', 'other'), null);
+    await settle();
+    expect(await textOffline(kept)).toBeUndefined();
+  });
+
   it('never shows it over a newer edit of another device', async () => {
     const kept = await closedInBetween();
     const page = kept.open();

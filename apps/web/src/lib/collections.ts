@@ -480,26 +480,34 @@ if (user)
 /**
  * What is to be kept of the writes that the device could not keep as taken, and of the parts of others
  * (`splitTaken`). It is tried once more before they leave the outbox: a page that then opens offline
- * would otherwise show the rows from before them.
+ * would otherwise show the rows from before them. Until then it moves along here with the log, and
+ * goes once their rows are saved.
  */
 const unkept = new Map<string, string>();
 const partsOf = (id: string) => [...unkept.keys()].filter((part) => part.startsWith(`${id}:`));
 
+/** Keeps one of them now, if it is still needed. */
+async function keepLate(id: string) {
+  const value = unkept.get(id);
+  if (value === undefined) return;
+  await outboxStorage.taken?.take(id, value);
+  const latest = unkept.get(id);
+  unkept.delete(id);
+  // What became of it while it was being stored.
+  if (latest !== value) await outboxStorage.taken?.revise(id, () => latest ?? null).catch(() => {});
+}
+
 async function keepParts(id: string) {
-  for (const part of partsOf(id)) {
-    await outboxStorage.taken?.take(part, unkept.get(part) ?? '');
-    unkept.delete(part);
-  }
+  for (const part of partsOf(id)) await keepLate(part);
 }
 
 /** Takes the writes that are done out of the outbox, in order also when the device's storage fails. */
 const finished = new FinishedWrites(outboxName(user?.id ?? ''), {
   remove: async (id) => {
     await keepParts(id).catch(() => {});
-    const value = unkept.get(id);
     const isKept =
-      value !== undefined &&
-      (await outboxStorage.taken?.take(id, value).then(
+      unkept.has(id) &&
+      (await keepLate(id).then(
         () => true,
         () => false,
       ));
@@ -521,10 +529,18 @@ const takenInOrder: TakenStore | null = outboxStorage.taken && {
     try {
       if (!(await finished.clear())) throw new Error('An older change is still in the outbox.');
       await outboxStorage.taken?.take(id, value);
+      unkept.delete(id);
     } catch (error) {
       unkept.set(id, value);
       throw error;
     }
+  },
+  revise: async (id, revise) => {
+    const value = unkept.get(id);
+    if (value === undefined) return outboxStorage.taken?.revise(id, revise);
+    const next = revise(value);
+    if (next === null) unkept.delete(id);
+    else unkept.set(id, next);
   },
 };
 

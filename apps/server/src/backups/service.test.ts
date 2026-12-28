@@ -1,6 +1,6 @@
 import { type BackupItem, DEFAULT_BACKUP_SCHEDULE } from '@catch/shared';
 import postgres from 'postgres';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 import { db } from '../db/client';
 import { BackupError } from './errors';
 import { createBackup, type RestoreOutcome, restoreBackup } from './operations';
@@ -17,6 +17,7 @@ import {
 import {
   destinationStatus,
   listBackups,
+  pruneBackups,
   readSchedule,
   type ScheduleState,
   writeSchedule,
@@ -28,6 +29,7 @@ vi.mock('./postgres', () => ({ dropLeftScratch: vi.fn(async () => {}) }));
 vi.mock('./store', async (actual) => ({
   ...(await actual<typeof import('./store')>()),
   listBackups: vi.fn(),
+  pruneBackups: vi.fn(async () => {}),
   destinationStatus: vi.fn(),
   readSchedule: vi.fn(async () => ({
     schedule: DEFAULT_BACKUP_SCHEDULE,
@@ -306,23 +308,58 @@ describe('clearing up after a restore that was cut off', () => {
 
 describe('stopping the server', () => {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
-  // Due since the day before. Recorded as run and then cut off, it would be lost.
-  const due: ScheduleState = {
-    schedule: { ...DEFAULT_BACKUP_SCHEDULE, enabled: true },
+  /** What `schedule.json` holds, which is all that the next start goes by. */
+  let file: ScheduleState;
+  // Due since long ago. The time differs in each test, as a run is tried only once.
+  const due = (time: string): ScheduleState => ({
+    schedule: { ...DEFAULT_BACKUP_SCHEDULE, enabled: true, time },
     lastRunDate: '2026-01-01',
     ran: true,
-  };
+  });
+  let logged: MockInstance<typeof console.error>;
 
   beforeEach(() => {
+    logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    file = { schedule: DEFAULT_BACKUP_SCHEDULE, lastRunDate: null, ran: false };
     vi.mocked(dropLeftScratch).mockReset().mockResolvedValue();
-    vi.mocked(readSchedule).mockReset().mockResolvedValue({
-      schedule: DEFAULT_BACKUP_SCHEDULE,
-      lastRunDate: null,
-      ran: false,
-    });
-    vi.mocked(writeSchedule).mockClear();
+    vi.mocked(readSchedule)
+      .mockReset()
+      .mockImplementation(async () => file);
+    vi.mocked(writeSchedule)
+      .mockReset()
+      .mockImplementation(async (_dir, state) => {
+        file = state;
+      });
     vi.mocked(createBackup).mockReset();
+    vi.mocked(pruneBackups).mockClear();
+    vi.mocked(listBackups).mockReset().mockResolvedValue([]);
   });
+  afterEach(async () => {
+    await vi.waitFor(() => expect(isBusy()).toBe(false));
+    logged.mockRestore();
+  });
+
+  /** Has the next write of the schedule wait, and says when it has begun. */
+  function holdWrite() {
+    const hold = deferred<void>();
+    const begun = deferred<void>();
+    vi.mocked(writeSchedule).mockImplementationOnce(async (_dir, state) => {
+      begun.resolve();
+      await hold.promise;
+      file = state;
+    });
+    return { begun: begun.promise, release: () => hold.resolve() };
+  }
+
+  /** Has a scheduled backup wait to begin. */
+  async function holdStart(isDue = true) {
+    const look = deferred<void>();
+    vi.mocked(dropLeftScratch).mockReturnValueOnce(look.promise);
+    const schedule = startBackupSchedule();
+    await pause();
+    expect(isBusy()).toBe(isDue);
+    return { schedule, begin: () => look.resolve() };
+  }
 
   it('waits for a backup under way', async () => {
     const schedule = startBackupSchedule();
@@ -343,44 +380,250 @@ describe('stopping the server', () => {
     vi.mocked(readSchedule).mockReturnValueOnce(state.promise);
     const schedule = startBackupSchedule();
     await schedule.stop();
-    state.resolve(due);
+    // Recorded as run and then cut off, it would be lost.
+    state.resolve(due('00:00'));
     await pause();
     expect(createBackup).not.toHaveBeenCalled();
     expect(writeSchedule).not.toHaveBeenCalled();
   });
 
   it('gives up a scheduled backup that still waits to begin', async () => {
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const look = deferred<void>();
-    vi.mocked(dropLeftScratch).mockReturnValueOnce(look.promise);
-    vi.mocked(readSchedule).mockResolvedValueOnce(due);
-    const schedule = startBackupSchedule();
-    await pause();
-    expect(isBusy()).toBe(true);
+    file = due('00:01');
+    const before = (await backupOverview()).lastBackup;
+    const { schedule, begin } = await holdStart();
     const stopping = schedule.stop();
-    look.resolve();
+    begin();
     await stopping;
     await pause();
     expect(createBackup).not.toHaveBeenCalled();
-    expect(writeSchedule).not.toHaveBeenCalled();
-    // Nothing went wrong.
+    expect(file).toEqual(due('00:01'));
+    // Nothing went wrong, so nothing says so, in Settings either.
     expect(logged).not.toHaveBeenCalled();
-    logged.mockRestore();
+    expect((await backupOverview()).lastBackup).toBe(before);
   });
 
   it('takes back that the day had its backup when it stops just then', async () => {
-    const written = deferred<void>();
-    vi.mocked(writeSchedule).mockReturnValueOnce(written.promise);
-    // At another time than above: a run is tried once.
-    const state = { ...due, schedule: { ...due.schedule, time: '00:01' } };
-    vi.mocked(readSchedule).mockResolvedValueOnce(state);
+    file = due('00:02');
+    const note = holdWrite();
     const schedule = startBackupSchedule();
-    await vi.waitFor(() => expect(writeSchedule).toHaveBeenCalledTimes(1));
+    await note.begun;
     const stopping = schedule.stop();
-    written.resolve();
+    note.release();
     await stopping;
     expect(createBackup).not.toHaveBeenCalled();
-    expect(vi.mocked(writeSchedule).mock.lastCall?.[1]).toEqual(state);
+    expect(file).toEqual(due('00:02'));
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('keeps a schedule that one of the last requests saves while it takes that back', async () => {
+    file = due('00:03');
+    const note = holdWrite();
+    const takenBack = holdWrite();
+    const schedule = startBackupSchedule();
+    await note.begun;
+    schedule.startNoMore();
+    note.release();
+    await takenBack.begun;
+    const saving = saveSchedule({ ...due('00:03').schedule, keep: 3 });
+    await pause();
+    takenBack.release();
+    await saving;
+    await schedule.stop();
+    // The admin's change, and the day still due.
+    const saved = due('00:03');
+    expect(file).toEqual({ ...saved, schedule: { ...saved.schedule, keep: 3 } });
+  });
+
+  it('keeps a schedule that is saved while a backup waits to begin, also without a stop', async () => {
+    file = due('00:04');
+    const { begin } = await holdStart();
+    await saveSchedule({ ...due('00:04').schedule, keep: 3 });
+    begin();
+    await vi.waitFor(() => expect(createBackup).toHaveBeenCalledTimes(1));
+    expect(file).toMatchObject({ schedule: { keep: 3 }, ran: true });
+    // The day has had its backup.
+    expect(file.lastRunDate).not.toBe('2026-01-01');
+  });
+
+  it('keeps the note of the day when a schedule is saved as that is made', async () => {
+    file = due('00:05');
+    const note = holdWrite();
+    startBackupSchedule();
+    await note.begun;
+    const saving = saveSchedule({ ...due('00:05').schedule, keep: 3 });
+    await pause();
+    note.release();
+    await saving;
+    expect(file).toMatchObject({ schedule: { keep: 3 }, ran: true });
+    expect(file.lastRunDate).not.toBe('2026-01-01');
+  });
+
+  describe('when an admin saves the schedule while the backup waits to begin', () => {
+    const at = (time: string, day = '05') => new Date(`2026-10-${day}T${time}:00Z`);
+    const NOON = at('12:00');
+    const made = () => vi.mocked(createBackup).mock.calls.length;
+    const save = (change: Partial<ScheduleState['schedule']>, now = NOON) =>
+      saveSchedule({ ...file.schedule, ...change }, now);
+
+    /** Runs `saves` while the backup of `time` waits, which is due since that day. */
+    async function whileItWaits(
+      time: string,
+      saves: () => Promise<void>,
+      now?: Date,
+      timeZone = 'UTC',
+    ) {
+      const { begin } = await holdStart(false);
+      const { schedule, ran } = due(time);
+      file = { schedule: { ...schedule, timeZone }, lastRunDate: '2026-10-04', ran };
+      const running = runDueBackup(now);
+      await pause();
+      expect(isBusy()).toBe(true);
+      await saves();
+      begin();
+      await running;
+    }
+
+    it('makes it by the new schedule', async () => {
+      const change = { keep: 30, includeAttachments: false };
+      await whileItWaits('03:00', () => save(change), NOON);
+      expect(file).toEqual({
+        schedule: { ...due('03:00').schedule, ...change },
+        lastRunDate: '2026-10-05',
+        ran: true,
+      });
+      expect(made()).toBe(1);
+      expect(vi.mocked(createBackup).mock.lastCall?.[1].includeAttachments).toBe(false);
+      expect(vi.mocked(pruneBackups).mock.lastCall?.[2]).toBe(30);
+    });
+
+    it('makes none when it was turned off', async () => {
+      const before = (await backupOverview()).lastBackup;
+      await whileItWaits('03:01', () => save({ enabled: false }), NOON);
+      expect(file.schedule).toEqual({ ...due('03:01').schedule, enabled: false });
+      expect(made()).toBe(0);
+      expect(logged).not.toHaveBeenCalled();
+      expect((await backupOverview()).lastBackup).toBe(before);
+    });
+
+    it('writes nothing over one that cannot be read by then', async () => {
+      const unread = { schedule: DEFAULT_BACKUP_SCHEDULE, lastRunDate: null, ran: false };
+      await whileItWaits(
+        '03:02',
+        async () => {
+          file = unread;
+        },
+        NOON,
+      );
+      expect(writeSchedule).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, string, string, () => Promise<void>]>([
+      ['moved to tonight', '03:03', '23:33', () => save({ time: '23:33' })],
+      [
+        'turned off, and on again for tonight',
+        '03:04',
+        '23:34',
+        async () => {
+          await save({ enabled: false });
+          await save({ enabled: true, time: '23:34' });
+        },
+      ],
+      [
+        'moved twice',
+        '03:05',
+        '23:35',
+        async () => {
+          await save({ time: '02:00' });
+          await save({ time: '23:35' });
+        },
+      ],
+    ])('makes one that day, at the new time, when it was %s', async (_, time, tonight, saves) => {
+      await whileItWaits(time, saves, NOON);
+      expect(file.schedule).toEqual(due(tonight).schedule);
+      expect(made()).toBe(0);
+      await runDueBackup(at(tonight));
+      await runDueBackup(at('23:59'));
+      expect(made()).toBe(1);
+      expect(file).toMatchObject({ lastRunDate: '2026-10-05', ran: true });
+    });
+
+    it('makes one that day when it is moved to tonight just as the day is noted', async () => {
+      startBackupSchedule();
+      await pause();
+      file = { ...due('03:06'), lastRunDate: '2026-10-04' };
+      const note = holdWrite();
+      const running = runDueBackup(NOON);
+      await note.begun;
+      const saving = save({ time: '23:36' });
+      await pause();
+      note.release();
+      await saving;
+      await running;
+      expect(file.schedule).toEqual(due('23:36').schedule);
+      await runDueBackup(at('23:59'));
+      expect(made()).toBe(1);
+    });
+
+    it.each([
+      ['moved to a time that has passed', '03:07', 'UTC', '01:07', NOON],
+      // The day it was due for is yet to come there.
+      ['moved to another time zone', '03:08', 'Pacific/Auckland', '03:08', at('20:00')],
+    ])('makes the next one a day later when it was %s', async (_, time, zone, moved, now) => {
+      await whileItWaits(time, () => save({ time: moved, timeZone: 'UTC' }, now), now, zone);
+      await runDueBackup(at('23:59'));
+      expect(made()).toBe(0);
+      await runDueBackup(at(moved, '06'));
+      expect(made()).toBe(1);
+    });
+
+    it('makes none for a time that passed at midnight, while it waited', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-05T23:59:50Z') });
+      try {
+        await whileItWaits('03:09', () => {
+          vi.setSystemTime(new Date('2026-10-06T00:00:20Z'));
+          return save({ time: '00:00' }, new Date());
+        });
+        await runDueBackup();
+        expect(made()).toBe(0);
+        expect(file).toMatchObject({ lastRunDate: '2026-10-06', ran: false });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each<[string, string, number, () => Promise<void>]>([
+      ['more are to be kept since', '03:10', 7, () => save({ keep: 30 })],
+      ['fewer are to be kept since', '03:11', 30, () => save({ keep: 3 })],
+      [
+        'the schedule cannot be read any more',
+        '03:12',
+        30,
+        async () => {
+          file = { schedule: DEFAULT_BACKUP_SCHEDULE, lastRunDate: null, ran: false };
+        },
+      ],
+    ])('removes none too many once it is made when %s', async (_, time, keep, saves) => {
+      startBackupSchedule();
+      await pause();
+      file = { ...due(time), lastRunDate: '2026-10-04' };
+      file.schedule.keep = keep;
+      const archive = deferred<string>();
+      vi.mocked(createBackup).mockReturnValueOnce(archive.promise);
+      const running = runDueBackup(NOON);
+      await vi.waitFor(() => expect(made()).toBe(1));
+      await saves();
+      archive.resolve(NAME);
+      await running;
+      expect(vi.mocked(pruneBackups).mock.lastCall?.[2]).toBe(30);
+    });
+  });
+
+  it('still makes a backup that one of the last requests starts by hand', async () => {
+    const schedule = startBackupSchedule();
+    schedule.startNoMore();
+    vi.mocked(createBackup).mockResolvedValueOnce(NAME);
+    expect(await runBackup('manual', true)).toBe(NAME);
+    await schedule.stop();
   });
 
   it('is not held up without one', async () => {
