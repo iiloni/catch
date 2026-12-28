@@ -148,8 +148,11 @@ const taken = async () =>
 
 beforeEach(async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
-  vi.stubGlobal('fetch', async () => {
+  vi.stubGlobal('fetch', async (input: string) => {
     if (!online) throw new TypeError('Failed to fetch');
+    // A page asks for a table by itself only once the device's database is silent.
+    if (input.includes('/api/shapes/'))
+      return new Response('[]', { headers: { 'electric-handle': '1' } });
     return Response.json({ min: API_PROTOCOL_VERSION, max: API_PROTOCOL_VERSION });
   });
   database = new DatabaseSync(':memory:');
@@ -342,6 +345,32 @@ it('sets the tables up once, however many collections start together', async () 
   await openSlowly(() => 1, 1000, 10);
   // One for each schema version in use, which have an adapter each.
   expect(statements.filter((each) => each.includes('EXISTS leader_term'))).toHaveLength(3);
+});
+
+it('shows an edit the server has once a sign-out in another tab is cut short, without the outbox', async () => {
+  await leaveTaken();
+  online = false;
+  const { request } = navigator.locks as unknown as {
+    request: (name: string, options: object, run?: (lock: object | null) => unknown) => unknown;
+  };
+  Object.assign(navigator.locks, {
+    // Another tab has the outbox, and one is signing the account out.
+    request: (name: string, options: { ifAvailable?: boolean }, run?: (lock: null) => unknown) => {
+      if (!name.startsWith('catch-outbox-')) return request(name, options, run as () => unknown);
+      return options.ifAvailable ? Promise.resolve(run?.(null)) : new Promise(() => {});
+    },
+    query: async () => ({ held: [{ name: `catch-signing-out:${USER}`, mode: 'shared' }] }),
+  });
+  localStorage.setItem(`removed:${USER}`, 'true');
+  try {
+    await load();
+    lib.notesCollection.subscribeChanges(() => {});
+    await vi.waitFor(() => expect(text()).toBe('old'));
+  } finally {
+    localStorage.removeItem(`removed:${USER}`);
+  }
+  window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
+  await vi.waitFor(() => expect(text()).toBe('mine'));
 });
 
 describe('a database that stops answering', () => {

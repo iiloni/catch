@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppType } from '../app';
 import { connect } from '../db/connect';
 import { migrationsFolder } from '../db/migrations';
+import { notes } from '../db/schema';
 
 const base = process.env.CATCH_TEST_POSTGRES;
 
@@ -175,4 +176,19 @@ describe.skipIf(!base)('a write, when all connections are reset before one of it
     },
     60_000,
   );
+
+  it('keeps nothing of a transaction that fails, though its start was to be lost', async () => {
+    const { db } = await import('../db/client');
+    const [ada] = await sql<[{ id: string }]>`SELECT id FROM "user"`;
+    const added = note();
+    left = 0;
+    // With its `begin` answered but never sent, each query would be saved by itself.
+    const failing = db.transaction(async (tx) => {
+      await tx.insert(notes).values({ ...added, userId: ada.id });
+      throw new Error('refused');
+    });
+    await expect(failing).rejects.toThrow('refused');
+    expect(left).toBeNull();
+    expect(await sql`SELECT FROM notes WHERE id = ${added.id}`).toHaveLength(0);
+  });
 });

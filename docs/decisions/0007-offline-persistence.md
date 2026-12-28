@@ -71,10 +71,12 @@ all of it with the last offset it read. `ShapeLogs.fetchFor` (`lib/shapeLog.ts`)
 nothing more, once a stream has caught up, until those rows are there.
 
 If the device's rows cannot be read, or its database has answered nothing for ten seconds while the
-server answers, the collection starts over without the device: that page takes all rows from the server
-and saves none, and the next page tries the device again. Offline, or while sync is paused because the
-app and the server are too far apart or the session ended, it waits on, since the device's rows are all
-there is. Every statement counts as an answer, whichever collection it is for (`onSilence`). A database
+server would give its rows, the collection starts over without the device: that page takes all rows from
+the server and saves none, and the next page tries the device again. Offline, behind a proxy that refuses
+the table, or while sync is paused because the app and the server are too far apart or the session ended,
+it waits on, since the device's rows are all there is. The compatibility check does not tell of such a
+proxy, and a page that starts has asked for no table yet, so it asks for that collection's own
+(`serverGivesRows` in `lib/compatibility.ts`). Every statement counts as an answer, whichever collection it is for (`onSilence`). A database
 that is only slow is therefore waited for: with a dozen collections in line, each would otherwise give up
 on its own, and the page would download everything. A tab hears only its own
 statements, so one that waits ten seconds for another tab's save still takes the database for silent.
@@ -328,8 +330,7 @@ random, so devices do not all return at once. A server that is still away gets n
   tried again all the same, after the same wait (`keepTrying` in `lib/outboxLeader.ts`): the library
   would set no time for it, and it would hold up all that wait behind it. Nor does the outbox stop when a
   change that is done cannot be removed (below).
-- Nothing is woken while the account is signing out, which deletes what waits. If that is cut short,
-  the outbox tries again as the tab finds out (`resumeOutbox`).
+- While the account is signing out it may be woken, but sends nothing: see ADR 0019.
 
 **A text edit that gets no answer is given up and sent again.** A server or a network that vanishes
 without closing the connection leaves a request open for as long as the browser waits, and every change

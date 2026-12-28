@@ -120,6 +120,27 @@ have not synced. The count is read from the outbox's store, since the account ma
 no tab, or another tab may keep its outbox. A store that cannot be read is a reason to ask too,
 and the question then says so instead of giving a number.
 
+**They are counted again once that is confirmed**, since another tab may have saved more while the
+question was open. If there are more than the user was told of, or they cannot be counted within five
+seconds, nothing has happened to the account and the same dialog asks again (`SignOutDialog`), also
+where nothing had to be asked before. Cancel leaves everything to be sent.
+
+- Every tab holds its changes meanwhile (`countHeld` in `lib/signOutMark.ts`), by another value of the
+  mark that says an account is signing out. Those already on their way to the outbox are still stored,
+  and those made since wait, on the screen, until the account leaves or stays.
+- Each tab holds a shared Web Lock for as long as it may store a change, and lets go of it once it has
+  heard of the mark and stored what it had. The count waits for that, a second at most.
+- Two tabs do not count at once: one would take the other's mark away. A tab that is told to sign out
+  an account which another tab is already signing out joins it without a count.
+- Widgets are cleared after the count, so an account that stays keeps them.
+
+What can still be lost without being asked about: what a tab saves that did not hear of the mark within
+that second, or any tab without Web Locks; a change that a tab without the outbox has on its way to the
+server after that second; what was typed in another tab in the last half second, and a file it was still
+copying to the device; a link or share that was received but not saved as a note; and a change that took
+the place of one sent since, as they are counted and not told apart. If the tab closes while it counts,
+the account's other tabs hold their changes for about a second more, or 20 without Web Locks.
+
 The server gets five seconds in all to stop the account's reminders and end its session. The device
 then removes the account's data all the same, and the request to end the session goes on in the
 background. If it never arrives, as when signing out offline, the session stays valid on that server
@@ -129,7 +150,10 @@ browser, which gets one second more.
 A database that does not close holds a sign-out up for five seconds at most. The account then leaves
 all the same, `catch-unfinished-sign-outs` remembers it, and the pages that load after it delete the
 rest (`finishSignOuts`), unless it has signed in again. The same goes for data that could not be
-deleted for another reason, such as another tab having it open.
+deleted for another reason, such as another tab having it open. The browser lets go of a closed tab's
+files only a moment after the tab, so a file in use is tried again after 0.1, 0.4 and 1.5 seconds, also
+once another account was signed out from the list, where no page loads. While the database file itself is
+in use its journals stay, since an account that signs in again may need them to open it.
 
 A sign-out whose tab closes midway is dropped, not finished: the account is still signed in, and
 nobody is there to be asked about changes the server does not have. The tab signing out holds a Web
@@ -138,8 +162,16 @@ and is the one place that decides how it ended, by whether the account is still 
 and after a sign-out that finished, `catch-account-removed:<user id>` marks the account, so that no
 tab stores anything for it: a deleted outbox would be made anew.
 
+- *What waits to be sent.* The user agreed to lose it, so none of it is sent from then on, also what
+  was due for a second try or waited for the compatibility check. One place holds it, whatever woke the
+  outbox: `sendUnlessHeld` in `collections.ts`, and right before a request leaves `refuseHeld` in
+  `compatibleFetch`. A change is held, not failed, so if the account stays all of it goes at once and in
+  order, without a reload. A request that has left cannot be called back, but the next one of the same
+  change is held, such as a file after its row. What the sign-out itself asks the server goes through
+  `unheldFetch`.
 - *Changes.* A new change made in another tab meanwhile waits for that decision, up to 30 seconds. It
-  is stored if the sign-out was cut short and refused if it finished. The sign-out may have deleted
+  is stored if the sign-out was cut short and refused if it finished. No tab opens the outbox of an
+  account that is leaving, or one that takes it over would make an empty one. The sign-out may have deleted
   the outbox before it was cut short, so the tab that keeps the outbox then stores what it has queued
   again (`resumeOutbox`). A page that opens with a mark left on its account drops it before it reads
   and sends the outbox.
@@ -171,7 +203,9 @@ same user id, so that sign-out would delete its data, its unsent changes and the
 - *Other tabs of the account* hold the same lock while they delete what the sign-out could not, and
   so does a later page that finishes one (`finishSignOuts`). A tab that finds its account back deletes
   nothing and loads again as it, once its note or composer is closed and what was written there is
-  stored. Its database may be gone.
+  stored. Its database may be gone. What it still had queued goes to the new session, though the
+  sign-out deleted that from the outbox: it cannot be told from what was written since, and sending a
+  change that its user had given up is better than losing one they had not.
 - Comparing the session's token after the wait was the other way. It would not have been enough by
   itself: deleting takes several steps, and a sign-in between two of them would have found some of its
   data gone and lost what it wrote. A changed password also gives a new token, and must not call a

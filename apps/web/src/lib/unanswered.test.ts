@@ -36,7 +36,7 @@ vi.mock('./attachmentFiles', async (original) => ({
 vi.mock('./localStore', async (original) => ({
   ...(await original<typeof import('./localStore')>()),
   openLocalDatabase: async () => null,
-  createOnlineDetector: (isSigningOut: () => boolean) => mocks.createOnlineDetector?.(isSigningOut),
+  createOnlineDetector: () => mocks.createOnlineDetector?.(),
 }));
 vi.mock('./shapeFetch', () => ({
   shapeFetch: async (input: string | URL) => {
@@ -156,8 +156,8 @@ async function open() {
   closePage();
   vi.resetModules();
   const store = await vi.importActual<typeof import('./localStore')>('./localStore');
-  mocks.createOnlineDetector = (isSigningOut) => {
-    const detector = store.createOnlineDetector(isSigningOut);
+  mocks.createOnlineDetector = () => {
+    const detector = store.createOnlineDetector();
     closePage = () => {
       detector.isOnline = () => false;
       detector.dispose();

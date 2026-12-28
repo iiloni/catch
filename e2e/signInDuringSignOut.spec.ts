@@ -2,8 +2,10 @@ import { expect, type Page, test } from './fixtures';
 import {
   APP_LOAD_TIMEOUT,
   card,
+  caretToEnd,
   createNote,
   openApp,
+  openNote,
   reloadApp,
   signUp,
   waitForSyncedRow,
@@ -220,3 +222,55 @@ test('a tab with an open composer keeps its text, then loads again as the new se
   await waitForSyncedRow(open, 'Finished later');
   await expect(card(page, 'Finished later')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
 });
+
+for (const isVault of [false, true]) {
+  const which = isVault ? 'an open vault note' : 'an open note';
+
+  test(`a tab with ${which} keeps its text, then loads again as the new session`, async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(isMobile, 'Signing out does not depend on the layout.');
+    test.slow();
+    const email = await signUp(page);
+    await createNote(page, 'Written before');
+    await waitForSyncedRow(page, 'Written before');
+    const open = await page.context().newPage();
+    await openApp(open, '/');
+    if (isVault) {
+      await openVault(open, 'Create vault');
+      await createNote(open, 'Kept in the vault');
+    }
+    const title = isVault ? 'Kept in the vault' : 'Written before';
+    const dialog = await openNote(open, title);
+    const tab = await startSigningOut(page, email, true);
+
+    await openApp(page, '/login');
+    await fillSignIn(page, email);
+    await goOn(tab);
+    await expect(avatar(page, email)).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+    await caretToEnd(dialog.getByText(title));
+    await open.keyboard.type(' and more');
+    const loaded = open.waitForEvent('load', { timeout: APP_LOAD_TIMEOUT });
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await loaded;
+    if (isVault) {
+      await openVault(open, 'Unlock');
+      await openVault(page, 'Unlock');
+    }
+    for (const each of [open, page])
+      await expect(card(each, `${title} and more`)).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  });
+}
+
+/** Opens the vault from the header, which is made or unlocked first. */
+async function openVault(page: Page, action: 'Create vault' | 'Unlock') {
+  await page.getByRole('button', { name: 'Open the vault' }).click({ timeout: APP_LOAD_TIMEOUT });
+  const gate = page.getByRole('dialog', { name: 'Vault' });
+  await gate.getByLabel('Vault password').fill('correct horse battery');
+  if (action === 'Create vault') await gate.getByLabel('Repeat it').fill('correct horse battery');
+  await gate.getByRole('button', { name: action, exact: true }).click();
+  if (action === 'Create vault')
+    await gate.getByRole('button', { name: 'I have saved it' }).click();
+  await expect(page.getByRole('heading', { name: 'Vault', exact: true })).toBeVisible();
+}

@@ -23,16 +23,9 @@ import {
   AccountOption,
   accountLabel,
 } from '@/components/AccountSummary/AccountSummary';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/ui/dialog';
+import { SignOutDialog, type SignOutQuestion } from '@/components/SignOutDialog/SignOutDialog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { signOutAccount, switchAccount, unsyncedChanges, unsyncedWarning } from '@/lib/accounts';
+import { signOutAccount, switchAccount, unsyncedChanges } from '@/lib/accounts';
 import { type Account, getAccounts, getSignedInUser, reorderAccounts } from '@/lib/auth';
 import { haptics } from '@/lib/haptics';
 import { springs } from '@/lib/motion';
@@ -83,10 +76,7 @@ export function AccountSwitcher() {
     return () => window.removeEventListener('storage', refresh);
   }, []);
   const [open, setOpen] = useState(false);
-  const [confirming, setConfirming] = useState<{ account: Account; pending: number | null } | null>(
-    null,
-  );
-  const [leaving, setLeaving] = useState<string | null>(null);
+  const [question, setQuestion] = useState<SignOutQuestion | null>(null);
   const [swipe, setSwipeState] = useState<Swipe | null>(null);
   // Read by the pointer handlers, which can run again before the swipe has rendered.
   const swipeRef = useRef<Swipe | null>(null);
@@ -198,21 +188,16 @@ export function AccountSwitcher() {
     if (account === current && !canLeave('signing out')) return;
     const pending = await unsyncedChanges(account).catch(() => null);
     setOpen(false);
-    setConfirming({ account, pending });
-  }
-
-  async function signOut(account: Account) {
-    setConfirming(null);
-    setLeaving(account.user.id);
-    try {
-      // Signing out the account in use loads the page again; any other just leaves the list.
-      await signOutAccount(account);
-      setAccounts(getAccounts());
-    } catch {
-      toast.error('Could not finish signing out. Try again.');
-    } finally {
-      setLeaving(null);
-    }
+    setQuestion({
+      title: `Sign out ${accountLabel(account)}?`,
+      pending,
+      signOut: async (agreed) => {
+        // Signing out the account in use loads the page again; any other just leaves the list.
+        const unsent = await signOutAccount(account, agreed);
+        setAccounts(getAccounts());
+        return unsent;
+      },
+    });
   }
 
   return (
@@ -274,23 +259,21 @@ export function AccountSwitcher() {
                 <AccountRow
                   key={account.user.id}
                   account={account}
-                  movable={accounts.length > 1 && leaving === null}
+                  movable={accounts.length > 1}
                   onMove={(step) => move(account, step)}
                   onDrop={saveOrder}
                 >
                   <AccountOption
                     account={account}
                     active={active}
-                    disabled={leaving !== null}
                     onClick={() => (active ? setOpen(false) : switchTo(account))}
                   />
                   <button
                     type="button"
                     aria-label={`Sign out ${account.user.email}`}
                     title="Sign out"
-                    disabled={leaving !== null}
                     onClick={() => askToSignOut(account)}
-                    className="flex size-10 shrink-0 items-center justify-center rounded-full text-destructive outline-none hover:bg-destructive/10 focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50"
+                    className="flex size-10 shrink-0 items-center justify-center rounded-full text-destructive outline-none hover:bg-destructive/10 focus-visible:ring-[3px] focus-visible:ring-ring/50"
                   >
                     <LogOut className="size-4" aria-hidden />
                   </button>
@@ -309,31 +292,7 @@ export function AccountSwitcher() {
           </Link>
         </PopoverContent>
       </Popover>
-      <Dialog open={confirming !== null} onOpenChange={(next) => !next && setConfirming(null)}>
-        {confirming && (
-          <DialogContent>
-            <DialogTitle>Sign out {accountLabel(confirming.account)}?</DialogTitle>
-            <DialogDescription>
-              {unsyncedWarning(confirming.pending) ??
-                'This removes the local notes. Sign in again to sync them from the server.'}
-            </DialogDescription>
-            <div className="flex justify-end gap-2">
-              <DialogClose asChild>
-                <Button variant="ghost" className="rounded-full">
-                  Cancel
-                </Button>
-              </DialogClose>
-              <Button
-                variant="destructive"
-                className="rounded-full"
-                onClick={() => signOut(confirming.account)}
-              >
-                Sign out
-              </Button>
-            </div>
-          </DialogContent>
-        )}
-      </Dialog>
+      <SignOutDialog question={question} onAsk={setQuestion} />
     </>
   );
 }

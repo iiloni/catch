@@ -69,7 +69,9 @@ it('counts a write of this page once, and not after the server has it', async ()
 it('says only what is known about the changes signing out deletes', async () => {
   const { unsyncedWarning } = await load();
   expect(unsyncedWarning(0)).toBeNull();
-  expect(unsyncedWarning(1)).toBe('Signing out deletes 1 unsynced change on this device.');
-  expect(unsyncedWarning(2)).toBe('Signing out deletes 2 unsynced changes on this device.');
+  expect(unsyncedWarning(1)).toBe('Signing out deletes 1 change that has not reached the server.');
+  expect(unsyncedWarning(2)).toBe(
+    'Signing out deletes 2 changes that have not reached the server.',
+  );
   expect(unsyncedWarning(null)).toMatch(/could not be checked/);
 });

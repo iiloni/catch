@@ -98,6 +98,7 @@ import {
   watchWritesSent,
 } from './compatibility';
 import { FinishedWrites } from './finishedWrites';
+import { ChangeHeldError, holdChangesWhile } from './heldChanges';
 import {
   historyOriginId,
   historyUploaded,
@@ -143,12 +144,8 @@ import { type LogPosition, logPositionSchema, ShapeLogs } from './shapeLog';
 import { MAX_WAIT_MS, retryingShape, tryAgainSoon } from './shapeRetry';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
-import {
-  type GoesOn,
-  isLeaving,
-  isSigningOut as isSigningOutNow,
-  signOutSettled,
-} from './signOutLock';
+import { type GoesOn, isSigningOut as isSigningOutNow, signOutSettled } from './signOutLock';
+import { isHeld, isLeaving, onSignOutMark, tellWhenHeld, untilSignOutMark } from './signOutMark';
 import { watchPreferences } from './storage';
 import {
   addPendingWrite,
@@ -453,10 +450,32 @@ type WritableCollection = (typeof writableCollections)[keyof typeof writableColl
 
 /** Nothing of an account may be written down once it is being signed out. */
 const isSigningOut = () => user !== null && isLeaving(user.id);
+/** Also while a sign-out counts the changes that wait, after which its user may keep the account. */
+const isCounted = () => user !== null && isHeld(user.id);
 
-const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut, async () => {
-  if (user) await signOutSettled(user.id);
+/**
+ * The writes this page made while the account was not signing out, and that nothing has stored yet,
+ * nor the server taken. A sign-out waits for these before it counts.
+ */
+const unstored = new Set<string>();
+let onAllStored = () => {};
+function noteStored(id: string) {
+  unstored.delete(id);
+  if (unstored.size === 0) onAllStored();
+}
+
+const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut, {
+  isHeld: isCounted,
+  isEarlier: (id) => unstored.has(id),
+  settled: async () => {
+    if (!user) return;
+    await Promise.race([signOutSettled(user.id), untilSignOutMark(user.id, () => !isCounted())]);
+  },
 });
+if (user)
+  void tellWhenHeld(user.id, async () => {
+    if (unstored.size > 0) await new Promise<void>((resolve) => (onAllStored = resolve));
+  }).catch(() => {});
 
 /**
  * What is to be kept of the writes that the device could not keep as taken, and of the parts of others
@@ -547,6 +566,41 @@ const LEFT_SIGN_OUT_MS = 3000;
 /** How long to wait for Electric to stream a write back before letting it settle anyway. */
 const SYNC_WAIT_MS = 30_000;
 
+holdChangesWhile(isSigningOut);
+
+/**
+ * Whether a change may not leave now. Its user agreed to lose those that wait when the account signs
+ * out. One that a tab without the outbox sends goes on while they are counted, since it is not one of
+ * them.
+ */
+const mayNotSend = (isQueued: boolean) => (isQueued ? isCounted() : isSigningOut());
+
+async function untilMaySend(isQueued: boolean) {
+  if (user) await untilSignOutMark(user.id, () => !mayNotSend(isQueued));
+}
+
+/**
+ * Makes one request of a change once it may leave. This is the one place that keeps the changes of an
+ * account that is signing out, whatever woke the outbox. Such a change waits here rather than fail, so
+ * it is sent as if nothing had happened if the account stays. One that has left cannot be called back.
+ */
+async function sendUnlessHeld<T>(id: string, isQueued: boolean, send: () => Promise<T>) {
+  for (;;) {
+    if (mayNotSend(isQueued)) {
+      // What is held has not been sent since the server was last back.
+      if (isQueued) hasSent = () => false;
+      await untilMaySend(isQueued);
+      if (discarded.has(id)) throw new NonRetriableError('Discarded');
+    }
+    try {
+      return await send();
+    } catch (error) {
+      // Held only as it was about to leave.
+      if (!(error instanceof ChangeHeldError)) throw error;
+    }
+  }
+}
+
 /**
  * Sends one queued transaction to the API, then waits until Electric streams it back so the
  * optimistic state hands over to synced rows without flicker. The outbox retries whatever
@@ -571,6 +625,7 @@ async function pushWrites({
   if (isQueued) hasSent = () => false;
   /** What is not through yet. */
   let left: PendingMutation[] = [];
+  await untilMaySend(isQueued);
   if (discarded.has(transaction.id)) {
     await dropDiscarded(transaction, accepted);
     throw new NonRetriableError('Discarded');
@@ -611,15 +666,17 @@ async function pushWrites({
     // also during a retry after only the first requests reached the server.
     for (const [index, { mutations, request }] of requests.entries()) {
       left = requests.slice(index).flatMap((each) => each.mutations);
-      const wasAway = watchWritesSent();
-      if (isQueued) hasSent = wasAway;
       const collection = writableOf(mutations[0]?.collection.id);
-      const sentAt = await placeOf(collection);
-      // What was sent directly is undone when it fails, so it is waited for.
-      const sending = isQueued
-        ? unlessUnanswered(transaction.id, wasAway, giveUp, request)
-        : request();
-      const answer = sending && ownAnswer(await sending);
+      const { sentAt, answer } = await sendUnlessHeld(transaction.id, isQueued, async () => {
+        const wasAway = watchWritesSent();
+        if (isQueued) hasSent = wasAway;
+        const place = await placeOf(collection);
+        // What was sent directly is undone when it fails, so it is waited for.
+        const sending = isQueued
+          ? unlessUnanswered(transaction.id, wasAway, giveUp, request)
+          : request();
+        return { sentAt: place, answer: sending && ownAnswer(await sending) };
+      });
       for (const { globalKey } of mutations) accepted.add(globalKey);
       const applied = appliedSchema.safeParse(answer).data;
       if (applied) {
@@ -1037,7 +1094,7 @@ async function tryOnceMore() {
   // One that found the outbox gone has set no time for its next try either.
   await sender?.executeAll().catch(() => {});
   // The ones after it are first sent once it is through, to a server that is back.
-  if (isSigningOut() || queuedWrites(executor)[0]?.id !== trying?.id) return;
+  if (queuedWrites(executor)[0]?.id !== trying?.id) return;
   sender?.resetRetryDelays();
   await sender?.executeAll();
 }
@@ -1291,7 +1348,7 @@ function reportUnsaved(reason: string) {
 
 // Left by a tab that closed as it signed the account out. While it stands, nothing is noted of what
 // the server takes or refuses, so it goes before the outbox is read and sent.
-if (user && isSigningOut() && !(await isSigningOutNow(user.id)))
+if (user && isCounted() && !(await isSigningOutNow(user.id)))
   await Promise.race([
     signOutSettled(user.id),
     // A sign-out can begin just then, which would keep the app from starting.
@@ -1304,9 +1361,19 @@ if (user && isSigningOut() && !(await isSigningOutNow(user.id)))
 onServerBack(() => {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to learn of it.
   const isTrying = Boolean(executor['executor']?.getRunningCount());
-  if (isTrying && hasSent() && !isSigningOut()) tryOnceMore().catch(() => {});
+  if (isTrying && hasSent()) tryOnceMore().catch(() => {});
 });
-const onlineDetector = createOnlineDetector(isSigningOut);
+const onlineDetector = createOnlineDetector();
+/** What the server has taken could not be read, as in a tab that opens while the account signs out. */
+let isTakenUnread = false;
+// The account stays after all: what was held goes at once.
+if (user)
+  onSignOutMark(user.id, () => {
+    if (isCounted()) return;
+    onlineDetector.wakeOutbox();
+    // That has the outbox read again, but only in the tab that has it.
+    if (isTakenUnread && !executor.isOfflineEnabled) void restoreTaken();
+  });
 
 /**
  * The outbox: writes are stored on the device before they are sent, and sent in order,
@@ -1348,16 +1415,30 @@ const executor = startOfflineExecutor({
   },
 });
 /** A write that was slow to be decided on may show under ones that were queued since. */
-const restoreTaken = () =>
-  takenWrites
-    .restore(() => void keepTaken(executor, takenWrites.shown()))
-    // They stay for the next page. The app starts without them, as it does without its database.
-    .catch((error) => console.warn('What the server has taken could not be read.', error));
+const restoreTaken = () => {
+  isTakenUnread = false;
+  return (
+    takenWrites
+      .restore(() => void keepTaken(executor, takenWrites.shown()))
+      // They stay for the next page. The app starts without them, as it does without its database.
+      .catch((error) => {
+        isTakenUnread = true;
+        console.warn('What the server has taken could not be read.', error);
+      })
+  );
+};
 readOutboxFirst(executor, () => outboxStorage.open(), {
   restore: restoreTaken,
   shown: () => takenWrites.shown(),
 });
 keepTrying(executor, finished, isSigningOut);
+// biome-ignore lint/complexity/useLiteralKeys: private, and the only way to learn that one is stored.
+const persistWrite = executor['persistTransaction'].bind(executor);
+// biome-ignore lint/complexity/useLiteralKeys: private, as above.
+executor['persistTransaction'] = async (queued: OfflineTransaction) => {
+  await persistWrite(queued);
+  noteStored(queued.id);
+};
 
 const updateConnection = () => updateSyncStatus({ offline: !onlineDetector.isConnected() });
 updateConnection();
@@ -1427,23 +1508,26 @@ export function write(mutate: () => void): Transaction {
     readingKeys[String(mutation.key)] = keys.readingKey;
   }
   addPendingWrite(transaction.id);
-  offline.commit().then(
-    () => settlePendingWrite(transaction.id),
-    (error: unknown) => {
-      settlePendingWrite(transaction.id);
-      // `pushWrites` reports the changes the server refused. Anything else failed on the
-      // device: in a tab without the outbox, a write that could not be sent straight away.
-      if (!(error instanceof NonRetriableError)) {
-        reportUnsaved(
-          !direct
-            ? 'It could not be stored on this device.'
-            : error instanceof BlockedError
-              ? 'Something between this device and your server refused it.'
-              : 'Catch is open in another tab, and only that tab can save changes offline.',
-        );
-      }
-    },
-  );
+  // One made while others wait for a sign-out to settle has to go after them.
+  if (!isCounted() && !outboxStorage.isWaiting()) unstored.add(transaction.id);
+  const settle = () => {
+    noteStored(transaction.id);
+    settlePendingWrite(transaction.id);
+  };
+  offline.commit().then(settle, (error: unknown) => {
+    settle();
+    // `pushWrites` reports the changes the server refused. Anything else failed on the
+    // device: in a tab without the outbox, a write that could not be sent straight away.
+    if (!(error instanceof NonRetriableError)) {
+      reportUnsaved(
+        !direct
+          ? 'It could not be stored on this device.'
+          : error instanceof BlockedError
+            ? 'Something between this device and your server refused it.'
+            : 'Catch is open in another tab, and only that tab can save changes offline.',
+      );
+    }
+  });
   return transaction;
 }
 
@@ -1457,7 +1541,7 @@ const storedWriteIds = async () =>
   new Set((await executor.peekOutbox().catch(() => [])).map((queued) => queued.id));
 
 /** How long a new write may take to be stored: the outbox holds it while the account signs out. */
-const storeDeadline = () => Date.now() + 10_000 + (isSigningOut() ? SIGN_OUT_WAIT_MS : 0);
+const storeDeadline = () => Date.now() + 10_000 + (isCounted() ? SIGN_OUT_WAIT_MS : 0);
 
 /** A reload must wait for in-flight writes to reach durable storage or the server. */
 export async function waitForPendingWritesStored(): Promise<void> {
@@ -1520,7 +1604,7 @@ async function hydrateLocalCollections(
 export async function resumeOutbox() {
   await storeQueue(executor);
   // A try that found the outbox gone has set no time for the next.
-  onlineDetector.notifyOnline();
+  onlineDetector.wakeOutbox();
 }
 
 /**
@@ -1987,6 +2071,7 @@ async function sendHistoryCapture(id: string): Promise<TxidResponse> {
     try {
       await uploadHistoryCapture(other, true);
     } catch (error) {
+      if (error instanceof ChangeHeldError) throw error;
       const classified = classifyWriteError(error, true);
       // Behind a hotel's sign-in page none gets through, and they are to go in order after it.
       const isTurnedDown =

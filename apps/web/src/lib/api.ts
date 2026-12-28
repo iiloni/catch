@@ -56,6 +56,7 @@ import {
   compatibleFetchAsOther,
   credentialsFor,
   mayBeOwnAnswer,
+  unheldFetch,
 } from './compatibility';
 import { getServerUrl } from './serverUrl';
 import type { SignalFor } from './unanswered';
@@ -91,7 +92,11 @@ function isRefusal(response: Response, body: string) {
 // hold up the rest, or a sign-out waiting behind it.
 const PUSH_TIMEOUT = 15_000;
 
-async function request<T>(path: string, init: RequestInit & { as?: string }): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit & { as?: string },
+  send = compatibleFetch,
+): Promise<T> {
   const { as, ...options } = init;
   const own = getAuthToken();
   const token = as ?? own;
@@ -100,7 +105,7 @@ async function request<T>(path: string, init: RequestInit & { as?: string }): Pr
       ? fetch
       : as !== undefined && as !== own
         ? compatibleFetchAsOther
-        : compatibleFetch;
+        : send;
   const headers = {
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -301,12 +306,17 @@ export const api = {
       signal: AbortSignal.timeout(PUSH_TIMEOUT),
     }),
   deletePushSubscription: (endpoint: string, token: string, signal?: AbortSignal) =>
-    request<{ ok: true }>('/push/subscriptions', {
-      method: 'DELETE',
-      as: token,
-      body: JSON.stringify({ endpoint }),
-      signal: signal ?? AbortSignal.timeout(PUSH_TIMEOUT),
-    }),
+    request<{ ok: true }>(
+      '/push/subscriptions',
+      {
+        method: 'DELETE',
+        as: token,
+        body: JSON.stringify({ endpoint }),
+        signal: signal ?? AbortSignal.timeout(PUSH_TIMEOUT),
+      },
+      // A sign-out asks for this too.
+      unheldFetch,
+    ),
   testPush: (endpoint: string) =>
     request<TestPushResponse>('/push/test', { method: 'POST', body: JSON.stringify({ endpoint }) }),
   refreshLinkPreview: (body: RefreshLinkPreview) =>

@@ -28,7 +28,12 @@ export function connect(url: string, options: postgres.Options<Record<string, ne
   return held;
 }
 
-type Address = { host: string[]; port: number[]; path: string | false };
+type Address = {
+  host: string[];
+  port: number[];
+  path: string | false;
+  target_session_attrs?: string | null;
+};
 
 const unanswered = () =>
   Object.assign(new Error('The connection to Postgres was closed before it answered.'), {
@@ -38,17 +43,26 @@ const unanswered = () =>
 /** The connections' sockets, to tell when one is gone that the package still takes for open. */
 class Sockets {
   private readonly all = new Set<Socket>();
-  private opened = 0;
+  /** Which host is used, of several in the URL: the first until one cannot be reached. */
+  private at = 0;
+  /** How many queries were answered, on any connection. */
+  answered = 0;
 
   /** As the package does it. It goes on at once, and what it writes waits until this is connected. */
-  open({ host, port, path }: Address) {
+  open({ host, port, path, target_session_attrs: only }: Address) {
     const socket = new Socket();
-    const at = this.opened++ % port.length;
+    const { at, answered } = this;
     this.all.add(socket);
     // Not a listener: for TLS, the package takes them all away.
     const emit = socket.emit.bind(socket) as (event: string, ...args: unknown[]) => boolean;
     socket.emit = (event: string, ...args: unknown[]) => {
-      if (event === 'close') this.all.delete(socket);
+      if (event === 'close') {
+        this.all.delete(socket);
+        // One that starts, stops or is full turns the connection away with an error. The package also
+        // leaves one that is not of the kind asked for.
+        if (at === this.at && (answered === this.answered || only))
+          this.at = (at + 1) % port.length;
+      }
       return emit(event, ...args);
     };
     // Postgres never closes only its own side. What is written after that would reach nobody. One that
@@ -98,12 +112,15 @@ function holdWhileClosing(sql: postgres.Sql, sockets: Sockets) {
       sockets.closing ? void sockets.closed().then(() => handler(query)) : handler(query);
     query.handler = send;
     query.resolve = (result) => {
+      sockets.answered++;
       used.add(query.state);
       resolve(result);
     };
     query.reject = (error) => {
-      if (query.state) used.add(query.state);
-      else if (error instanceof postgres.PostgresError && used.size > 0) {
+      if (query.state) {
+        used.add(query.state);
+        if (error instanceof postgres.PostgresError) sockets.answered++;
+      } else if (error instanceof postgres.PostgresError && used.size > 0) {
         used.delete(used.values().next().value);
         return send();
       }
@@ -146,6 +163,8 @@ function endCutTransactions(sql: postgres.Sql, sockets: Sockets) {
     let cut: { error: unknown } | undefined;
     /** Set while it is open whether a query failed because the connection is gone. */
     let doubt: Promise<void> | undefined;
+    /** Fails each query that is still without an answer. */
+    const waiting = new Set<Query['reject']>();
 
     // A query can fail a moment before its connection counts as closed: that is known after the
     // turn of the event loop that is under way, and the end of the next. What comes then has to come
@@ -166,8 +185,13 @@ function endCutTransactions(sql: postgres.Sql, sockets: Sockets) {
       // Not a query, but a name or a list to put in one.
       if (!(asked instanceof Promise)) return asked;
       const query = asked as unknown as Query;
-      const { handler, reject } = query;
+      const { handler, resolve, reject } = query;
+      query.resolve = (result) => {
+        waiting.delete(reject);
+        resolve(result);
+      };
       query.reject = (error) => {
+        waiting.delete(reject);
         failed();
         reject(error);
       };
@@ -177,10 +201,9 @@ function endCutTransactions(sql: postgres.Sql, sockets: Sockets) {
           asked.catch(() => {});
           return reject(cut.error);
         }
+        // The package holds some back until others are done, and never answers those after a cut.
+        waiting.add(reject);
         handler(query);
-        // The package holds some back until others are done, and never answers those after a cut. For
-        // one that was answered this does nothing.
-        lost.catch(reject);
       };
       query.handler = () => {
         // Gone while the transaction was busy elsewhere, and no query has failed to say so.
@@ -235,6 +258,8 @@ function endCutTransactions(sql: postgres.Sql, sockets: Sockets) {
       () => new Promise<never>(() => {}),
       (error: unknown) => {
         cut = { error };
+        for (const reject of waiting) reject(error);
+        waiting.clear();
         throw error;
       },
     );

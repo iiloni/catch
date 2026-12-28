@@ -21,7 +21,10 @@ const waiting = (page: Page) =>
 /** Whether the account is marked as signing out, which every tab sees. */
 const marked = (page: Page) =>
   page.evaluate(() =>
-    Object.keys(localStorage).some((key) => key.startsWith('catch-account-removed:')),
+    Object.entries(localStorage).some(
+      // Another value is there while the changes are counted.
+      ([key, mark]) => key.startsWith('catch-account-removed:') && mark === 'true',
+    ),
   );
 
 /**

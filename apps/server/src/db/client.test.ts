@@ -5,6 +5,8 @@ import { type AddressInfo, createServer, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TLSSocket } from 'node:tls';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import type { Sql, TransactionSql } from 'postgres';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WAL_NUDGE_MS } from './walNudge';
@@ -355,7 +357,9 @@ describe('when a connection is reset', () => {
     opened.mockRestore();
     held!.resetAndDestroy();
     await expect(transaction).rejects.toThrow(LOST);
-    await sql.unsafe('SELECT again');
+    // On all ten connections, as the one that was lost comes last. It could have been left unable to
+    // send, and each query given to it would wait for 30 seconds.
+    await Promise.all(Array.from({ length: 10 }, () => sql.unsafe('SELECT again')));
     expect(uncaught).toEqual([]);
   });
 });
@@ -427,6 +431,99 @@ describe('when Postgres takes no new connections', () => {
     await expect(sql.begin(async () => {})).rejects.toMatchObject({ code: 'ECONNRESET' });
     expect(tries).toBe(2);
     expect(uncaught).toEqual([]);
+  });
+});
+
+describe('with several hosts', () => {
+  const asked: string[] = [];
+  const sockets = new Set<Socket>();
+  /** Whether the first host turns connections away, as while it starts. */
+  let refuses = false;
+
+  async function connectToBoth() {
+    const listen = async (name: string) => {
+      const server = createServer((socket) => {
+        sockets.add(socket.on('error', () => {}));
+        serve(
+          socket,
+          (query, on) => {
+            asked.push(name);
+            answer(query, on);
+          },
+          (on) => {
+            if (name === 'first' && refuses) on.end(error('FATAL', '57P03'), 'latin1');
+            else welcome(on);
+          },
+        );
+      }).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      return { server, at: `127.0.0.1:${(server.address() as AddressInfo).port}` };
+    };
+    const [first, second] = [await listen('first'), await listen('second')];
+    const { connect } = await import('./connect');
+    const sql = connect(`postgres://catch:catch@${first.at},${second.at}/catch`);
+    close = async () => {
+      await sql.end({ timeout: 0 });
+      cut();
+      first.server.close();
+      second.server.close();
+    };
+    return { sql, first };
+  }
+  const cut = () => {
+    for (const socket of sockets) socket.destroy();
+    sockets.clear();
+  };
+  beforeEach(() => {
+    asked.length = 0;
+    refuses = false;
+  });
+
+  it('uses the first until it is gone', async () => {
+    const { sql, first } = await connectToBoth();
+    await Promise.all(Array.from({ length: 4 }, () => sql.unsafe('SELECT one')));
+    expect(new Set(asked)).toEqual(new Set(['first']));
+    // Another connection, once those have worked.
+    cut();
+    await expect
+      .poll(() => sql.unsafe('SELECT again').then(() => asked.at(-1), String), { timeout: 5000 })
+      .toBe('first');
+    first.server.close();
+    cut();
+    await expect
+      .poll(() => sql.unsafe('SELECT again').then(() => asked.at(-1), String), { timeout: 15_000 })
+      .toBe('second');
+    expect(uncaught).toEqual([]);
+  }, 25_000);
+
+  it('uses the next while the first turns connections away', async () => {
+    refuses = true;
+    const { sql } = await connectToBoth();
+    await expect
+      .poll(() => sql.unsafe('SELECT one').then(() => asked.at(-1), String), { timeout: 5000 })
+      .toBe('second');
+    expect(uncaught).toEqual([]);
+  }, 10_000);
+});
+
+/** Whether a value can be cleared from memory by now. */
+async function isCleared(value: WeakRef<object>) {
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  // A turn later, as a value read through its reference stays until the turn ends.
+  await new Promise((resolve) => setTimeout(resolve));
+  collect();
+  return value.deref() === undefined;
+}
+
+it('keeps no answer in memory that a transaction under way has no use for', async () => {
+  const sql = await clientOf(answer);
+  await sql.begin(async (tx) => {
+    const ask = async () => new WeakRef<object>(await tx.unsafe('SELECT in transaction'));
+    const first = await ask();
+    // The package itself keeps the last.
+    await ask();
+    await expect.poll(() => isCleared(first), SOON).toBe(true);
   });
 });
 
