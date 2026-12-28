@@ -16,6 +16,7 @@ import { NoteEditorOverlay } from '@/components/NoteEditorOverlay/NoteEditorOver
 import { PageBottomBlur } from '@/components/PageBottomBlur/PageBottomBlur';
 import { QuickNote } from '@/components/QuickNote/QuickNote';
 import { SplitHandle } from '@/components/SplitHandle/SplitHandle';
+import { SyncingPill } from '@/components/SyncingPill/SyncingPill';
 import { VaultEntry } from '@/components/VaultEntry/VaultEntry';
 import { WebUpdatePrompt } from '@/components/WebUpdatePrompt/WebUpdatePrompt';
 import { arrivedBySwitching, followAccountChanges, openAccountNote } from '@/lib/accounts';
@@ -170,6 +171,8 @@ function AppLayout() {
       <QuickNote />
       <LinkCapture />
       <PageBottomBlur />
+      {/* Until the editor is up it says nothing itself, as for a note that has yet to arrive. */}
+      <SyncingPill noteOpen={Boolean(note && activeNote?.id === note)} />
       {!waitingForWidgetNote && <Dock />}
       {waitingForWidgetNote && (
         <div

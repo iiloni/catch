@@ -458,7 +458,9 @@ there means offline (`lib/compatibility.ts`). So does a table that a proxy answe
 change or every such table gets through. `blocked` is the change that something in front of the
 server refuses, known only to the tab with the outbox. The page headers show a cloud
 button while changes cannot reach the server, with the number waiting; the editor says
-"Saved on this device" instead of spinning. Pages that waited for collections to be ready
+"Saved on this device" instead of spinning. The device's rows can be older than the server's when a
+page opens or comes back, which a "Syncing…" pill says until every table has caught up
+(`lib/catchUp.ts`). It only watches the tables' own requests. Pages that waited for collections to be ready
 stop waiting once the device's copy has something to show, or when offline
 (`useAwaitingSync`): Electric only marks a collection ready once it reaches the server.
 
