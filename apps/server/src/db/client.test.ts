@@ -434,38 +434,77 @@ describe('when Postgres takes no new connections', () => {
   });
 });
 
-it('uses the first of several hosts until it is gone', async () => {
+describe('with several hosts', () => {
   const asked: string[] = [];
   const sockets = new Set<Socket>();
-  const listen = async (name: string) => {
-    const server = createServer((socket) => {
-      sockets.add(socket.on('error', () => {}));
-      serve(socket, (query, on) => {
-        asked.push(name);
-        answer(query, on);
-      });
-    }).listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    return { server, at: `127.0.0.1:${(server.address() as AddressInfo).port}` };
-  };
-  const [first, second] = [await listen('first'), await listen('second')];
-  const { connect } = await import('./connect');
-  const sql = connect(`postgres://catch:catch@${first.at},${second.at}/catch`);
-  close = async () => {
-    await sql.end({ timeout: 0 });
+  /** Whether the first host turns connections away, as while it starts. */
+  let refuses = false;
+
+  async function connectToBoth() {
+    const listen = async (name: string) => {
+      const server = createServer((socket) => {
+        sockets.add(socket.on('error', () => {}));
+        serve(
+          socket,
+          (query, on) => {
+            asked.push(name);
+            answer(query, on);
+          },
+          (on) => {
+            if (name === 'first' && refuses) on.end(error('FATAL', '57P03'), 'latin1');
+            else welcome(on);
+          },
+        );
+      }).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      return { server, at: `127.0.0.1:${(server.address() as AddressInfo).port}` };
+    };
+    const [first, second] = [await listen('first'), await listen('second')];
+    const { connect } = await import('./connect');
+    const sql = connect(`postgres://catch:catch@${first.at},${second.at}/catch`);
+    close = async () => {
+      await sql.end({ timeout: 0 });
+      cut();
+      first.server.close();
+      second.server.close();
+    };
+    return { sql, first };
+  }
+  const cut = () => {
     for (const socket of sockets) socket.destroy();
-    second.server.close();
+    sockets.clear();
   };
-  await Promise.all(Array.from({ length: 4 }, () => sql.unsafe('SELECT one')));
-  expect(new Set(asked)).toEqual(new Set(['first']));
-  first.server.close();
-  for (const socket of sockets) socket.destroy();
-  asked.length = 0;
-  await expect
-    .poll(() => sql.unsafe('SELECT again').then(() => asked.at(-1), String), { timeout: 15_000 })
-    .toBe('second');
-  expect(uncaught).toEqual([]);
-}, 20_000);
+  beforeEach(() => {
+    asked.length = 0;
+    refuses = false;
+  });
+
+  it('uses the first until it is gone', async () => {
+    const { sql, first } = await connectToBoth();
+    await Promise.all(Array.from({ length: 4 }, () => sql.unsafe('SELECT one')));
+    expect(new Set(asked)).toEqual(new Set(['first']));
+    // Another connection, once those have worked.
+    cut();
+    await expect
+      .poll(() => sql.unsafe('SELECT again').then(() => asked.at(-1), String), { timeout: 5000 })
+      .toBe('first');
+    first.server.close();
+    cut();
+    await expect
+      .poll(() => sql.unsafe('SELECT again').then(() => asked.at(-1), String), { timeout: 15_000 })
+      .toBe('second');
+    expect(uncaught).toEqual([]);
+  }, 25_000);
+
+  it('uses the next while the first turns connections away', async () => {
+    refuses = true;
+    const { sql } = await connectToBoth();
+    await expect
+      .poll(() => sql.unsafe('SELECT one').then(() => asked.at(-1), String), { timeout: 5000 })
+      .toBe('second');
+    expect(uncaught).toEqual([]);
+  }, 10_000);
+});
 
 /** Whether a value can be cleared from memory by now. */
 async function isCleared(value: WeakRef<object>) {
