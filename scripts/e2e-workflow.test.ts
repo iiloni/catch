@@ -19,7 +19,7 @@ test('inputs only reach the shell through the environment', () => {
 
 test('a machine runs as many tests at once as a CI shard', () => {
   const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  const shard = ci.match(/dev\.sh e2e --project=\$PROJECT --shard=.* --workers=(\d+)$/m)?.[1];
+  const shard = ci.match(/dev\.sh e2e --project=\$PROJECT --shard=.* --workers=(\d+)\b/m)?.[1];
   assert.ok(shard);
   assert.equal(workflow.match(/^ {2}WORKERS: (\d+)$/m)?.[1], shard);
 });
@@ -37,4 +37,12 @@ test('no job takes a name that CI, a release or branch protection looks for', ()
     assert.ok(!taken.includes(name), name);
     assert.doesNotMatch(name, /validation|checks/);
   }
+});
+
+// The build is a command, so the test above, which looks for the input of an action, misses it.
+test('the build of chosen E2E tests writes no cache', () => {
+  const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  assert.match(ci, /--cache-to\b/);
+  assert.match(workflow, /--cache-from\b/);
+  assert.doesNotMatch(workflow, /--cache-to\b/);
 });

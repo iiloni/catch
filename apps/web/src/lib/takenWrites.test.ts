@@ -1,7 +1,7 @@
 import { createCollection, createTransaction, type PendingMutation } from '@tanstack/react-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type LogPosition, RESUME_KEY, ShapeLogs } from './shapeLog';
-import { GIVE_UP_MS, LOOK_MS, PLACE_MS, type TakenStore, TakenWrites } from './takenWrites';
+import { GIVE_UP_MS, PLACE_MS, type TakenStore, TakenWrites } from './takenWrites';
 
 type Row = { id: string; text: string; color?: string };
 type Params = {
@@ -21,6 +21,12 @@ function device() {
     take: async (id, value) => void taken.set(id, value),
     all: async () => [...taken].map(([id, value]) => ({ id, value })),
     get: async (id) => taken.get(id) ?? null,
+    revise: async (id, revise) => {
+      const value = taken.get(id);
+      const next = value === undefined ? null : revise(value);
+      if (next === null) taken.delete(id);
+      else taken.set(id, next);
+    },
     forget: async (id, value) => {
       if (value === undefined || taken.get(id) === value) taken.delete(id);
     },
@@ -31,6 +37,10 @@ function device() {
   };
   let behind = false;
   let looking: Promise<unknown> = Promise.resolve();
+  let fallSilent = () => {};
+  const silence = new Promise<void>((resolve) => {
+    fallSilent = resolve;
+  });
 
   /** Opens a page, whose collection starts with the device's saved rows. */
   function open() {
@@ -99,6 +109,9 @@ function device() {
         store,
         rows: {
           savedPosition: () => looking.then(() => saved.position),
+          startingPosition: (_, hydrated) =>
+            Promise.all([hydrated, looking]).then(() => saved.position),
+          whileAnswering: (work) => Promise.race([work, silence]),
           isBehind: () => behind,
         },
       },
@@ -160,6 +173,8 @@ function device() {
     lookAfter: (until: Promise<unknown>) => {
       looking = until;
     },
+    /** A page that waits for the database to answer waits no longer. */
+    fallSilent: () => fallSilent(),
     failSaves: () => {
       behind = true;
     },
@@ -430,6 +445,19 @@ describe('a page that opens after a write was taken', () => {
     expect(page.text()).toBe('mine');
     expect([...kept.taken.keys()]).toEqual(['w']);
   });
+
+  it('does not wait until another tab lets go of one it cannot read', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const kept = await closedInBetween();
+    kept.taken.set('broken', '{"write":"{}"}');
+    kept.store.forget = () => new Promise(() => {});
+    const page = kept.open();
+    const restored = vi.fn();
+    void page.writes.restore().then(restored);
+    await settle();
+    expect(restored).toHaveBeenCalled();
+    expect(page.text()).toBe('mine');
+  });
 });
 
 describe('a change that was sent before anything was read', () => {
@@ -675,6 +703,7 @@ it('is kept once for all of its changes as the log goes on', async () => {
   kept.saved.position = at('10_0');
   const page = kept.open();
   const take = vi.spyOn(kept.store, 'take');
+  const revise = vi.spyOn(kept.store, 'revise');
   await page.writes.take(
     'w',
     ['one', 'two', 'three'].map((text) => ({
@@ -686,7 +715,8 @@ it('is kept once for all of its changes as the log goes on', async () => {
   expect(take).toHaveBeenCalledTimes(1);
   page.stream(at('15_0'), { id: 'a', text: 'old' }, 6);
   await settle();
-  expect(take).toHaveBeenCalledTimes(2);
+  expect(take).toHaveBeenCalledTimes(1);
+  expect(revise).toHaveBeenCalledTimes(1);
   const next = kept.open();
   await next.writes.restore();
   expect(next.text()).toBe('three');
@@ -721,7 +751,7 @@ it('shows a change to a row that is on its way back too', async () => {
   expect(kept.taken.size).toBe(0);
 });
 
-it('waits for a slow database, and leaves it to the next page if that fails', async () => {
+it('waits for a slow database until that falls silent, and leaves it to the next page if it fails', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   const kept = await closedInBetween();
   let answer = () => {};
@@ -731,8 +761,11 @@ it('waits for a slow database, and leaves it to the next page if that fails', as
     }),
   );
   const slow = kept.open();
-  const restored = slow.writes.restore();
-  await vi.advanceTimersByTimeAsync(LOOK_MS);
+  const opened = vi.fn();
+  const restored = slow.writes.restore().then(opened);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(opened).not.toHaveBeenCalled();
+  kept.fallSilent();
   await restored;
   expect(slow.text()).toBe('old');
   expect(kept.taken.size).toBe(1);
@@ -850,4 +883,281 @@ it('knows what it has taken, and which rows wait for their change', async () => 
   // The rest of this one failed.
   await page.writes.take('part', [], false);
   expect(page.writes.hasTaken('part')).toBe(false);
+});
+
+describe('a write that two open tabs follow', () => {
+  const theirs = { id: 'a', text: 'theirs, before' };
+
+  /** Two tabs that follow the write an earlier page left. */
+  async function twoTabs() {
+    const kept = await closedInBetween();
+    const tabs = [kept.open(), kept.open()] as const;
+    for (const { writes } of tabs) await writes.restore();
+    return { kept, tabs };
+  }
+  const places = (kept: ReturnType<typeof device>, id = 'w') =>
+    (JSON.parse(kept.taken.get(id) ?? '{"sent":[]}').sent as { sentAt: LogPosition }[]).map(
+      ({ sentAt }) => sentAt,
+    );
+
+  it.each([
+    ['first', '12_0', '11_0'],
+    ['last', '11_0', '12_0'],
+  ])('keeps the later place when that is kept %s', async (_, one, other) => {
+    const { kept, tabs } = await twoTabs();
+    tabs[0].stream(at(one), theirs, 6);
+    await settle();
+    expect(await textOffline(kept)).toBe('mine');
+    tabs[1].stream(at(other), theirs, 6);
+    // The device keeps the rows that are further along (`saveInOrder`).
+    kept.saved.position = at('12_0');
+    await settle();
+    expect(places(kept)).toEqual([at('12_0')]);
+    expect(await textOffline(kept)).toBe('mine');
+  });
+
+  it('keeps the later place of each change when each tab is ahead on another', async () => {
+    const kept = device();
+    kept.saved.position = at('10_0');
+    const [one, other] = [kept.open(), kept.open()];
+    // As two collections would have it, whose logs each tab reads on its own.
+    const changes = (page: typeof one, first: string, second: string) =>
+      [first, second].map((offset, index) => ({
+        mutation: page.mutation(`change ${index}`),
+        txid: 7 + index,
+        sentAt: at(offset),
+      }));
+    await one.writes.take('w', changes(one, '14_0', '10_0'));
+    const value = kept.taken.get('w') ?? '';
+    // The other tab reads it with these places, and follows it from there.
+    kept.taken.set(
+      'w',
+      JSON.stringify({
+        ...JSON.parse(value),
+        sent: [
+          { txid: 7, sentAt: at('10_0') },
+          { txid: 8, sentAt: at('13_0') },
+        ],
+      }),
+    );
+    await other.writes.restore();
+    kept.taken.set('w', value);
+    // Both changes are of one log here, so this moves the first of them on, and not the second.
+    other.stream(at('12_0'), theirs, 6);
+    await settle();
+    expect(places(kept)).toEqual([at('14_0'), at('13_0')]);
+  });
+
+  it('keeps a place in the log of the saved rows over one in the log before it', async () => {
+    const { kept, tabs } = await twoTabs();
+    tabs[0].stream(at('3_0', 'new'), theirs, 6);
+    await settle();
+    expect(places(kept)).toEqual([at('3_0', 'new')]);
+    const saved = { ...kept.saved };
+    // The other tab still reads the old log, whose offsets are higher.
+    tabs[1].stream(at('20_0'), theirs, 6);
+    Object.assign(kept.saved, saved);
+    await settle();
+    expect(places(kept)).toEqual([at('3_0', 'new')]);
+    expect(await textOffline(kept)).toBe('mine');
+    // It comes to the new one too, but not as far.
+    tabs[1].stream(at('2_0', 'new'), theirs, 6);
+    Object.assign(kept.saved, saved);
+    await settle();
+    expect(places(kept)).toEqual([at('3_0', 'new')]);
+    tabs[1].stream(at('4_0', 'new'), theirs, 6);
+    await settle();
+    expect(places(kept)).toEqual([at('4_0', 'new')]);
+    expect(await textOffline(kept)).toBe('mine');
+  });
+
+  it('replaces a place in the old log, however far along that is', async () => {
+    const { kept, tabs } = await twoTabs();
+    tabs[0].stream(at('20_0'), theirs, 6);
+    await settle();
+    tabs[1].stream(at('3_0', 'new'), theirs, 6);
+    await settle();
+    expect(places(kept)).toEqual([at('3_0', 'new')]);
+    expect(await textOffline(kept)).toBe('mine');
+  });
+
+  it('puts right a place that was kept in a log the saved rows are not in', async () => {
+    const { kept, tabs } = await twoTabs();
+    tabs[0].stream(at('3_0', 'new'), theirs, 6);
+    await settle();
+    // Another tab was late to keep the place it had before these rows were saved.
+    const value = JSON.parse(kept.taken.get('w') ?? '');
+    value.sent[0].sentAt = at('9_0', 'between');
+    kept.taken.set('w', JSON.stringify(value));
+    tabs[0].stream(at('4_0', 'new'), theirs, 6);
+    await settle();
+    expect(places(kept)).toEqual([at('4_0', 'new')]);
+    expect(await textOffline(kept)).toBe('mine');
+  });
+
+  it('keeps what is there when the device does not say which log its rows are in', async () => {
+    const { kept, tabs } = await twoTabs();
+    const failed = Promise.reject(new Error('No answer'));
+    failed.catch(() => {});
+    kept.lookAfter(failed);
+    tabs[0].stream(at('3_0', 'new'), theirs, 6);
+    await settle();
+    expect(places(kept)).toEqual([at('10_0')]);
+    kept.lookAfter(Promise.resolve());
+    tabs[0].stream(at('4_0', 'new'), theirs, 6);
+    await settle();
+    expect(places(kept)).toEqual([at('4_0', 'new')]);
+  });
+
+  it('does not come back once a tab has forgotten it', async () => {
+    const { kept, tabs } = await twoTabs();
+    tabs[0].stream(at('13_0'), { id: 'a', text: 'theirs, after' }, 7, 8);
+    const saved = { ...kept.saved };
+    await settle();
+    expect(kept.taken.size).toBe(0);
+    tabs[1].stream(at('11_0'), theirs, 6);
+    Object.assign(kept.saved, saved);
+    await settle();
+    expect(kept.taken.size).toBe(0);
+    expect(await textOffline(kept)).toBe('theirs, after');
+  });
+
+  it('does not put back a place in a log that another tab has moved on from meanwhile', async () => {
+    const { kept, tabs } = await twoTabs();
+    const { revise } = kept.store;
+    let comparisons = 0;
+    kept.store.revise = async (...asked) => {
+      comparisons += 1;
+      // The first tab has heard which log the saved rows are in, and then another log takes over.
+      if (comparisons === 2) {
+        const value = JSON.parse(kept.taken.get('w') ?? '');
+        value.sent[0].sentAt = at('1_0', 'newest');
+        kept.taken.set('w', JSON.stringify(value));
+        kept.saved.position = at('1_0', 'newest');
+      }
+      return revise(...asked);
+    };
+    tabs[0].stream(at('3_0', 'new'), theirs, 6);
+    await settle();
+    expect(comparisons).toBeGreaterThan(1);
+    expect(places(kept)).toEqual([at('1_0', 'newest')]);
+    expect(await textOffline(kept)).toBe('mine');
+  });
+
+  /** One tab has read on to this place, and the other goes on from the rows that the first saved. */
+  async function lostByOne(place: LogPosition) {
+    const { kept, tabs } = await twoTabs();
+    tabs[1].stream(place, theirs, 6);
+    await settle();
+    expect(places(kept)).toEqual([place]);
+    // It cannot tell whether these rows have the write.
+    await tabs[0].restart();
+    tabs[0].stream(place, theirs);
+    await settle();
+    expect(tabs[0].text()).toBe('theirs, before');
+    return { kept, tabs };
+  }
+  const further: [string, LogPosition][] = [
+    ['further along', at('14_0')],
+    ['in another log', at('3_0', 'new')],
+  ];
+
+  it.each(further)('stays when one loses track of it while the other is %s', async (_, place) => {
+    const { kept, tabs } = await lostByOne(place);
+    expect(places(kept)).toEqual([place]);
+    expect(await textOffline(kept)).toBe('mine');
+    tabs[1].stream(at('20_0', place.handle), { id: 'a', text: 'mine' }, 7);
+    await settle();
+    expect(kept.taken.size).toBe(0);
+  });
+
+  it.each(further)('is dropped by the next page if nobody follows it %s', async (_, place) => {
+    const { kept } = await lostByOne(place);
+    // The tab that followed it has closed, and the one that lost it saves the rows with a newer change.
+    Object.assign(kept.saved, {
+      row: { id: 'a', text: 'theirs, after' },
+      position: at('20_0', place.handle),
+    });
+    expect(kept.taken.size).toBe(1);
+    expect(await textOffline(kept)).toBe('theirs, after');
+    await settle();
+    expect(kept.taken.size).toBe(0);
+  });
+
+  it('is given up in the end by a page that finds one left this way', async () => {
+    const { kept } = await lostByOne(at('14_0'));
+    expect(kept.taken.size).toBe(1);
+    const page = kept.open();
+    await page.writes.restore();
+    page.stream(at('15_0'), theirs);
+    await vi.advanceTimersByTimeAsync(GIVE_UP_MS);
+    page.stream(at('16_0'), theirs);
+    await settle();
+    expect(page.text()).toBe('theirs, before');
+    expect(kept.taken.size).toBe(0);
+  });
+
+  it('leaves what it cannot read as it is', async () => {
+    const { kept, tabs } = await twoTabs();
+    kept.taken.set('w', '{"write":"{}"}');
+    tabs[0].stream(at('11_0'), theirs, 6);
+    await settle();
+    expect(kept.taken.get('w')).toBe('{"write":"{}"}');
+  });
+
+  it('keeps its own place for each part of a write that was split', async () => {
+    const kept = device();
+    kept.saved.position = at('10_0');
+    const first = kept.open();
+    const part = (text: string, txid: number) => [
+      { mutation: first.mutation(text), txid, sentAt: at('10_0') },
+    ];
+    await first.writes.take('w:KEY::notes/a', part('one', 7), false);
+    await first.writes.take('w', part('two', 9));
+    const tabs = [kept.open(), kept.open()] as const;
+    for (const { writes } of tabs) await writes.restore();
+    // The faster tab has what the first request made, and the slower one has not.
+    tabs[0].stream(at('12_0'), { id: 'a', text: 'one' }, 7);
+    const saved = { ...kept.saved };
+    await settle();
+    expect([...kept.taken.keys()]).toEqual(['w']);
+    tabs[1].stream(at('11_0'), theirs, 6);
+    Object.assign(kept.saved, saved);
+    await settle();
+    expect([...kept.taken.keys()]).toEqual(['w']);
+    expect(places(kept)).toEqual([at('12_0')]);
+    expect(await textOffline(kept)).toBe('two');
+  });
+
+  it('leaves the place of a change that the server only may have made', async () => {
+    const kept = device();
+    kept.saved.position = at('10_0');
+    const first = kept.open();
+    const sentAt = at('10_0');
+    await first.writes.take('w', [
+      { mutation: first.mutation('mine'), txid: 7, sentAt },
+      { mutation: first.mutation('implied'), txid: 7, sentAt, implied: true },
+    ]);
+    const tabs = [kept.open(), kept.open()] as const;
+    for (const { writes } of tabs) await writes.restore();
+    tabs[0].stream(at('12_0'), theirs, 6);
+    const saved = { ...kept.saved };
+    await settle();
+    tabs[1].stream(at('11_0'), theirs, 6);
+    Object.assign(kept.saved, saved);
+    await settle();
+    expect(places(kept)).toEqual([at('12_0'), at('10_0')]);
+    expect(JSON.parse(kept.taken.get('w') ?? '').sent[1].implied).toBe(true);
+    // So the next page does not show it over what has streamed since.
+    expect(await textOffline(kept)).toBe('mine');
+  });
+
+  it('changes nothing else of what is kept', async () => {
+    const { kept, tabs } = await twoTabs();
+    const before = JSON.parse(kept.taken.get('w') ?? '');
+    tabs[0].stream(at('12_0'), theirs, 6);
+    await settle();
+    const after = JSON.parse(kept.taken.get('w') ?? '');
+    expect(after).toEqual({ ...before, sent: [{ ...before.sent[0], sentAt: at('12_0') }] });
+  });
 });

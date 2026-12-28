@@ -52,7 +52,9 @@ there and tested:
 
 **The server rings reminders.** An in-process scheduler (`reminders/scheduler.ts`) looks for
 due reminders every few seconds, moves each on to its next occurrence, and then sends the
-notification. Moving on first means a crash loses one ring rather than repeating it. A
+notification. Moving on first means a crash loses one ring rather than repeating it. A server that
+is stopped sends the notification of the one it has moved on, for up to 8 seconds, and leaves the rest
+for its next start. A
 recurring reminder advances when it rings, whether or not anyone acknowledges it. One that
 came due while the server was off still rings at start-up if it is under a day late.
 
@@ -127,7 +129,8 @@ server until the server is updated: **update the server first.**
     saving, missed until the app is opened; one set on the phone, or synced while the app
     was open, is not affected. While changes made on the phone are still waiting to be
     sent, the job leaves the phone's list alone: the server's is the older one. An older
-    server turns the request down and the phone keeps what it has; a 401 drops the token.
+    server turns the request down and the phone keeps what it has; the server's own 401 drops the
+    token (ADR 0013).
   - The phone and the server ring independently, so a user with notifications on in both a
     browser and the app gets one from each, as with two browsers.
   - A notification has Snooze and Done. Snooze puts a reminder off for 15 minutes, 30 (the
@@ -138,7 +141,10 @@ server until the server is updated: **update the server first.**
     and the other devices learn of it. The phone keeps it until the app says it has been
     written, so one asked for before the reminders have loaded is not lost. Done only dismisses the notification.
   - Signing out, or signing in again after a session ended, clears the phone's alarms and
-    its copy of the token.
+    its copy of the token. Signing out also removes the account's notifications. An account that
+    signs in again has its reminders on if they were on before, and the phone keeps its snoozes
+    and what has rung meanwhile, so that nothing is lost or rings twice (`pausePush`). They stay off if someone else
+    has begun to use the phone with reminders off, or turned them off.
   - The phone remembers the wall clock time that last rang for each reminder, as well as
     the instant: carried west with its list unchanged, a floating reminder's time would
     otherwise come round a second time. It keeps what rang for a day even after the

@@ -1,7 +1,7 @@
 import { userRoleSchema } from '@catch/shared';
 import { useEffect } from 'react';
 import { z } from 'zod';
-import { authClient } from './auth';
+import { authClient, PROXY_SIGN_IN } from './auth';
 
 const adminSessionUserSchema = z.object({ role: userRoleSchema });
 
@@ -13,11 +13,13 @@ export function hasAdminRole(user: unknown) {
 /**
  * Whether this session is an admin's, as far as the server has said. It answers 503 to everyone
  * during a restore, which takes the role from nobody: the admin who asked for the restore is
- * waiting on its page, and returning to the tab asks for the session again.
+ * waiting on its page, and returning to the tab asks for the session again. Nor does a proxy that
+ * asks for a sign-in of its own.
  */
 export function useAdminAccess() {
   const { data, error } = authClient.useSession();
-  return (!error || error.status === 503) && hasAdminRole(data?.user);
+  const saysNothing = !error || error.status === 503 || error.status === PROXY_SIGN_IN;
+  return saysNothing && hasAdminRole(data?.user);
 }
 
 const ASK_AGAIN_MS = 2000;

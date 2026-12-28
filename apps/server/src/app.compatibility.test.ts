@@ -33,6 +33,27 @@ describe('API compatibility gate', () => {
     expect(response.headers.get('Access-Control-Expose-Headers')).toContain(API_PROTOCOL_HEADER);
   });
 
+  // Only by the mark does a device tell an ended session from a 401 of a proxy's.
+  it.each([
+    ['GET', '/api/shapes/notes?offset=-1'],
+    ['PATCH', '/api/notes/id'],
+    ['POST', '/api/attachments'],
+    ['PUT', '/api/attachments/id/content'],
+    ['POST', '/api/note-history/id/captures'],
+    ['GET', '/api/reminders/alarms'],
+    ['POST', '/api/push/subscriptions'],
+    ['GET', '/api/admin/users'],
+    ['POST', '/api/admin/backups/upload'],
+  ])('marks its 401 to %s %s, readable from the Android app', async (method, path) => {
+    const response = await app.request(path, {
+      method,
+      headers: { ...supportedHeaders, Origin: 'https://localhost' },
+    });
+    expect(response.status).toBe(401);
+    expect(response.headers.get(API_PROTOCOL_HEADER)).toBe(String(SUPPORTED_API_PROTOCOLS.max));
+    expect(response.headers.get('Access-Control-Expose-Headers')).toContain(API_PROTOCOL_HEADER);
+  });
+
   it.each([
     undefined,
     '',
