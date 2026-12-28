@@ -284,7 +284,8 @@ someone else by then. That one streams too, and the row has the change from then
   The first snapshot of that has the transaction, and settles the change.
 - Should a transaction never stream all the same, the 30 seconds above end it.
 
-**Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401
+**Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried, and so
+is a 401 of something in front of the server, which counts as being offline (ADR 0013). The server's own
 waits for the user to sign in again (the indicator offers it; the device keeps its data and
 queue, so signing in as the same user sends them). Any other refusal by Catch's own server, or a
 change that fails the shared schema, can never succeed: it is dropped, rolled back and reported
@@ -387,7 +388,8 @@ clock.
 server did not answer), and whether the session was refused. Writes alone cannot tell that the
 server is gone: the outbox sends one at a time and holds the next until the last one streams
 back. So a shape request that fails makes the device ask `/api/compatibility`, and no answer
-there means offline (`lib/compatibility.ts`). `blocked` is the change that something in front of the
+there means offline (`lib/compatibility.ts`). So does a table that a proxy answers with a 401, until a
+change or every such table gets through. `blocked` is the change that something in front of the
 server refuses, known only to the tab with the outbox. The page headers show a cloud
 button while changes cannot reach the server, with the number waiting; the editor says
 "Saved on this device" instead of spinning. Pages that waited for collections to be ready
