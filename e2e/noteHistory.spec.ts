@@ -1234,7 +1234,7 @@ for (const kind of ['ordinary', 'vault'] as const)
         state('visible');
       });
     };
-    await tab.route('**/api/**', (route) => route.abort());
+    const server = await cutOffServer(tab);
     await write('Offline words', () => expect(dialog.getByText('Not saved')).toBeVisible());
     await expect.poll(versionsOnDevice).toEqual(['baseline waiting', 'edit waiting']);
     // Each is tried once. Back online before that, it would be sent before the note's next change.
@@ -1246,7 +1246,7 @@ for (const kind of ['ordinary', 'vault'] as const)
         }),
       )
       .toBe(0);
-    await tab.unroute('**/api/**');
+    await server.up();
     const saved = tab.waitForResponse(
       (response) => response.request().method() === 'PATCH' && response.ok(),
     );

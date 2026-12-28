@@ -181,6 +181,8 @@ for (const arrives of ['late', 'at once'] as const)
     const sent: string[] = [];
     const answers: unknown[] = [];
     let deliver = async (): Promise<unknown> => null;
+    // Ending what a production build holds open would end the change on its way too.
+    await answerEverySecond(page, /\/api\/shapes\//);
     await page.route('**/api/**', async (route) => {
       if (isAway) return route.abort('connectionrefused');
       const request = route.request();
