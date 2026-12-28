@@ -1,24 +1,53 @@
+// `auth.ts` imports this file too. Neither may use the other while it loads.
 import { getAccounts, removedKey } from './auth';
+import { createStore } from './store';
 
 /** Held while a tab signs the account out. The browser lets go of it when the tab closes. */
 const lockName = (userId: string) => `catch-signing-out:${userId}`;
 
 /**
+ * Longer than a sign-out takes. A sign-in waits no longer than this for one, whose tab may be asleep.
+ *
  * Without Web Locks, as over plain HTTP, nothing says that the tab has closed. The time it began is
- * kept instead, under the lock's name, and a sign-out gets longer than one takes.
+ * kept instead, under the lock's name, and counts for as long.
  */
 const SIGN_OUT_LIMIT_MS = 20_000;
+
+/**
+ * How long after a sign-out or a sign-in to look at what it left: another tab's last changes to
+ * local storage can arrive after its lock has gone.
+ */
+const SETTLE_MS = 1000;
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Whether a sign-out may delete more. Not once the account has signed in again, which has not
+ * waited for it any longer: what is on the device by then may be the new session's. Ask before
+ * each step.
+ */
+export type GoesOn = () => Promise<boolean>;
 
 /**
  * Runs a sign-out so that every tab can see it is running. Shared: two tabs signing the same
  * account out must not wait for each other.
  */
-export async function whileSigningOut<T>(userId: string, leave: () => Promise<T>): Promise<T> {
-  if (navigator.locks) return navigator.locks.request(lockName(userId), { mode: 'shared' }, leave);
+export async function whileSigningOut<T>(
+  userId: string,
+  leave: (goesOn: GoesOn) => Promise<T>,
+): Promise<T> {
+  const run = () => {
+    const start = Date.now();
+    return leave(async () => {
+      // No sign-in has gone ahead before that, so there is nothing to have missed.
+      if (Date.now() - start >= SIGN_OUT_LIMIT_MS) await wait(SETTLE_MS);
+      return isLeaving(userId);
+    });
+  };
+  if (navigator.locks) return navigator.locks.request(lockName(userId), { mode: 'shared' }, run);
   const began = String(Date.now());
   localStorage.setItem(lockName(userId), began);
   try {
-    return await leave();
+    return await run();
   } finally {
     // Not that of a tab that began to sign the account out since.
     if (localStorage.getItem(lockName(userId)) === began) localStorage.removeItem(lockName(userId));
@@ -47,11 +76,51 @@ async function unlessSigningOut<T>(userId: string, act: () => T): Promise<T | nu
 /** Whether nothing of the account may be stored, since it is signing out or has. */
 export const isLeaving = (userId: string) => localStorage.getItem(removedKey(userId)) === 'true';
 
+/** Whether a sign-in on this page is waiting for the account's sign-out to finish. */
+export const waitsForSignOut = createStore(false);
+
 /**
- * How long after a sign-out ended to look at what it left: another tab's last changes to local
- * storage can arrive after its lock has gone.
+ * Takes the account's turn once no tab is signing it out, or after the longest that one takes.
+ * Returns what gives it back.
  */
-const SIGN_OUT_SETTLE_MS = 1000;
+async function signInTurn(userId: string): Promise<() => void> {
+  if (navigator.locks) {
+    return new Promise((resolve) => {
+      navigator.locks
+        .request(
+          lockName(userId),
+          { signal: AbortSignal.timeout(SIGN_OUT_LIMIT_MS) },
+          () => new Promise<void>((release) => resolve(release)),
+        )
+        // It took too long. `GoesOn` keeps that sign-out from what is stored from now on.
+        .catch(() => resolve(() => {}));
+    });
+  }
+  const deadline = Date.now() + SIGN_OUT_LIMIT_MS;
+  while (Date.now() < deadline && (await isSigningOut(userId))) await wait(250);
+  return () => {};
+}
+
+/**
+ * Stores a new session with `store` once no tab is signing its account out. That sign-out deletes
+ * all that the device has of the account, step by step, and would take what the new session stored.
+ */
+export async function afterSignOut(userId: string, store: () => void) {
+  const isRunning = await isSigningOut(userId);
+  waitsForSignOut.set(isRunning);
+  try {
+    const release = await signInTurn(userId);
+    try {
+      if (isRunning) await wait(SETTLE_MS);
+      store();
+    } finally {
+      // Another tab of the account may be about to delete its data too (`followAccountChanges`).
+      setTimeout(release, SETTLE_MS);
+    }
+  } finally {
+    waitsForSignOut.set(false);
+  }
+}
 
 const settling = new Map<string, Promise<boolean>>();
 
@@ -72,7 +141,7 @@ export function signOutSettled(userId: string): Promise<boolean> {
 async function settle(userId: string) {
   while (true) {
     const running = await isSigningOut(userId);
-    await new Promise((resolve) => setTimeout(resolve, SIGN_OUT_SETTLE_MS));
+    await wait(SETTLE_MS);
     if (running) continue;
     const stays = await unlessSigningOut(userId, () => {
       const isListed = getAccounts().some(({ user }) => user.id === userId);

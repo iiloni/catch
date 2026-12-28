@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { accountPath, activateAccount, authClient, getAccounts, getSignedInUser } from '@/lib/auth';
 import { authRedirectSearchSchema, authReturnTo } from '@/lib/authRedirect';
 import { needsServerUrl } from '@/lib/serverUrl';
+import { waitsForSignOut } from '@/lib/signOutLock';
 import { updateSignedOutPage, useWebUpdates } from '@/lib/webUpdates';
 
 export const Route = createFileRoute('/login')({
@@ -34,6 +35,7 @@ function LoginPage() {
   const [signedIn] = useState(() => getAccounts()[0]);
   // A sign-in page cached before invites existed would ignore the link that opened it.
   const { reloading } = useWebUpdates();
+  const signingOut = waitsForSignOut.use();
   useEffect(() => {
     void updateSignedOutPage();
   }, []);
@@ -125,7 +127,13 @@ function LoginPage() {
         )}
         {error && <p className="text-destructive text-sm">{error}</p>}
         <Button type="submit" disabled={pending || reloading}>
-          {reloading ? 'Updating Catch…' : mode === 'sign-in' ? 'Sign in' : 'Create account'}
+          {reloading
+            ? 'Updating Catch…'
+            : signingOut
+              ? 'Finishing sign-out…'
+              : mode === 'sign-in'
+                ? 'Sign in'
+                : 'Create account'}
         </Button>
         <Button
           type="button"
