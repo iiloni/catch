@@ -12,7 +12,6 @@ import {
   getAuthToken,
   getSignedInUser,
   pageAccountGone,
-  removedKey,
   type SignedInUser,
   SWITCHED_KEY,
 } from './auth';
@@ -35,7 +34,8 @@ import {
 } from './push';
 import { getServerUrl } from './serverUrl';
 import { clearIncomingShares } from './shareInbox';
-import { type GoesOn, isLeaving, signOutSettled, whileSigningOut } from './signOutLock';
+import { type GoesOn, signOutSettled, whileSigningOut } from './signOutLock';
+import { isLeaving, markLeaving } from './signOutMark';
 import { getPendingWriteIds, isSettledWrite } from './syncStatus';
 import { forgetUnfinished, rememberUnfinished, unfinishedSignOuts } from './unfinishedSignOuts';
 import { isUpdateReloadBlocked } from './useUpdateReloadBlocked';
@@ -347,7 +347,7 @@ export async function signOutAccount(account: Account) {
 }
 
 async function leaveOther(account: Account, goesOn: GoesOn) {
-  localStorage.setItem(removedKey(account.user.id), 'true');
+  markLeaving(account.user.id);
   await leaveServer(account.user.id, account, () =>
     fetch(`${getServerUrl()}/api/auth/sign-out`, {
       method: 'POST',
@@ -399,7 +399,7 @@ async function leaveCurrent(
   account: Account | undefined,
   goesOn: GoesOn,
 ) {
-  if (user) localStorage.setItem(removedKey(user.id), 'true');
+  if (user) markLeaving(user.id);
   // Read now: by the time a late request is sent, this device can have forgotten it.
   const token = getAuthToken() ?? '';
   await leaveServer(user?.id, account, () =>

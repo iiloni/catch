@@ -1,6 +1,7 @@
 // `auth.ts` imports this file too. Neither may use the other while it loads.
-import { getAccounts, removedKey } from './auth';
+import { getAccounts } from './auth';
 import { waitsForSignOut } from './signInWait';
+import { callOffSignOut, isLeaving } from './signOutMark';
 
 /** Held while a tab signs the account out. The browser lets go of it when the tab closes. */
 const lockName = (userId: string) => `catch-signing-out:${userId}`;
@@ -90,9 +91,6 @@ async function unlessSigningOut<T>(userId: string, act: () => T): Promise<T | nu
   );
 }
 
-/** Whether nothing of the account may be stored, since it is signing out or has. */
-export const isLeaving = (userId: string) => localStorage.getItem(removedKey(userId)) === 'true';
-
 /** Takes the account's lock as `options` ask for it. Returns what gives it back, or null without it. */
 function takeLock(userId: string, options: LockOptions) {
   return new Promise<(() => void) | null>((resolve) => {
@@ -164,7 +162,7 @@ async function settle(userId: string) {
     if (running) continue;
     const stays = await unlessSigningOut(userId, () => {
       const isListed = getAccounts().some(({ user }) => user.id === userId);
-      if (isListed) localStorage.removeItem(removedKey(userId));
+      if (isListed) callOffSignOut(userId);
       return isListed;
     });
     if (stays !== null) return stays;

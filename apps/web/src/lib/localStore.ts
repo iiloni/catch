@@ -1006,10 +1006,12 @@ async function openNativeDatabase(
  * Whether the device has a network connection. The Android app asks the OS through the
  * Network plugin rather than trusting the WebView's `navigator.onLine`.
  */
-export function createOnlineDetector(isSigningOut = () => false): OnlineDetector & {
+export function createOnlineDetector(): OnlineDetector & {
   isConnected: () => boolean;
-  /** As `subscribe`, but not when it is only the server that is back. */
+  /** As `subscribe`, but not when only the outbox is woken, as it is when the server is back. */
   onConnection: (listener: () => void) => () => void;
+  /** Has the outbox send at once what waits for its next try, by then up to 78 seconds away. */
+  wakeOutbox: () => void;
 } {
   const network = Capacitor.isNativePlatform()
     ? new NativeOnlineDetector()
@@ -1021,24 +1023,22 @@ export function createOnlineDetector(isSigningOut = () => false): OnlineDetector
     blocked = next;
     network.notifyOnline();
   });
-  let onlyServer = false;
-  // The outbox would otherwise wait for its next try, by then up to 78 seconds away.
-  const stopListening = onServerBack(() => {
-    // What waits is about to be deleted, as the user was told. If that is cut short, `resumeOutbox`
-    // sends it.
-    if (isSigningOut()) return;
-    onlyServer = true;
+  let onlyOutbox = false;
+  const wakeOutbox = () => {
+    onlyOutbox = true;
     network.notifyOnline();
-    onlyServer = false;
-  });
+    onlyOutbox = false;
+  };
+  const stopListening = onServerBack(wakeOutbox);
   return {
     isOnline: () => network.isOnline() && !blocked,
     isConnected: () => network.isOnline(),
     subscribe: (listener) => network.subscribe(listener),
     onConnection: (listener) =>
       network.subscribe(() => {
-        if (!onlyServer) listener();
+        if (!onlyOutbox) listener();
       }),
+    wakeOutbox,
     notifyOnline: () => network.notifyOnline(),
     dispose: () => {
       unsubscribe();

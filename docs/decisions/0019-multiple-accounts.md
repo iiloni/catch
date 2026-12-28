@@ -138,6 +138,13 @@ and is the one place that decides how it ended, by whether the account is still 
 and after a sign-out that finished, `catch-account-removed:<user id>` marks the account, so that no
 tab stores anything for it: a deleted outbox would be made anew.
 
+- *What waits to be sent.* The user agreed to lose it, so none of it is sent from then on, also what
+  was due for a second try or waited for the compatibility check. One place holds it, whatever woke the
+  outbox: `sendUnlessHeld` in `collections.ts`, and right before a request leaves `refuseHeld` in
+  `compatibleFetch`. A change is held, not failed, so if the account stays all of it goes at once and in
+  order, without a reload. A request that has left cannot be called back, but the next one of the same
+  change is held, such as a file after its row. What the sign-out itself asks the server goes through
+  `unheldFetch`.
 - *Changes.* A new change made in another tab meanwhile waits for that decision, up to 30 seconds. It
   is stored if the sign-out was cut short and refused if it finished. The sign-out may have deleted
   the outbox before it was cut short, so the tab that keeps the outbox then stores what it has queued

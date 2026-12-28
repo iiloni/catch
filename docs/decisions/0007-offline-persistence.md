@@ -328,8 +328,7 @@ random, so devices do not all return at once. A server that is still away gets n
   tried again all the same, after the same wait (`keepTrying` in `lib/outboxLeader.ts`): the library
   would set no time for it, and it would hold up all that wait behind it. Nor does the outbox stop when a
   change that is done cannot be removed (below).
-- Nothing is woken while the account is signing out, which deletes what waits. If that is cut short,
-  the outbox tries again as the tab finds out (`resumeOutbox`).
+- While the account is signing out it may be woken, but sends nothing: see ADR 0019.
 
 **A text edit that gets no answer is given up and sent again.** A server or a network that vanishes
 without closing the connection leaves a request open for as long as the browser waits, and every change

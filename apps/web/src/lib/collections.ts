@@ -97,6 +97,7 @@ import {
   watchWritesSent,
 } from './compatibility';
 import { FinishedWrites } from './finishedWrites';
+import { ChangeHeldError, holdChangesWhile } from './heldChanges';
 import {
   historyOriginId,
   historyUploaded,
@@ -140,12 +141,8 @@ import { type LogPosition, logPositionSchema, ShapeLogs } from './shapeLog';
 import { MAX_WAIT_MS, retryingShape, tryAgainSoon } from './shapeRetry';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
-import {
-  type GoesOn,
-  isLeaving,
-  isSigningOut as isSigningOutNow,
-  signOutSettled,
-} from './signOutLock';
+import { type GoesOn, isSigningOut as isSigningOutNow, signOutSettled } from './signOutLock';
+import { isLeaving, onSignOutMark, untilSignOutMark } from './signOutMark';
 import { watchPreferences } from './storage';
 import {
   addPendingWrite,
@@ -544,6 +541,35 @@ const LEFT_SIGN_OUT_MS = 3000;
 /** How long to wait for Electric to stream a write back before letting it settle anyway. */
 const SYNC_WAIT_MS = 30_000;
 
+holdChangesWhile(isSigningOut);
+
+/** Waits until changes may leave. Their user agreed to lose those that wait when the account signs out. */
+async function untilMaySend() {
+  if (user) await untilSignOutMark(user.id, () => !isSigningOut());
+}
+
+/**
+ * Makes one request of a change once it may leave. This is the one place that keeps the changes of an
+ * account that is signing out, whatever woke the outbox. Such a change waits here rather than fail, so
+ * it is sent as if nothing had happened if the account stays. One that has left cannot be called back.
+ */
+async function sendUnlessHeld<T>(id: string, isQueued: boolean, send: () => Promise<T>) {
+  for (;;) {
+    if (isSigningOut()) {
+      // What is held has not been sent since the server was last back.
+      if (isQueued) hasSent = () => false;
+      await untilMaySend();
+      if (discarded.has(id)) throw new NonRetriableError('Discarded');
+    }
+    try {
+      return await send();
+    } catch (error) {
+      // Held only as it was about to leave.
+      if (!(error instanceof ChangeHeldError)) throw error;
+    }
+  }
+}
+
 /**
  * Sends one queued transaction to the API, then waits until Electric streams it back so the
  * optimistic state hands over to synced rows without flicker. The outbox retries whatever
@@ -568,6 +594,7 @@ async function pushWrites({
   if (isQueued) hasSent = () => false;
   /** What is not through yet. */
   let left: PendingMutation[] = [];
+  await untilMaySend();
   if (discarded.has(transaction.id)) {
     await dropDiscarded(transaction, accepted);
     throw new NonRetriableError('Discarded');
@@ -608,15 +635,17 @@ async function pushWrites({
     // also during a retry after only the first requests reached the server.
     for (const [index, { mutations, request }] of requests.entries()) {
       left = requests.slice(index).flatMap((each) => each.mutations);
-      const wasAway = watchWritesSent();
-      if (isQueued) hasSent = wasAway;
       const collection = writableOf(mutations[0]?.collection.id);
-      const sentAt = await placeOf(collection);
-      // What was sent directly is undone when it fails, so it is waited for.
-      const sending = isQueued
-        ? unlessUnanswered(transaction.id, wasAway, giveUp, request)
-        : request();
-      const answer = sending && ownAnswer(await sending);
+      const { sentAt, answer } = await sendUnlessHeld(transaction.id, isQueued, async () => {
+        const wasAway = watchWritesSent();
+        if (isQueued) hasSent = wasAway;
+        const place = await placeOf(collection);
+        // What was sent directly is undone when it fails, so it is waited for.
+        const sending = isQueued
+          ? unlessUnanswered(transaction.id, wasAway, giveUp, request)
+          : request();
+        return { sentAt: place, answer: sending && ownAnswer(await sending) };
+      });
       for (const { globalKey } of mutations) accepted.add(globalKey);
       const applied = appliedSchema.safeParse(answer).data;
       if (applied) {
@@ -1034,7 +1063,7 @@ async function tryOnceMore() {
   // One that found the outbox gone has set no time for its next try either.
   await sender?.executeAll().catch(() => {});
   // The ones after it are first sent once it is through, to a server that is back.
-  if (isSigningOut() || queuedWrites(executor)[0]?.id !== trying?.id) return;
+  if (queuedWrites(executor)[0]?.id !== trying?.id) return;
   sender?.resetRetryDelays();
   await sender?.executeAll();
 }
@@ -1301,9 +1330,14 @@ if (user && isSigningOut() && !(await isSigningOutNow(user.id)))
 onServerBack(() => {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to learn of it.
   const isTrying = Boolean(executor['executor']?.getRunningCount());
-  if (isTrying && hasSent() && !isSigningOut()) tryOnceMore().catch(() => {});
+  if (isTrying && hasSent()) tryOnceMore().catch(() => {});
 });
-const onlineDetector = createOnlineDetector(isSigningOut);
+const onlineDetector = createOnlineDetector();
+// The account stays after all: what was held goes at once.
+if (user)
+  onSignOutMark(user.id, () => {
+    if (!isSigningOut()) onlineDetector.wakeOutbox();
+  });
 
 /**
  * The outbox: writes are stored on the device before they are sent, and sent in order,
@@ -1517,7 +1551,7 @@ async function hydrateLocalCollections(
 export async function resumeOutbox() {
   await storeQueue(executor);
   // A try that found the outbox gone has set no time for the next.
-  onlineDetector.notifyOnline();
+  onlineDetector.wakeOutbox();
 }
 
 /**

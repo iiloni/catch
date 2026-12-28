@@ -550,8 +550,12 @@ describe('once the server is back', () => {
     mocks.back();
     expect(changed).toHaveBeenCalledOnce();
     expect(connected).not.toHaveBeenCalled();
-    window.dispatchEvent(new Event('online'));
+    // As when an account stays after all.
+    detector.wakeOutbox();
     expect(changed).toHaveBeenCalledTimes(2);
+    expect(connected).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('online'));
+    expect(changed).toHaveBeenCalledTimes(3);
     expect(connected).toHaveBeenCalledOnce();
     stop();
     window.dispatchEvent(new Event('online'));
@@ -559,20 +563,7 @@ describe('once the server is back', () => {
     // As signing out does.
     detector.dispose();
     mocks.back();
-    expect(changed).toHaveBeenCalledTimes(3);
-  });
-
-  it('leaves alone what a sign-out is about to delete', () => {
-    let isSigningOut = true;
-    const detector = createOnlineDetector(() => isSigningOut);
-    const changed = vi.fn();
-    detector.subscribe(changed);
-    mocks.back();
-    expect(changed).not.toHaveBeenCalled();
-    isSigningOut = false;
-    mocks.back();
-    expect(changed).toHaveBeenCalledOnce();
-    detector.dispose();
+    expect(changed).toHaveBeenCalledTimes(4);
   });
 
   it('goes on after a listener that fails, in the middle of an answer', () => {

@@ -8,7 +8,8 @@ vi.mock('./auth', () => ({
 
 let lock: typeof import('./signOutLock');
 let waitsForSignOut: typeof import('./signInWait')['waitsForSignOut'];
-const isLeaving = (userId: string) => lock.isLeaving(userId);
+let marks: typeof import('./signOutMark');
+const isLeaving = (userId: string) => marks.isLeaving(userId);
 const isSigningOut = (userId: string) => lock.isSigningOut(userId);
 const signOutSettled = (userId: string) => lock.signOutSettled(userId);
 const whileSigningOut = (
@@ -114,6 +115,7 @@ beforeEach(async () => {
   // A test that ends with a sign-out still running leaves its wait behind.
   vi.resetModules();
   lock = await import('./signOutLock');
+  marks = await import('./signOutMark');
   ({ waitsForSignOut } = await import('./signInWait'));
   vi.useFakeTimers();
   localStorage.clear();

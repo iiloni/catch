@@ -115,6 +115,9 @@ A device can hold several signed-in accounts (ADR 0019, `lib/auth.ts`, `lib/acco
   show different ones: never read the device's active session to decide whose data this is.
 - Anything kept on the device for a user is named after the user id, and `signOutAccount` must
   delete it for an account that is not in use.
+- While an account signs out, `sendUnlessHeld` (`collections.ts`) holds its changes and `compatibleFetch`
+  refuses anything but GET and HEAD (ADR 0019). Send a new request of the sign-out itself with
+  `unheldFetch`, and wake the outbox freely: no other place needs to look for the mark.
 - Addresses can carry the account's number: see "Addresses" in `web-ui.md` here.
 
 ## Importers
