@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAdminAccess, useAdminPage } from './admin';
 
 const useSession = vi.hoisted(() => vi.fn());
-vi.mock('./auth', () => ({ authClient: { useSession } }));
+vi.mock('./auth', () => ({ authClient: { useSession }, PROXY_SIGN_IN: 511 }));
 
 const access = () => renderHook(() => useAdminAccess()).result.current;
 const admin = { user: { role: 'admin' } };
@@ -20,6 +20,9 @@ it('knows an admin by the role in their session', () => {
 it('keeps an admin on their page while the server turns everyone away for a restore', () => {
   // The session is asked for again whenever the tab is returned to.
   useSession.mockReturnValue({ data: admin, error: { status: 503 } });
+  expect(access()).toBe(true);
+  // Nor when a proxy asks for a sign-in of its own.
+  useSession.mockReturnValue({ data: admin, error: { status: 511 } });
   expect(access()).toBe(true);
 });
 
@@ -74,6 +77,13 @@ describe('an admin page opened during a restore', () => {
     answer({});
     rerender();
     expect(result.current).toBe('closed');
+  });
+
+  it('does not open, or ask over and over, when a proxy answers in the server’s place', () => {
+    answer({ error: { status: 511 } });
+    expect(page(true).result.current).toBe('closed');
+    act(() => void vi.advanceTimersByTime(60_000));
+    expect(refetch).not.toHaveBeenCalled();
   });
 
   it('does not open for a session that was never let through', () => {

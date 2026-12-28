@@ -1,4 +1,5 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { API_PROTOCOL_HEADER } from '@catch/shared';
 import type { PersistedTx } from '@tanstack/db-sqlite-persistence-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOnlineDetector, deleteLocalDatabase, openLocalDatabase } from './localStore';
@@ -474,6 +475,24 @@ describe('a database that does not answer', () => {
     serve({ min: 1, max: 1000 });
     updateSyncStatus({ signedOut: true });
     expect(await givesUp()).toBe(false);
+  });
+
+  it('is waited for while a proxy turns the tables away, though the check works', async () => {
+    const { checkCompatibility, compatibleShapeFetch } = await import('./compatibility');
+    const mark = { [API_PROTOCOL_HEADER]: '1' };
+    let table = () => new Response(null, { status: 401 });
+    vi.stubGlobal('fetch', async (input: string) => {
+      if (input.includes('/api/shapes/')) return table();
+      const answer = input.endsWith('/api/compatibility') ? { min: 1, max: 1000 } : { user: {} };
+      return Response.json(answer, { headers: mark });
+    });
+    await checkCompatibility(true);
+    const ask = () => compatibleShapeFetch('https://catch.example/api/shapes/notes');
+    await expect(ask()).rejects.toBeInstanceOf(TypeError);
+    expect(await givesUp()).toBe(false);
+    table = () => new Response('[]', { headers: { ...mark, 'electric-handle': '1' } });
+    await ask();
+    expect(await givesUp()).toBe(true);
   });
 });
 
