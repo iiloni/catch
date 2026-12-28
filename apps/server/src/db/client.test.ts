@@ -5,6 +5,8 @@ import { type AddressInfo, createServer, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TLSSocket } from 'node:tls';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import type { Sql, TransactionSql } from 'postgres';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WAL_NUDGE_MS } from './walNudge';
@@ -427,6 +429,60 @@ describe('when Postgres takes no new connections', () => {
     await expect(sql.begin(async () => {})).rejects.toMatchObject({ code: 'ECONNRESET' });
     expect(tries).toBe(2);
     expect(uncaught).toEqual([]);
+  });
+});
+
+it('uses the first of several hosts until it is gone', async () => {
+  const asked: string[] = [];
+  const sockets = new Set<Socket>();
+  const listen = async (name: string) => {
+    const server = createServer((socket) => {
+      sockets.add(socket.on('error', () => {}));
+      serve(socket, (query, on) => {
+        asked.push(name);
+        answer(query, on);
+      });
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return { server, at: `127.0.0.1:${(server.address() as AddressInfo).port}` };
+  };
+  const [first, second] = [await listen('first'), await listen('second')];
+  const { connect } = await import('./connect');
+  const sql = connect(`postgres://catch:catch@${first.at},${second.at}/catch`);
+  close = async () => {
+    await sql.end({ timeout: 0 });
+    for (const socket of sockets) socket.destroy();
+    second.server.close();
+  };
+  await Promise.all(Array.from({ length: 4 }, () => sql.unsafe('SELECT one')));
+  expect(new Set(asked)).toEqual(new Set(['first']));
+  first.server.close();
+  for (const socket of sockets) socket.destroy();
+  asked.length = 0;
+  await expect
+    .poll(() => sql.unsafe('SELECT again').then(() => asked.at(-1), String), { timeout: 15_000 })
+    .toBe('second');
+  expect(uncaught).toEqual([]);
+}, 20_000);
+
+/** Whether a value can be cleared from memory by now. */
+async function isCleared(value: WeakRef<object>) {
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc') as () => void;
+  // A turn later, as a value read through its reference stays until the turn ends.
+  await new Promise((resolve) => setTimeout(resolve));
+  collect();
+  return value.deref() === undefined;
+}
+
+it('keeps no answer in memory that a transaction under way has no use for', async () => {
+  const sql = await clientOf(answer);
+  await sql.begin(async (tx) => {
+    const ask = async () => new WeakRef<object>(await tx.unsafe('SELECT in transaction'));
+    const first = await ask();
+    // The package itself keeps the last.
+    await ask();
+    await expect.poll(() => isCleared(first), SOON).toBe(true);
   });
 });
 
