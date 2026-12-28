@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   leavePush: vi.fn(),
   dropPush: vi.fn(),
   clearReminders: vi.fn(),
+  holdReminders: vi.fn(),
   clearLocal: vi.fn(),
   deleteDatabase: vi.fn(),
   deleteOutbox: vi.fn(),
@@ -38,7 +39,9 @@ vi.mock('./attachmentFiles', () => ({ deleteAttachmentFiles: mocks.deleteRest })
 vi.mock('./shareInbox', () => ({ clearIncomingShares: mocks.deleteRest }));
 vi.mock('./vaultKeyStore', () => ({ forgetVault: mocks.deleteRest }));
 vi.mock('./nativeWidgets', () => ({ nativeWidgets: { clear: async () => {} } }));
-vi.mock('./nativeReminders', () => ({ nativeReminders: { clear: mocks.clearReminders } }));
+vi.mock('./nativeReminders', () => ({
+  nativeReminders: { hold: mocks.holdReminders, clear: mocks.clearReminders },
+}));
 vi.mock('./push', () => ({
   leavePush: mocks.leavePush,
   dropPushSubscription: mocks.dropPush,
@@ -63,6 +66,7 @@ beforeEach(() => {
   mocks.serverSignOut.mockResolvedValue({});
   mocks.leavePush.mockResolvedValue(undefined);
   mocks.dropPush.mockResolvedValue(undefined);
+  mocks.holdReminders.mockResolvedValue(undefined);
   mocks.clearReminders.mockResolvedValue(undefined);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   // jsdom reports the page load that follows a sign-out, which it cannot make.
@@ -179,16 +183,19 @@ describe('while the server does not answer', () => {
   it('leaves although neither the browser nor the phone lets go of the reminders', async () => {
     mocks.leavePush.mockImplementation(never);
     mocks.dropPush.mockImplementation(never);
+    mocks.holdReminders.mockImplementation(never);
     mocks.clearReminders.mockImplementation(never);
     void signOutCurrentAccount();
     await vi.advanceTimersByTimeAsync(6100);
     expect(mocks.serverSignOut).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1000);
     expect(left()).toEqual([]);
   });
 });
 
 it('ends the session although the reminders cannot be stopped', async () => {
   mocks.leavePush.mockRejectedValue(new Error('No service worker'));
+  mocks.holdReminders.mockRejectedValue(new Error('No bridge'));
   mocks.clearReminders.mockRejectedValue(new Error('No bridge'));
   await signOutCurrentAccount();
   expect(mocks.serverSignOut).toHaveBeenCalledOnce();
@@ -200,6 +207,9 @@ it('gives the server the time it needs when it answers', async () => {
   mocks.leavePush.mockImplementation(async () => void order.push('reminders'));
   mocks.serverSignOut.mockImplementation(async () => void order.push('session'));
   mocks.clearLocal.mockImplementation(async () => void order.push('data'));
+  mocks.holdReminders.mockImplementation(async () => void order.push('phone holds'));
+  mocks.clearReminders.mockImplementation(async () => void order.push('phone forgets'));
   await signOutCurrentAccount();
-  expect(order).toEqual(['reminders', 'session', 'data']);
+  // The phone last: until then the sign-out can still be cut short.
+  expect(order).toEqual(['reminders', 'phone holds', 'session', 'data', 'phone forgets']);
 });
