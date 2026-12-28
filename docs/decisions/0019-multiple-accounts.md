@@ -160,7 +160,9 @@ same user id, so that sign-out would delete its data, its unsent changes and the
 - *The sign-in waits.* The server has let the user in by then, but the device stores the new session
   only once no tab holds the account's sign-out lock (`afterSignOut`). The button says “Finishing
   sign-out…” meanwhile. It holds the lock itself while it stores, so a sign-out that begins then waits
-  for it, finds another session than the one it was asked to end, and does nothing.
+  for it, finds another session than the one it was asked to end, and does nothing. Whoever waited
+  behind a sign-in first gives the new session a second to show in local storage. The sign-in page
+  takes no update meanwhile, which would lose the session.
 - *Not for a stuck tab.* After 20 seconds, longer than a sign-out takes, the sign-in goes ahead. It
   removes the mark, which a sign-out looks for before each step after its wait for the server
   (`goesOn`). A sign-out that has taken that long first gives other tabs' changes to local storage a
@@ -168,7 +170,8 @@ same user id, so that sign-out would delete its data, its unsent changes and the
   The phone forgets the account only after the last look.
 - *Other tabs of the account* hold the same lock while they delete what the sign-out could not, and
   so does a later page that finishes one (`finishSignOuts`). A tab that finds its account back deletes
-  nothing and loads again as it, once what was written there is stored.
+  nothing and loads again as it, once its note or composer is closed and what was written there is
+  stored. Its database may be gone.
 - Comparing the session's token after the wait was the other way. It would not have been enough by
   itself: deleting takes several steps, and a sign-in between two of them would have found some of its
   data gone and lost what it wrote. A changed password also gives a new token, and must not call a

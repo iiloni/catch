@@ -1,6 +1,6 @@
 // `auth.ts` imports this file too. Neither may use the other while it loads.
 import { getAccounts, removedKey } from './auth';
-import { createStore } from './store';
+import { waitsForSignOut } from './signInWait';
 
 /** Held while a tab signs the account out. The browser lets go of it when the tab closes. */
 const lockName = (userId: string) => `catch-signing-out:${userId}`;
@@ -37,13 +37,30 @@ export async function whileSigningOut<T>(
 ): Promise<T> {
   const run = () => {
     const start = Date.now();
+    let looked = start;
     return leave(async () => {
-      // No sign-in has gone ahead before that, so there is nothing to have missed.
-      if (Date.now() - start >= SIGN_OUT_LIMIT_MS) await wait(SETTLE_MS);
+      // No sign-in goes ahead before the limit, so there is nothing to have missed. After it, this tab
+      // may just have woken up.
+      const now = Date.now();
+      if (now - start >= SIGN_OUT_LIMIT_MS && now - looked >= SETTLE_MS) await wait(SETTLE_MS);
+      looked = Date.now();
       return isLeaving(userId);
     });
   };
-  if (navigator.locks) return navigator.locks.request(lockName(userId), { mode: 'shared' }, run);
+  if (navigator.locks) {
+    const mode = 'shared';
+    const atOnce = await navigator.locks.request(
+      lockName(userId),
+      { mode, ifAvailable: true },
+      async (lock) => (lock ? { result: await run() } : null),
+    );
+    if (atOnce) return atOnce.result;
+    // Behind a sign-in, whose new session this tab may not see yet.
+    return navigator.locks.request(lockName(userId), { mode }, async () => {
+      await wait(SETTLE_MS);
+      return run();
+    });
+  }
   const began = String(Date.now());
   localStorage.setItem(lockName(userId), began);
   try {
@@ -76,9 +93,6 @@ async function unlessSigningOut<T>(userId: string, act: () => T): Promise<T | nu
 /** Whether nothing of the account may be stored, since it is signing out or has. */
 export const isLeaving = (userId: string) => localStorage.getItem(removedKey(userId)) === 'true';
 
-/** Whether a sign-in on this page is waiting for the account's sign-out to finish. */
-export const waitsForSignOut = createStore(false);
-
 /** Takes the account's lock as `options` ask for it. Returns what gives it back, or null without it. */
 function takeLock(userId: string, options: LockOptions) {
   return new Promise<(() => void) | null>((resolve) => {
@@ -90,7 +104,10 @@ function takeLock(userId: string, options: LockOptions) {
   });
 }
 
-/** Waits until no tab is signing the account out, or for the longest that one takes. */
+/**
+ * Waits until no tab is signing the account out, or for the longest that one takes. Returns what gives
+ * the account's lock back, or null without it.
+ */
 async function signOutOver(userId: string) {
   if (navigator.locks) return takeLock(userId, { signal: AbortSignal.timeout(SIGN_OUT_LIMIT_MS) });
   const deadline = Date.now() + SIGN_OUT_LIMIT_MS;
@@ -102,14 +119,19 @@ async function signOutOver(userId: string) {
  * Stores a new session with `store` once no tab is signing its account out. That sign-out deletes
  * all that the device has of the account, step by step, and would take what the new session stored.
  * One that takes too long is not waited for: `GoesOn` then keeps it from what is stored here.
+ *
+ * Whoever waits for the lock behind this gives the new session time to be seen (`whileSigningOut`).
  */
 export async function afterSignOut(userId: string, store: () => void) {
   let release = navigator.locks ? await takeLock(userId, { ifAvailable: true }) : null;
   try {
-    if (!release && (navigator.locks || (await isSigningOut(userId)))) {
-      waitsForSignOut.set(true);
+    const isRunning = !release && (await isSigningOut(userId));
+    if (isRunning || (!release && navigator.locks)) {
+      // It may be another sign-in that has the lock.
+      waitsForSignOut.set(isRunning);
       release = await signOutOver(userId);
-      await wait(SETTLE_MS);
+      // At once if it is stuck: another one that waited behind this begins now.
+      if (release || !navigator.locks) await wait(SETTLE_MS);
     }
     store();
   } finally {

@@ -7,6 +7,7 @@ vi.mock('./auth', () => ({
 }));
 
 let lock: typeof import('./signOutLock');
+let waitsForSignOut: typeof import('./signInWait')['waitsForSignOut'];
 const isLeaving = (userId: string) => lock.isLeaving(userId);
 const isSigningOut = (userId: string) => lock.isSigningOut(userId);
 const signOutSettled = (userId: string) => lock.signOutSettled(userId);
@@ -65,6 +66,7 @@ function useLocks() {
             if (!waiting.includes(entry)) return;
             waiting = waiting.filter((other) => other !== entry);
             reject(signal.reason);
+            grantNext();
           });
           grantNext();
         });
@@ -112,6 +114,7 @@ beforeEach(async () => {
   // A test that ends with a sign-out still running leaves its wait behind.
   vi.resetModules();
   lock = await import('./signOutLock');
+  ({ waitsForSignOut } = await import('./signInWait'));
   vi.useFakeTimers();
   localStorage.clear();
   mocks.listed = ['ada'];
@@ -287,7 +290,7 @@ describe.each(['with', 'without'])('signing in again %s Web Locks', (locks) => {
     void lock.afterSignOut('ada', store);
     await vi.advanceTimersByTimeAsync(0);
     expect(store).toHaveBeenCalledOnce();
-    expect(lock.waitsForSignOut.get()).toBe(false);
+    expect(waitsForSignOut.get()).toBe(false);
   });
 
   it('waits for the sign-out to finish, and says so', async () => {
@@ -301,13 +304,13 @@ describe.each(['with', 'without'])('signing in again %s Web Locks', (locks) => {
     const signedIn = lock.afterSignOut('ada', store);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(store).not.toHaveBeenCalled();
-    expect(lock.waitsForSignOut.get()).toBe(true);
+    expect(waitsForSignOut.get()).toBe(true);
     finish();
     await leaving;
     await vi.advanceTimersByTimeAsync(2000);
     await signedIn;
     expect(store).toHaveBeenCalledOnce();
-    expect(lock.waitsForSignOut.get()).toBe(false);
+    expect(waitsForSignOut.get()).toBe(false);
   });
 
   it('does not wait for another account’s sign-out', async () => {
@@ -364,4 +367,68 @@ it('has a sign-out that begins during a sign-in wait until the new session is st
   void whileSigningOut('ada', async () => void order.push('out'));
   await vi.advanceTimersByTimeAsync(2000);
   expect(order).toEqual(['in', 'out']);
+});
+
+it('has a sign-out behind a stuck one look again once a sign-in has gone ahead', async () => {
+  void whileSigningOut('ada', async () => {
+    mark('ada');
+    await never();
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  let storedAt = 0;
+  void lock.afterSignOut('ada', () => {
+    storedAt = Date.now();
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  let beganAt = 0;
+  void whileSigningOut('ada', async () => {
+    beganAt = Date.now();
+  });
+  await vi.advanceTimersByTimeAsync(25_000);
+  // Long enough for the new session to be seen in the other tab.
+  expect(storedAt).toBeGreaterThan(0);
+  expect(beganAt - storedAt).toBeGreaterThanOrEqual(1000);
+});
+
+it('gives other tabs time to see the new session when the page leaves right after it', async () => {
+  await lock.afterSignOut('ada', () => {});
+  let beganAt = 0;
+  const asked = Date.now();
+  void whileSigningOut('ada', async () => {
+    beganAt = Date.now();
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  closeTab();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(beganAt - asked).toBeGreaterThanOrEqual(1000);
+});
+
+it('does not call another tab’s sign-in a sign-out', async () => {
+  await lock.afterSignOut('ada', () => {});
+  void lock.afterSignOut('ada', () => {});
+  await vi.advanceTimersByTimeAsync(500);
+  expect(waitsForSignOut.get()).toBe(false);
+});
+
+it('waits only once for what it may have missed, however many steps are left', async () => {
+  let took = 0;
+  void whileSigningOut('ada', async (goesOn) => {
+    mark('ada');
+    await new Promise((resolve) => setTimeout(resolve, 25_000));
+    const woke = Date.now();
+    for (let step = 0; step < 9; step++) await goesOn();
+    took = Date.now() - woke;
+  });
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(took).toBe(1000);
+});
+
+it('keeps the sign-in page from loading an update over a session it has yet to store', async () => {
+  const { isUpdateReloadBlocked } = await import('./useUpdateReloadBlocked');
+  signOutElsewhere('ada');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(isUpdateReloadBlocked()).toBe(false);
+  void lock.afterSignOut('ada', () => {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(isUpdateReloadBlocked()).toBe(true);
 });

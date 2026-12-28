@@ -1515,7 +1515,7 @@ export async function clearLocalData(goesOn: GoesOn) {
   }
   if (!(await goesOn())) return;
   try {
-    await database?.destroy();
+    await database?.destroy(goesOn);
   } finally {
     // Closing the database can take a while. The outbox by now may be the one of a new session.
     if (user && (await goesOn())) deleteOutbox(user.id);

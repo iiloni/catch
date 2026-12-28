@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import { accountPath, activateAccount, authClient, getAccounts, getSignedInUser } from '@/lib/auth';
 import { authRedirectSearchSchema, authReturnTo } from '@/lib/authRedirect';
 import { needsServerUrl } from '@/lib/serverUrl';
-import { waitsForSignOut } from '@/lib/signOutLock';
+import { waitsForSignOut } from '@/lib/signInWait';
 import { updateSignedOutPage, useWebUpdates } from '@/lib/webUpdates';
 
 export const Route = createFileRoute('/login')({

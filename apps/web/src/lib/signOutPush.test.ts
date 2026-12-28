@@ -165,6 +165,8 @@ async function signIn(user: typeof ada) {
     request: { url: 'http://server/api/auth/sign-in/email' },
     data: { user },
   });
+  // The page that follows frees the account's lock.
+  await vi.advanceTimersByTimeAsync(1000);
 }
 
 /** Signs out, and closes the tab while the server has yet to end the session. */

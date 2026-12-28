@@ -205,7 +205,7 @@ async function signingOut(userId: string, leave: (goesOn: GoesOn) => Promise<voi
  * Returns whether the account has left, and deletes nothing if it is back.
  */
 async function clearAfterSignOut() {
-  if (!pageUser || !isLeaving(pageUser.id)) return true;
+  if (!pageUser || !isLeaving(pageUser.id)) return pageAccountGone();
   const { id } = pageUser;
   return whileSigningOut(id, async (goesOn) => {
     if (!pageAccountGone()) return false;
@@ -217,30 +217,36 @@ async function clearAfterSignOut() {
 /**
  * Leaves an account that was signed out in another tab. This page holds its notes and
  * outbox, so it loads again as another account, or at sign-in, once it holds no open note
- * or composer whose text the load would drop. A switch in another tab changes nothing here;
- * a reorder there changes only the number in this page's address.
+ * or composer whose text the load would drop. If the account has signed in again by then, the page
+ * loads as it: the sign-out may have deleted the database under this one. A switch in another tab
+ * changes nothing here; a reorder there changes only the number in this page's address.
  */
 export function followAccountChanges() {
   let waiting: (() => void)[] = [];
+  let hasLeft = false;
   let leaving = false;
   const follow = () => {
-    if (leaving || !pageAccountGone()) return;
+    hasLeft ||= pageAccountGone();
+    if (leaving || !hasLeft) return;
     if (isUpdateReloadBlocked()) {
       if (waiting.length === 0) waiting = openStores.map((store) => store.subscribe(follow));
       return;
     }
     leaving = true;
-    void clearAfterSignOut().then((left) => {
-      // Not a reload: the address names this account, and maybe a note the next does not have.
-      if (left) return window.location.assign('/');
-      leaving = false;
-      // The sign-out can have deleted the database under this page. What was written since then has
-      // to be stored first; a page that cannot store it stays, and sends it.
-      waitForPendingWritesStored().then(
-        () => isUpdateReloadBlocked() || window.location.reload(),
-        () => {},
-      );
-    });
+    void loadAgain();
+  };
+  const loadAgain = async () => {
+    // Not a reload: the address names this account, and maybe a note the next does not have.
+    if (await clearAfterSignOut()) return window.location.assign('/');
+    // What was written since then goes to the new session. A page that cannot store it stays, and
+    // sends it.
+    const isStored = await waitForPendingWritesStored().then(
+      () => true,
+      () => false,
+    );
+    if (isStored && !isUpdateReloadBlocked() && !pageAccountGone()) return window.location.reload();
+    leaving = false;
+    if (isStored) follow();
   };
   const onStorage = (event: StorageEvent) => {
     if (event.storageArea !== localStorage) return;

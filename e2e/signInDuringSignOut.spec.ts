@@ -188,3 +188,33 @@ test('a third tab goes on as the account that has signed in again', async ({ pag
   await createNote(open, 'Written there');
   await expect(card(page, 'Written there')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
 });
+
+test('a tab with an open composer keeps its text, then loads again as the new session', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'Signing out does not depend on the layout.');
+  test.slow();
+  const email = await signUp(page);
+  await createNote(page, 'Written before');
+  await waitForSyncedRow(page, 'Written before');
+  const open = await page.context().newPage();
+  await openApp(open, '/');
+  await open.getByRole('button', { name: 'New note' }).click();
+  await expect(
+    open.getByRole('region', { name: 'New note', exact: true }).getByRole('textbox'),
+  ).toBeFocused({ timeout: APP_LOAD_TIMEOUT });
+  const tab = await startSigningOut(page, email, true);
+
+  await openApp(page, '/login');
+  await fillSignIn(page, email);
+  await goOn(tab);
+  await expect(avatar(page, email)).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await open.keyboard.type('Finished later');
+  const loaded = open.waitForEvent('load', { timeout: APP_LOAD_TIMEOUT });
+  await open.getByRole('button', { name: 'Save note' }).click();
+  await loaded;
+  await expect(card(open, 'Finished later')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await waitForSyncedRow(open, 'Finished later');
+  await expect(card(page, 'Finished later')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+});

@@ -1,12 +1,15 @@
 import { editorNote, quickNote, quickNoteMounted } from './dockState';
 import { linkCaptureOpen } from './linkCapture';
+import { waitsForSignOut } from './signInWait';
 
 export function isUpdateReloadBlocked() {
   return (
     Boolean(editorNote.get()) ||
     quickNote.get() !== 'closed' ||
     quickNoteMounted.get() ||
-    linkCaptureOpen.get()
+    linkCaptureOpen.get() ||
+    // The server has made a session that is not stored yet.
+    waitsForSignOut.get()
   );
 }
 
