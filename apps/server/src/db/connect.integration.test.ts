@@ -141,7 +141,7 @@ describe.skipIf(!base)('the server when its connections to Postgres are cut', ()
       await control.end();
     }
     if (dir) await rm(dir, { recursive: true, force: true });
-  });
+  }, 60_000);
 
   it.each<[string, At, boolean]>([
     [

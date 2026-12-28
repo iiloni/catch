@@ -75,7 +75,7 @@ describe.skipIf(!serverUrl)('sign-in and sessions against Postgres', { timeout: 
     await control?.unsafe(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
     await control?.end();
     vi.unstubAllEnvs();
-  });
+  }, 60_000);
 
   it('writes the columns of a new account and a fetched preview in transactions', async () => {
     // `walNudge.ts` covers no other write.

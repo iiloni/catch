@@ -119,7 +119,7 @@ describe.skipIf(!available)('backing up and restoring a database', () => {
     }
     await admin?.end();
     if (dir) await rm(dir, { recursive: true, force: true });
-  });
+  }, 60_000);
 
   /** What changes after a backup: a note goes, a user arrives, a file is lost. */
   async function change() {
@@ -356,7 +356,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     await sql`
       INSERT INTO attachments (id, user_id, note_id, name, mime_type, size, kind, status)
       VALUES (${FILE}, 'ada', ${NOTE}, 'photo.png', 'image/png', 5, 'image', 'ready')`;
-  });
+  }, 60_000);
 
   afterEach(() => void vi.mocked(statfs).mockReset());
   afterAll(async () => {
@@ -365,7 +365,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       await admin?.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
     await admin?.end();
     if (dir) await rm(dir, { recursive: true, force: true });
-  });
+  }, 60_000);
 
   it('restores the oldest safety backup, which the new one pushes out', async () => {
     await rename('oldest');
