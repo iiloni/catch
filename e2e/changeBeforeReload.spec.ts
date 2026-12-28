@@ -177,6 +177,14 @@ test('a vault key the device cannot delete is reported, and does not open the va
   ).toBeVisible();
   await expect(page.getByText('It may still be on this device', { exact: true })).toBeVisible();
   expect(await opensByItself(page)).toBe(true);
+  // A try that fails again says so again, though the toast it was asked from is leaving.
+  const toasts = page.locator('[data-sonner-toast]');
+  await toasts.getByRole('button', { name: 'Try again' }).click();
+  await expect(toasts).toHaveCount(1);
+  await expect(toasts).toContainText('Could not delete vault key');
+  // Longer than a toast takes to leave.
+  await page.waitForTimeout(500);
+  await expect(toasts).toHaveCount(1);
 
   // Neither this tab nor a new one opens the vault with the key that is left.
   await reloadApp(page);
@@ -192,4 +200,22 @@ test('a vault key the device cannot delete is reported, and does not open the va
   await expect(page.getByText('Vault key deleted from this device')).toBeVisible();
   await expect(page.getByText('It may still be on this device', { exact: true })).toHaveCount(0);
   expect(await opensByItself(page)).toBe(false);
+});
+
+test('a lock in one tab is not undone by another that has the vault open', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'What the device stores does not depend on the layout.');
+  await rememberedVault(page);
+  const other = await page.context().newPage();
+  await openApp(other, '/settings/vault');
+  await expect(other.getByRole('button', { name: 'Lock now' })).toBeVisible();
+  await page.getByRole('button', { name: 'Lock now' }).click();
+  await expect(page.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
+  await expect.poll(() => opensByItself(page)).toBe(false);
+  for (const tab of [other, page]) {
+    await reloadApp(tab);
+    await expect(tab.getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
+  }
 });

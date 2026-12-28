@@ -124,6 +124,15 @@ describe('forgetting the remembered key', () => {
   });
 });
 
+describe('a second try at the same time', () => {
+  it('is not taken for the key being gone, here or in another tab', async () => {
+    failToDelete();
+    const tries = await Promise.all([forgetVaultKey(USER, known), forgetVaultKey(USER, known)]);
+    expect(tries).toEqual([false, false]);
+    expect(isMarkedLocked(USER)).toBe(true);
+  });
+});
+
 describe('remembering the key again', () => {
   it('ends an earlier lock, but not one made while it is stored', async () => {
     const failing = failToDelete();

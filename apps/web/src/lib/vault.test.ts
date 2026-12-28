@@ -23,7 +23,11 @@ const store = vi.hoisted(() => {
       delete: (id: string) => void rows.delete(id),
       isReady: () => true,
       onFirstReady: () => () => {},
-      subscribeChanges: () => ({ unsubscribe: () => {} }),
+      listeners: [] as (() => void)[],
+      subscribeChanges(changed: () => void) {
+        this.listeners.push(changed);
+        return { unsubscribe: () => {} };
+      },
     };
   };
   return {
@@ -137,7 +141,13 @@ vi.mock('./vaultKeyStore', () => ({
     phone.keys.delete(id);
   }),
 }));
-vi.mock('sonner', () => ({ toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }) }));
+vi.mock('sonner', () => ({
+  toast: Object.assign(vi.fn(), {
+    error: vi.fn(() => 'toast'),
+    success: vi.fn(),
+    dismiss: vi.fn(),
+  }),
+}));
 vi.mock('./api', () => ({
   ApiError: class extends Error {},
   api: {
@@ -407,6 +417,27 @@ describe('the vault', () => {
     expect(await unlockVault('after recovery', false)).toBe(true);
   });
 
+  it('gives the recovery code even when the device cannot remember the vault', async () => {
+    await deleteVault();
+    vi.mocked(rememberVaultKey).mockRejectedValueOnce(new Error('full'));
+    expect(await createVault('correct horse', true)).toMatch(/^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
+    expect(vaultRemembered.get()).toBe(false);
+    expect(vaultStatus.get()).toBe('unlocked');
+  });
+
+  it('shows itself gone when it was deleted on another device, once a save is finished', async () => {
+    startVault();
+    const save = async () => {};
+    beforeVaultLock.add(save);
+    try {
+      store.vault.rows.clear();
+      for (const changed of store.vault.listeners) changed();
+      await vi.waitFor(() => expect(vaultStatus.get()).toBe('none'));
+    } finally {
+      beforeVaultLock.delete(save);
+    }
+  });
+
   it('is gone once deleted', async () => {
     add('secret');
     await deleteVault();
@@ -522,9 +553,16 @@ describe('the vault', () => {
       expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).not.toContain('secret');
 
       vi.mocked(forgetVaultKey).mockResolvedValueOnce(false);
-      await deleteLeftKey();
+      vi.mocked(toast.success).mockClear();
+      // The second press, while the first is still trying, does nothing.
+      await Promise.all([deleteLeftKey(), deleteLeftKey()]);
       expect(vaultKeyLeft.get()).toBe(true);
+      expect(toast.error).toHaveBeenCalledTimes(2);
+      expect(toast.success).not.toHaveBeenCalled();
+      vi.mocked(toast.dismiss).mockClear();
       await deleteLeftKey();
+      expect(toast.dismiss).toHaveBeenCalledWith('toast');
+      expect(toast.success).toHaveBeenCalledOnce();
       expect(vaultKeyLeft.get()).toBe(false);
       expect(await unlockVault('correct horse', false)).toBe(true);
     });

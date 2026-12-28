@@ -267,6 +267,7 @@ async function dropVault() {
   clearBiometrics();
   // A key the device fails to delete opens nothing any longer.
   vaultKeyLeft.set(false);
+  refreshStatus();
   await forgotten;
 }
 
@@ -614,11 +615,11 @@ async function restoreKey() {
       ? null
       : await openFromDevice(kept.deviceKey, kept.sealed);
   if (!raw || key) {
-    if (!raw) await forgetVaultKey(id, { remembered: false });
+    if (!raw) await forgetRemembered(id);
     return;
   }
-  // Locked in another tab while this one read the key.
-  if (isMarkedLocked(id)) return;
+  // Locked in another tab while this one read the key, which may be gone already and the mark with it.
+  if ((await loadVaultKey(id))?.sealed !== kept.sealed || isMarkedLocked(id) || key) return;
   await adoptKey(raw, { recoveryKey: kept.vault });
   vaultRemembered.set(true);
 }
@@ -677,7 +678,12 @@ export async function createVault(password: string, remember: boolean) {
   }
   awaitingRow = vaultIdentity(vault);
   await adoptKey(raw, vault);
-  await setRemembered(remember);
+  try {
+    await setRemembered(remember);
+  } catch {
+    // The code must be shown whatever else fails: nothing can make it again.
+    toast.error('Could not remember the vault on this device');
+  }
   return recoveryCode;
 }
 
@@ -750,23 +756,40 @@ export async function lockVault() {
   if (!(await forgotten)) reportKeyLeft();
 }
 
-const reportKeyLeft = () =>
-  toast.error('Could not delete vault key', {
-    // One at a time, however often it fails.
-    id: 'vault-key-left',
+let keyLeftToast: string | number | null = null;
+function dismissKeyLeft() {
+  if (keyLeftToast !== null) toast.dismiss(keyLeftToast);
+  keyLeftToast = null;
+}
+vaultKeyLeft.subscribe(() => {
+  if (!vaultKeyLeft.get()) dismissKeyLeft();
+});
+
+function reportKeyLeft() {
+  // One at a time. A new one each time: a toast leaves once its button is pressed, and a try that
+  // failed at once would change only the one that is leaving.
+  dismissKeyLeft();
+  keyLeftToast = toast.error('Could not delete vault key', {
     description: key
       ? 'It may still be on this device.'
       : 'The vault is locked, but its key may still be on this device.',
     duration: 10_000,
     action: { label: 'Try again', onClick: () => void deleteLeftKey() },
   });
+}
 
+let deletingLeftKey = false;
 /** Tries again to delete a key the device could not delete as the vault locked. */
 export async function deleteLeftKey() {
   const id = userId();
-  if (!id || !vaultKeyLeft.get()) return;
-  if (await forgetRemembered(id)) toast.success('Vault key deleted from this device');
-  else reportKeyLeft();
+  if (!id || !vaultKeyLeft.get() || deletingLeftKey) return;
+  deletingLeftKey = true;
+  try {
+    if (await forgetRemembered(id)) toast.success('Vault key deleted from this device');
+    else reportKeyLeft();
+  } finally {
+    deletingLeftKey = false;
+  }
 }
 
 /**

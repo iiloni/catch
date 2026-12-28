@@ -147,8 +147,8 @@ export async function forgetVaultKey(
   try {
     await remove(userId, REMEMBERED);
   } catch {
-    // Since then remembered again, or locked by another tab, which sees to the key itself.
-    if (mark !== null && lockMark(userId) !== mark) return true;
+    // Since then remembered again, or deleted for a later lock.
+    if (mark !== null && lockMark(userId) === null) return true;
     try {
       gone = (await load(userId, REMEMBERED)) === undefined;
     } catch {
