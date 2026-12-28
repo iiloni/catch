@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { card, createNote, openNote, settledBox, signUp } from './helpers';
+import { card, createNote, openNote, recordFades, settledBox, signUp } from './helpers';
 
 test('a note’s links show under its card, in an overlay and in the open note', async ({ page }) => {
   await signUp(page);
@@ -123,33 +123,13 @@ test('the dock tray fades away and its overlay gathers media above links', async
   const tray = page.locator('button[data-link-underlay].glass-thick');
   await expect(tray).toBeVisible();
   await expect(tray).toHaveCSS('opacity', '1');
-  const fade = await page.evaluate(async () => {
-    const tray = document.querySelector<HTMLButtonElement>(
-      'button[data-link-underlay].glass-thick',
-    );
-    if (!tray) throw new Error('Missing dock tray');
-    const wrapper = tray.parentElement;
-    const samples: Array<{ connected: boolean; opacity: number; wrapperOpacity: string }> = [];
-    tray.click();
-    const start = performance.now();
-    await new Promise<void>((resolve) => {
-      function sample() {
-        samples.push({
-          connected: tray.isConnected,
-          opacity: Number(getComputedStyle(tray).opacity),
-          wrapperOpacity: wrapper ? getComputedStyle(wrapper).opacity : '',
-        });
-        if (performance.now() - start < 600) requestAnimationFrame(sample);
-        else resolve();
-      }
-      requestAnimationFrame(sample);
-    });
-    return samples;
-  });
-  const lastVisible = fade.filter((sample) => sample.connected).at(-1);
-  // The last frame seen before the tray leaves; a busy machine draws the fade in fewer of them.
-  expect(lastVisible?.opacity).toBeLessThan(0.1);
-  expect(lastVisible?.wrapperOpacity).toBe('1');
+  // The button alone fades, and to the end: a fade on what is around it would cut off its glass.
+  await expect(tray.locator('..')).toHaveCSS('opacity', '1');
+  const button = 'button[data-link-underlay].glass-thick';
+  const fades = await recordFades(page, `${button}, :has(> ${button})`);
+  await tray.click();
+  await expect(tray).toHaveCount(0);
+  await expect.poll(fades).toEqual([{ from: 1, to: 0, duration: 180, finished: true }]);
   const overlay = page.locator('[data-link-overlay]');
   await expect(overlay).toHaveAccessibleName('Media · 1');
   const media = overlay.getByRole('region', { name: 'Media', exact: true });

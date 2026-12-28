@@ -27,19 +27,23 @@ test('history buttons follow edits and shortcuts, preserve focus, and reset on r
           const surface = toolbar?.firstElementChild;
           if (!toolbar || !surface) return;
           observer.disconnect();
-          const end = performance.now() + 1000;
+          let still = 0;
           const sample = () => {
             const bounds = toolbar.getBoundingClientRect();
             const rect = surface.getBoundingClientRect();
+            const x = rect.x - bounds.x;
+            const y = rect.y - bounds.y;
+            still = x === samples.at(-1)?.x && y === samples.at(-1)?.y ? still + 1 : 0;
             samples.push({
-              x: rect.x - bounds.x,
-              y: rect.y - bounds.y,
+              x,
+              y,
               overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
             });
-            if (performance.now() < end) requestAnimationFrame(sample);
+            if (still < 10) requestAnimationFrame(sample);
             else resolve(samples);
           };
-          requestAnimationFrame(sample);
+          // At once: this is where it sets off, and a busy machine's next frame may be its last.
+          sample();
         });
         observer.observe(document.body, { childList: true, subtree: true });
       }),

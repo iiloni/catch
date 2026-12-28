@@ -40,12 +40,12 @@ async function upload(page: Page, file = picture) {
 }
 
 /**
- * Records the open note's inline image in every frame, in the opening preview and then in the
- * editor, until the returned function is called. How soon the editor takes over depends on the
- * machine, so only the test can tell when it has seen enough.
+ * Records the open note's inline image in every frame from now on, in the opening preview and then
+ * in the editor. The returned function reads the frames so far: how soon the editor takes over
+ * depends on the machine, so only the test can tell when it has seen enough.
  */
 async function recordInlineImage(page: Page) {
-  const recorder = await page.evaluateHandle((selector) => {
+  const recorded = await page.evaluateHandle((selector) => {
     const frames: {
       height: number;
       width: number;
@@ -55,9 +55,7 @@ async function recordInlineImage(page: Page) {
       naturalWidth: number;
       radius: string;
     }[] = [];
-    let recording = true;
     const sample = () => {
-      if (!recording) return;
       const image = document.querySelector<HTMLImageElement>(selector);
       if (image) {
         const bounds = image.getBoundingClientRect();
@@ -74,14 +72,9 @@ async function recordInlineImage(page: Page) {
       requestAnimationFrame(sample);
     };
     sample();
-    return {
-      stop() {
-        recording = false;
-        return frames;
-      },
-    };
+    return frames;
   }, OPEN_NOTE_IMAGE);
-  return () => recorder.evaluate((recorder) => recorder.stop());
+  return () => recorded.jsonValue();
 }
 
 /**
@@ -190,7 +183,7 @@ test('inline images keep their space when the opening preview becomes the editor
       '8px',
     );
 
-    const stopRecording = await recordInlineImage(page);
+    const recordedFrames = await recordInlineImage(page);
     await card(page, 'Stable inline image').getByRole('button', { name: 'Open note' }).click();
     // For the picture below only: whether the preview came first is in the recorded frames.
     await expect(page.locator(OPEN_NOTE_IMAGE)).toBeVisible();
@@ -202,7 +195,7 @@ test('inline images keep their space when the opening preview becomes the editor
     });
     await expect(page.locator(EDITOR_IMAGE)).toBeVisible();
     await settledBox(page.locator(EDITOR_IMAGE));
-    // The original then takes the thumbnail's place, which must not move anything either.
+    const frames = await recordedFrames();
     releaseOriginal();
     await expect
       .poll(() =>
@@ -210,10 +203,13 @@ test('inline images keep their space when the opening preview becomes the editor
       )
       .toBe(800);
     await settledBox(page.locator(EDITOR_IMAGE));
-    const frames = await stopRecording();
+    // The original takes the thumbnail's place without moving or blanking the image either. The
+    // thumbnail stays on screen meanwhile, though `complete` is false until the original is there.
+    const replacing = (await recordedFrames()).slice(frames.length);
+    expect(replacing.every((frame) => frame.naturalWidth > 0)).toBe(true);
     expect(frames.some((frame) => !frame.editor)).toBe(true);
     expect(frames.some((frame) => frame.editor)).toBe(true);
-    for (const frame of frames) {
+    for (const frame of [...frames, ...replacing]) {
       expect(frame.decoding).toBe('sync');
       expect(frame.radius).toBe('8px');
       expect(frame.height).toBeGreaterThan(0);
