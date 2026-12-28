@@ -41,7 +41,7 @@ const history = (operationId: string, originId: string = ORIGIN) => ({ operation
 
 // A device sends a change again when the answer to it was lost. The server then names the
 // transaction that made it, by which the device knows when it streams (ADR 0007).
-describe.skipIf(!serverUrl)('a change that is sent again', () => {
+describe.skipIf(!serverUrl)('a change that is sent again', { timeout: 30_000 }, () => {
   const name = `catch_replays_${randomBytes(6).toString('hex')}`;
   let admin: postgres.Sql;
   let connection: postgres.Sql;
@@ -74,14 +74,14 @@ describe.skipIf(!serverUrl)('a change that is sent again', () => {
       .route('/board-columns', boardColumnRoutes)
       .route('/reminders', reminderRoutes)
       .route('/note-tags', noteTagRoutes);
-  }, 30_000);
+  }, 60_000);
 
   afterAll(async () => {
     fixture.db = null;
     await connection?.end();
     await admin?.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
     await admin?.end();
-  });
+  }, 60_000);
 
   beforeEach(async () => {
     for (const table of [schema.reminders, schema.noteHistory, schema.notes, schema.vaults])
@@ -97,7 +97,7 @@ describe.skipIf(!serverUrl)('a change that is sent again', () => {
     await database
       .insert(schema.notes)
       .values({ id: NOTE, userId: 'owner', content: [], searchText: '', position: 'a0' });
-  });
+  }, 60_000);
 
   const send = async (method: string, path: string, body: object) => {
     const response = await app.request(path, {

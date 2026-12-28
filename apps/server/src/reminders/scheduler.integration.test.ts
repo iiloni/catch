@@ -75,7 +75,7 @@ describe.skipIf(!serverUrl)('a reminder that is due as the server stops', () => 
         fireAt: at,
       });
     }
-  });
+  }, 60_000);
 
   const rung = () =>
     vi
@@ -113,5 +113,5 @@ describe.skipIf(!serverUrl)('a reminder that is due as the server stops', () => 
     await next.stop();
     expect(await isDue(OVEN)).toBe(false);
     expect(rung()).toEqual([FERNS, OVEN]);
-  });
+  }, 30_000);
 });

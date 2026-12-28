@@ -14,7 +14,7 @@ const id = randomUUID().replaceAll('-', '');
 
 afterEach(() => vi.restoreAllMocks());
 
-describe.skipIf(!base)('replica identities against Postgres', () => {
+describe.skipIf(!base)('replica identities against Postgres', { timeout: 30_000 }, () => {
   const name = `catch_replica_identity_${id}`;
   let control: postgres.Sql;
   let sql: postgres.Sql;

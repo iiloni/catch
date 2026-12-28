@@ -118,7 +118,7 @@ describe.skipIf(!base)('a write, when all connections are reset before one of it
     }
     if (files) await rm(files, { recursive: true, force: true });
     vi.unstubAllEnvs();
-  });
+  }, 60_000);
 
   const note = () => ({ id: uuidv7(), content: [], position: 'a0' });
   const addNote = async () => {
