@@ -4,6 +4,7 @@ import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { scheduledFullRuns, taggedSquash } from './change-scope.ts';
 import { prReader, requiredJobs, reusableMainRun } from './pr-ci-reuse.ts';
 
 const runsSchema = z.object({
@@ -16,17 +17,24 @@ const runsSchema = z.object({
       event: z.string(),
       status: z.string(),
       conclusion: z.string().nullable(),
+      run_attempt: z.number().int().positive(),
       html_url: z.url(),
     }),
   ),
 });
 const jobsSchema = z.object({
   jobs: z.array(
-    z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() }),
+    z.object({
+      name: z.string(),
+      status: z.string(),
+      conclusion: z.string().nullable(),
+      run_attempt: z.number().int().positive(),
+    }),
   ),
 });
-
 type ReadJobs = (runId: number) => Promise<unknown>;
+/** GitHub's word for where `head` is from `base`, such as `ahead`. */
+type Compare = (base: string, head: string) => Promise<string>;
 
 function matchingRuns(sha: string, input: unknown) {
   return runsSchema
@@ -35,18 +43,24 @@ function matchingRuns(sha: string, input: unknown) {
       (run) =>
         run.head_sha === sha &&
         run.path === '.github/workflows/ci.yml' &&
-        ((run.event === 'push' && run.head_branch === 'main') || run.event === 'workflow_dispatch'),
+        ((['push', 'schedule'].includes(run.event) && run.head_branch === 'main') ||
+          run.event === 'workflow_dispatch'),
     )
     .sort((a, b) => b.id - a.id);
 }
 
 /** Skipped jobs in a duplicate CI request are not themselves proof the commit passed. */
-export async function passedCi(sha: string, input: unknown, readJobs: ReadJobs) {
+export async function passedCi(
+  sha: string,
+  input: unknown,
+  readJobs: ReadJobs,
+  required: readonly string[] = requiredJobs,
+) {
   for (const run of matchingRuns(sha, input)) {
     if (run.status !== 'completed' || run.conclusion !== 'success') continue;
     const { jobs } = jobsSchema.parse(await readJobs(run.id));
     if (
-      requiredJobs.every((name) =>
+      required.every((name) =>
         jobs.some(
           (job) => job.name === name && job.status === 'completed' && job.conclusion === 'success',
         ),
@@ -57,18 +71,44 @@ export async function passedCi(sha: string, input: unknown, readJobs: ReadJobs) 
   return null;
 }
 
-/** A queued duplicate must not silently retry a failed suite. Reruns remain explicit. */
+/**
+ * Whether an unfinished run can only fail, which can be long before it ends: failures are repeated
+ * in the same run. Any job counts, since a required one may only report the others' results. A
+ * cancelled job counts too. A skipped one does not, just as it does not fail a finished run: what
+ * made GitHub skip it counts if it failed, and otherwise the scope left it out.
+ */
+async function alreadyFailed(run: { id: number; run_attempt: number }, readJobs: ReadJobs) {
+  const { jobs } = jobsSchema.parse(await readJobs(run.id));
+  return jobs.some(
+    (job) =>
+      // A rerun also lists the failures that it repeats, under the earlier attempt.
+      job.run_attempt === run.run_attempt &&
+      job.status === 'completed' &&
+      !['success', 'skipped'].includes(job.conclusion ?? ''),
+  );
+}
+
+/**
+ * A queued duplicate must not silently retry a failed suite. Reruns remain explicit. No other run
+ * can still be going here: the workflow's concurrency group runs one at a time for each commit.
+ */
 export async function ciToReuse(
   sha: string,
   input: unknown,
   readJobs: ReadJobs,
   runId: number,
   attempt: number,
+  scheduled = false,
 ) {
   const passed = await passedCi(sha, input, readJobs);
   if (passed) return passed;
   const failed = matchingRuns(sha, input).find(
-    (run) => run.id !== runId && run.status === 'completed' && run.conclusion !== 'success',
+    (run) =>
+      run.id !== runId &&
+      run.status === 'completed' &&
+      run.conclusion !== 'success' &&
+      // With a scheduled full run, a push was only checked. That says nothing about the suite.
+      !(scheduled && run.event === 'push'),
   );
   if (failed && attempt === 1) {
     throw new Error(
@@ -78,14 +118,85 @@ export async function ciToReuse(
   return null;
 }
 
+/**
+ * The full runs on `main` that failed, whatever started them, until that commit or a later one
+ * passes in full. A failed run that is being repeated still counts as failed, and so does one that
+ * has not ended yet but in which a job failed.
+ */
+export async function standingFailures(
+  input: unknown,
+  readJobs: ReadJobs,
+  compare: Compare,
+  required: readonly string[] = requiredJobs,
+) {
+  const runs = runsSchema
+    .parse(input)
+    .workflow_runs.filter(
+      (run) =>
+        run.path === '.github/workflows/ci.yml' &&
+        ((run.event === 'schedule' && run.head_branch === 'main') ||
+          run.event === 'workflow_dispatch'),
+    )
+    .sort((a, b) => b.id - a.id);
+
+  // Anyone can start CI on a branch. Only a commit that `main` contains says something about it.
+  const onMain = async ({ event, head_sha }: (typeof runs)[number]) =>
+    event === 'schedule' || ['identical', 'behind'].includes(await compare('main', head_sha));
+
+  async function passedSince(failed: string) {
+    const seen = new Set<string>();
+    let later = true;
+    for (const run of runs) {
+      const { head_sha: commit, event } = run;
+      if (run.status !== 'completed' || run.conclusion !== 'success' || seen.has(commit)) continue;
+      if (commit !== failed) {
+        // Scheduled runs only ever move forward on `main`, so once one is not later, neither
+        // are those before it.
+        if (event === 'schedule' && !later) continue;
+        const ahead = (await compare(failed, commit)) === 'ahead';
+        if (event === 'schedule') later = ahead;
+        if (!ahead || !(await onMain(run))) continue;
+      }
+      seen.add(commit);
+      if (await passedCi(commit, input, readJobs, required)) return true;
+    }
+    return false;
+  }
+
+  const standing: typeof runs = [];
+  const commits = new Set<string>();
+  for (const run of runs) {
+    const green = run.status === 'completed' && run.conclusion === 'success';
+    if (green || commits.has(run.head_sha) || !(await onMain(run))) continue;
+    const first = run.status !== 'completed' && run.run_attempt === 1;
+    if (first && !(await alreadyFailed(run, readJobs))) continue;
+    commits.add(run.head_sha);
+    if (!(await passedSince(run.head_sha))) standing.push(run);
+  }
+  return standing;
+}
+
+/** Fails unless the release's own commit could clear every standing failure. */
+export async function requireFixOf(
+  failures: { head_sha: string; html_url: string }[],
+  sha: string,
+  compare: Compare,
+) {
+  for (const { head_sha, html_url } of failures) {
+    if (head_sha === sha || (await compare(head_sha, sha)) === 'ahead') continue;
+    throw new Error(
+      `The last full run on main failed, so nothing older can be released: ${html_url}. Release that commit or a later one, or wait until main passes in full.`,
+    );
+  }
+}
+
 /** Observe existing CI, or request it for a tagged commit a batch push never tested. */
 export async function waitForCi(
   shaInput: unknown,
   options: {
     runs: () => Promise<unknown>;
     jobs: ReadJobs;
-    /** The PR run that passed full CI on this commit's base and tree, if there is one. */
-    verifyPr?: () => Promise<string | null>;
+    verifyPr?: (sha: string) => Promise<string | null>;
     start?: () => Promise<unknown>;
     now?: () => number;
     sleep?: (ms: number) => Promise<unknown>;
@@ -101,34 +212,52 @@ export async function waitForCi(
   const startedAt = now();
   const deadline = startedAt + (options.timeoutMs ?? 30 * 60_000);
   let requested = false;
+  let nextLook = startedAt;
   while (now() < deadline) {
     const input = await options.runs();
     const passed = await passedCi(sha, input, options.jobs);
     if (passed) return passed;
     const runs = matchingRuns(sha, input);
-    const finished = runs.length > 0 && runs.every((run) => run.status === 'completed');
-    // Neither a PR's result nor a new request may stand in for CI that failed on the commit.
-    const failed = finished && runs.find((run) => run.conclusion !== 'success');
-    if (failed) {
+    const active = runs.filter((run) => run.status !== 'completed');
+    const finished = runs.length > 0 && !active.length;
+    // Wait for active runs, as long as one of them can still pass. Asking about that once a
+    // minute is enough, since every look is a request.
+    if (active.length && now() >= nextLook) {
+      nextLook = now() + 60_000;
+      let hopeless = true;
+      try {
+        for (const run of active) hopeless &&= await alreadyFailed(run, options.jobs);
+      } catch (error) {
+        // This only tells of a failure sooner. A pass still needs the run to end and be read.
+        hopeless = false;
+        console.log(`Could not read the jobs of a running CI run. Still waiting. ${error}`);
+      }
+      if (hopeless) {
+        throw new Error(
+          `CI did not pass for ${sha}. Fix it, or rerun CI once this run has ended: ${active[0].html_url}`,
+        );
+      }
+    }
+    // Never mask a failed suite with PR evidence.
+    const failed = runs.find((run) => run.conclusion !== 'success');
+    if (finished && failed) {
       throw new Error(`CI did not pass for ${sha}. Fix or rerun CI: ${failed.html_url}`);
     }
-    // Allow the push event to create its CI run before looking elsewhere.
+    // Give push CI a chance to appear before checking PR evidence or dispatching.
     const unseen = !runs.length && now() - startedAt >= 60_000;
-    // Exempt pushes and verified PR trees are green with skipped jobs. That proves nothing by
-    // itself: the PR's own full run must be verified, or the commit tested on the release tag.
     if (!requested && (finished || unseen)) {
-      const verified = await options.verifyPr?.().catch((error: unknown) => {
+      try {
+        const verified = await options.verifyPr?.(sha);
+        if (verified) return verified;
+      } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        console.log(`Could not verify the PR's CI: ${reason.replace(/\s+/g, ' ')}`);
-        return null;
-      });
-      if (verified) return verified;
-      if (options.start) {
-        await options.start();
-        requested = true;
-      } else if (finished) {
-        throw new Error(`CI did not pass for ${sha}. Fix or rerun CI: ${runs[0].html_url}`);
+        console.log(
+          `Could not verify PR validation. Full CI is required. ${reason.replace(/\s+/g, ' ')}`,
+        );
       }
+      if (!options.start) throw new Error(`CI did not pass for ${sha}. Fix or rerun CI.`);
+      await options.start();
+      requested = true;
     }
     await sleep(Math.max(0, Math.min(15_000, deadline - now())));
   }
@@ -146,6 +275,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       .regex(/^[a-f0-9]{40}$/)
       .parse(process.env.GITHUB_SHA);
     const run = promisify(execFile);
+    const scheduled = scheduledFullRuns();
     const read = async (endpoint: string) => {
       const { stdout } = await run(
         'gh',
@@ -170,6 +300,36 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         ),
       }),
     };
+    const compare: Compare = async (base, head) => {
+      try {
+        const { stdout } = await run(
+          'gh',
+          ['api', `repos/${repository}/compare/${base}...${head}?per_page=1`],
+          { timeout: 30_000, maxBuffer: 10 * 1024 * 1024 },
+        );
+        return z.object({ status: z.string() }).parse(JSON.parse(stdout)).status;
+      } catch (error) {
+        // The commit of a manual run can be gone with its branch. One on `main` never is.
+        if (/HTTP 404/.test(String(error))) return 'missing';
+        throw error;
+      }
+    };
+    const failures = async () => {
+      if (!scheduled) return [];
+      const since = new Date(Date.now() - 30 * 24 * 60 * 60_000).toISOString().slice(0, 10);
+      const pages = await Promise.all(
+        ['schedule', 'workflow_dispatch'].map(async (event) => {
+          const found = await read(
+            `actions/workflows/ci.yml/runs?event=${event}&created=%3E%3D${since}&per_page=100`,
+          );
+          const runs = found.flatMap((page) => runsSchema.parse(page).workflow_runs);
+          const { total_count } = z.object({ total_count: z.number() }).parse(found[0]);
+          if (runs.length < total_count) throw new Error(`GitHub left out some ${event} runs.`);
+          return runs;
+        }),
+      );
+      return standingFailures({ workflow_runs: pages.flat() }, options.jobs, compare);
+    };
     let url: string | null;
     if (process.argv[2] === 'check') {
       url = await ciToReuse(
@@ -178,6 +338,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         options.jobs,
         Number(process.env.GITHUB_RUN_ID ?? 0),
         Number(process.env.GITHUB_RUN_ATTEMPT ?? 1),
+        scheduled,
       );
       if (process.env.GITHUB_OUTPUT) {
         appendFileSync(process.env.GITHUB_OUTPUT, `run_checks=${!url}\n`);
@@ -187,24 +348,42 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         .string()
         .regex(/^v\d+\.\d+\.\d+(?:-preview)?$/)
         .parse(process.env.GITHUB_REF_NAME);
+      const minutes = z.coerce
+        .number()
+        .int()
+        .positive()
+        .parse(process.env.CI_WAIT_MINUTES || 30);
+      const before = await failures();
+      await requireFixOf(before, sha, compare);
       console.log(`Waiting for CI on ${sha}.`);
       url = await waitForCi(sha, {
         ...options,
-        verifyPr: async () => {
-          const git = async (...args: string[]) => (await run('git', args)).stdout.trim();
-          // A tag names no base. Only a commit with one parent, as a squash has, gives it.
-          const [head, parent, other] = (await git('rev-list', '--parents', '-1', 'HEAD')).split(
-            ' ',
+        timeoutMs: minutes * 60_000,
+        verifyPr: async (commit) => {
+          if (before.length) {
+            console.log('The last full run on main failed, so this commit needs its own full run.');
+            return null;
+          }
+          const squash = taggedSquash(commit);
+          if (!squash) return null;
+          const { parent, tree, expected } = squash;
+          const source = await reusableMainRun(
+            commit,
+            parent,
+            tree,
+            // With a scheduled full run, the commit before this one may only have been checked.
+            // A PR that needed part of the suite then says too little about both together.
+            scheduled ? 'full' : expected,
+            prReader(repository),
           );
-          if (head !== sha || !parent || other) return null;
-          const tree = await git('rev-parse', 'HEAD^{tree}');
-          // A scoped PR left some tests out because its diff could not affect them. Nothing
-          // says they pass on its base, so a release accepts only a full run.
-          const source = await reusableMainRun(sha, parent, tree, 'full', prReader(repository));
-          return source === null ? null : `https://github.com/${repository}/actions/runs/${source}`;
+          if (!source) return null;
+          console.log(
+            `Verified PR validation for tree ${tree} on ${parent} (required scope: ${scheduled ? 'full' : expected}).`,
+          );
+          return `${process.env.GITHUB_SERVER_URL}/${repository}/actions/runs/${source}`;
         },
         start: async () => {
-          console.log(`No full CI for this code; requesting it on ${tag}.`);
+          console.log(`No verified CI; requesting it on ${tag}.`);
           await run(
             'gh',
             [
@@ -219,12 +398,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           );
         },
       });
+      // Also stops for a full run that failed while this one waited.
+      const [failure] = await failures();
+      if (failure) {
+        throw new Error(
+          `The last full run on main failed, so nothing can be released: ${failure.html_url}`,
+        );
+      }
     }
     console.log(url ? `Reusing successful CI: ${url}` : 'This commit needs checks and E2E.');
     if (url && process.env.GITHUB_STEP_SUMMARY) {
       appendFileSync(
         process.env.GITHUB_STEP_SUMMARY,
-        `Reused [successful CI](${url}) for \`${sha}\`. No duplicate checks or E2E were started.\n`,
+        `Verified [successful CI](${url}) for \`${sha}\`.\n`,
       );
     }
   } catch (error) {

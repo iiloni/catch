@@ -26,8 +26,9 @@ paths:
    the server has leaves the outbox at once, and is kept beside it and shown, but never sent again,
    until its rows are saved on the device (`lib/takenWrites.ts`).
    Every transaction on the outbox's IndexedDB, a read too, is committed as it is made (`commitNow` in
-   `lib/localStore.ts`), or a reload just after a change could lose it (ADR 0007). One that writes
-   after a read is committed in that read's `onsuccess`, since nothing can be added after a commit.
+   `lib/localStore.ts`), or a reload just after a change could lose it (ADR 0007), in another tab too.
+   So none may write what depends on its own read. Tabs share the record of a taken write: once it is
+   stored, change it only through `revise`, which reads and writes apart, under a Web Lock.
 4. IDs are UUIDv7 and are generated **on the client** so notes can be created offline.
 5. Note content is BlockNote JSON (`blocks`). The server derives `searchText` from it on
    write; Markdown only appears at import and export boundaries.
