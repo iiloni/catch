@@ -1,4 +1,11 @@
-import type { Attachment, Note, NoteTags, Reminder, Tag } from '@catch/shared';
+import {
+  API_PROTOCOL_VERSION,
+  type Attachment,
+  type Note,
+  type NoteTags,
+  type Reminder,
+  type Tag,
+} from '@catch/shared';
 import type { PendingMutation } from '@tanstack/react-db';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,21 +19,25 @@ const mocks = vi.hoisted(() => ({
   /** Every request, by the name of the API's function. */
   request: vi.fn<(name: string, ...args: unknown[]) => Promise<unknown>>(),
   forget: vi.fn(async (_id: string) => {}),
+  /** Who is signed in. */
+  user: 'user-1',
+  /** The device's database, by default none. */
+  database: null as object | null,
 }));
 
 vi.mock('sonner', () => ({ toast: { error: mocks.toast } }));
 vi.mock('./serverUrl', () => ({ getServerUrl: () => 'https://catch.example' }));
 vi.mock('./auth', () => ({
   getAuthToken: () => 'token',
-  getSignedInUser: () => ({ id: USER }),
-  resolveSignedInUser: async () => ({ id: USER, name: 'Ada', email: 'ada@example.com' }),
+  getSignedInUser: () => ({ id: mocks.user }),
+  resolveSignedInUser: async () => ({ id: mocks.user, name: 'Ada', email: 'ada@example.com' }),
   removedKey: (userId: string) => `removed:${userId}`,
 }));
 vi.mock('./shapeFetch', () => ({ shapeFetch: () => new Promise<Response>(() => {}) }));
 vi.mock('./noteHistory', () => ({ startHistory: async () => {} }));
 vi.mock('./localStore', async (original) => ({
   ...(await original<typeof import('./localStore')>()),
-  openLocalDatabase: async () => null,
+  openLocalDatabase: async () => mocks.database,
 }));
 vi.mock('@tanstack/offline-transactions', async (original) => {
   const module = await original<typeof import('@tanstack/offline-transactions')>();
@@ -59,6 +70,10 @@ let collections: typeof import('./collections');
 let status: typeof import('./syncStatus');
 let discardBlocked: typeof import('./discardBlocked').discardBlocked;
 let isLeader = true;
+/** What is answered when the device asks whether the server is there. */
+const isThere = async () =>
+  new Response(JSON.stringify({ min: API_PROTOCOL_VERSION, max: API_PROTOCOL_VERSION }));
+const check = vi.fn<() => Promise<Response>>();
 
 /** Opens the app, as a page that loads does. */
 async function load() {
@@ -72,6 +87,8 @@ async function load() {
 
 beforeEach(async () => {
   isLeader = true;
+  check.mockReset().mockImplementation(isThere);
+  vi.stubGlobal('fetch', () => check());
   vi.stubGlobal('indexedDB', new IDBFactory());
   // Each page has the outbox at once: those before it are gone as far as the lock is concerned.
   Object.defineProperty(navigator, 'locks', {
@@ -91,6 +108,8 @@ beforeEach(async () => {
   mocks.request.mockReset().mockResolvedValue({ txid: null });
   mocks.toast.mockReset();
   mocks.forget.mockClear();
+  mocks.database = null;
+  mocks.user = USER;
   await load();
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -181,6 +200,15 @@ const names = () => [...collections.tagsCollection.values()].map(({ name }) => n
 const sent = () => mocks.request.mock.calls.map(([name]) => name);
 const blocked = () => status.getSyncStatus().blocked;
 const stored = async () => (await import('./localStore')).createOutboxStorage(USER).keys();
+/** The queued writes that the device has as discarded. */
+async function marked() {
+  const outbox = (await import('./localStore')).createOutboxStorage(USER);
+  const values = await Promise.all((await outbox.keys()).map((key) => outbox.get(key)));
+  return values.flatMap((value) => {
+    const { id, metadata } = JSON.parse(value ?? '{}');
+    return metadata?.discarded ? [id] : [];
+  });
+}
 const isBlocked = () => vi.waitFor(() => expect(blocked()).not.toBeNull());
 const isDone = () =>
   vi.waitFor(async () => {
@@ -244,6 +272,52 @@ describe('a change that something in front of the server refuses', () => {
     expect(mocks.toast).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['nothing answers', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['a sign-in page answers', async () => new Response('<h1>Welcome to the hotel</h1>')],
+    ['a sign-in page refuses', async () => new Response('<h1>Welcome</h1>', { status: 403 })],
+    ['a proxy answers for it', async () => new Response('404 page not found', { status: 404 })],
+  ])('is offline, and never blocked, while the server is not there (%s)', async (_, answers) => {
+    check.mockImplementation(answers);
+    const seen: unknown[] = [];
+    status.subscribeToSyncStatus(() => seen.push(blocked()));
+    mocks.request.mockRejectedValue(await answer(404, { refused: false }));
+    createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    await vi.waitFor(() => expect(status.getSyncStatus().offline).toBe(true));
+    retry();
+    await vi.waitFor(() => expect(sent()).toHaveLength(2));
+    await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(2));
+    expect(seen.filter(Boolean)).toEqual([]);
+    expect(await stored()).toHaveLength(2);
+    expect(names()).toEqual(['Garden', 'Kitchen']);
+
+    // The same refusal by a firewall, in front of a server that is there.
+    check.mockImplementation(isThere);
+    retry();
+    await isBlocked();
+    expect(blocked()?.label).toBe('Tag “Kitchen”');
+    expect(status.getSyncStatus().offline).toBe(false);
+    for (const [, body] of mocks.request.mock.calls) expect(body).toMatchObject({ id: first });
+  });
+
+  it('is asked about once for each try that was refused', async () => {
+    mocks.request.mockRejectedValue(await answer(403, { refused: false }));
+    createTag(first, 'Kitchen');
+    await isBlocked();
+    for (const tries of [2, 3]) {
+      retry();
+      await vi.waitFor(() => expect(sent()).toHaveLength(tries));
+      await vi.waitFor(() => expect(check).toHaveBeenCalledTimes(tries));
+    }
+    // The server's own refusal says that it is there.
+    check.mockClear();
+    mocks.request.mockReset().mockRejectedValueOnce(await answer(400, { refused: true }));
+    retry();
+    await isDone();
+    expect(check).not.toHaveBeenCalled();
+  });
+
   it('is still dropped when the server itself refuses it, which says why', async () => {
     mocks.request.mockRejectedValueOnce(await answer(413, { refused: true }));
     createTag(first, 'Kitchen');
@@ -276,6 +350,18 @@ describe('a change that something in front of the server refuses', () => {
     expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('A change could not be saved', {
       description: 'Something between this device and your server refused it.',
     });
+  });
+
+  it('is not said to be refused in such a tab when the server is not there', async () => {
+    isLeader = false;
+    await load();
+    check.mockImplementation(async () => new Response('<h1>Welcome</h1>'));
+    mocks.request.mockRejectedValue(await answer(403, { refused: false }));
+    await expect(createTag(first, 'Kitchen').isPersisted.promise).rejects.toThrow();
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('A change could not be saved', {
+      description: 'Catch is open in another tab, and only that tab can save changes offline.',
+    });
+    expect(status.getSyncStatus().offline).toBe(true);
   });
 
   it('is kept if it is a version of a note, which only the server itself can turn down', async () => {
@@ -379,6 +465,7 @@ describe('discarding a blocked change', () => {
     retry();
     await vi.waitFor(() => expect(sent()).toHaveLength(1));
     const discarding = discard();
+    await vi.waitFor(async () => expect(await marked()).toHaveLength(1));
     const { IDBObjectStore } = await import('fake-indexeddb');
     const full = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementationOnce(() => {
       full.mockRestore();
@@ -699,6 +786,422 @@ describe('discarding a blocked change', () => {
       expect(mocks.toast).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('a discard', () => {
+  /** Has the next try end in this way, and all after it. */
+  async function fail(how: () => Promise<unknown>) {
+    const tries = sent().length;
+    mocks.request.mockImplementation(how);
+    retry();
+    await vi.waitFor(() => expect(sent().length).toBeGreaterThan(tries));
+  }
+  /** A try that gets no answer until it is given one. */
+  async function hold() {
+    const answered = Promise.withResolvers<unknown>();
+    const tries = sent().length;
+    mocks.request.mockReturnValueOnce(answered.promise);
+    retry();
+    await vi.waitFor(() => expect(sent()).toHaveLength(tries + 1));
+    return answered;
+  }
+  const goOffline = () => vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  afterEach(() => void vi.restoreAllMocks());
+
+  it.each([
+    ['is lost', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['finds the server down', async () => Promise.reject(await answer(503, { refused: true }))],
+    ['asks to sign in', async () => Promise.reject(await answer(401, { refused: true }))],
+  ])('holds when the try before it %s', async (_, how) => {
+    await block('createTag');
+    const { id } = createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    await isBlocked();
+    await fail(how);
+    await vi.waitFor(() => expect(blocked()).toBeNull());
+    mocks.request.mockClear();
+    await expect(discardBlocked(id)).resolves.toBe('discarded');
+    await vi.waitFor(() => expect(names()).toEqual(['Garden']));
+    await vi.waitFor(async () => expect(await stored()).toHaveLength(1));
+    for (const [, body] of mocks.request.mock.calls) expect(body).toMatchObject({ id: second });
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+    retry();
+    await isDone();
+    expect(mocks.request.mock.calls).toEqual([
+      ['createTag', expect.objectContaining({ id: second })],
+    ]);
+  });
+
+  it('holds offline, where only the discarded change leaves', async () => {
+    await block('createTag');
+    const { id } = createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    createTag(third, 'Attic');
+    await isBlocked();
+    goOffline();
+    mocks.request.mockClear();
+    await expect(discardBlocked(id)).resolves.toBe('discarded');
+    await vi.waitFor(() => expect(names()).toEqual(['Attic', 'Garden']));
+    await vi.waitFor(async () => expect(await stored()).toHaveLength(2));
+    expect(status.getSyncStatus().pending).toBe(2);
+    expect(mocks.request).not.toHaveBeenCalled();
+
+    await load();
+    expect(names()).toEqual(['Attic', 'Garden']);
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it.each(['online', 'offline'])('holds after a reload (%s)', async (connection) => {
+    await block('createTag');
+    const { id } = createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    await isBlocked();
+    await hold();
+    const discarding = vi.fn();
+    void discardBlocked(id).then(discarding, discarding);
+    await vi.waitFor(async () => expect(await marked()).toEqual([id]));
+    // The page closes before the try under way has ended.
+    expect(discarding).not.toHaveBeenCalled();
+    if (connection === 'offline') goOffline();
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+    await load();
+    await vi.waitFor(() => expect(names()).not.toContain('Kitchen'));
+    if (connection === 'offline') {
+      await vi.waitFor(async () => expect(await stored()).toHaveLength(1));
+      expect(names()).toEqual(['Garden']);
+      expect(mocks.request).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+      retry();
+    }
+    await isDone();
+    expect(mocks.request.mock.calls).toEqual([
+      ['createTag', expect.objectContaining({ id: second })],
+    ]);
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it('is of its account alone, and goes with it at a sign-out', async () => {
+    await block('createTag');
+    const { id } = createTag(first, 'Kitchen');
+    await isBlocked();
+    await hold();
+    void discardBlocked(id).catch(() => {});
+    await vi.waitFor(async () => expect(await marked()).toEqual([id]));
+    await block('createTag');
+
+    mocks.user = 'user-2';
+    await load();
+    write(() => collections.tagsCollection.insert({ ...tag(first, 'Kitchen'), userId: 'user-2' }));
+    await isBlocked();
+    expect(names()).toEqual(['Kitchen']);
+    expect(await marked()).toEqual([id]);
+
+    // The first account signs out, and in again.
+    const { deleteOutbox } = await import('./localStore');
+    deleteOutbox(USER);
+    mocks.user = USER;
+    await load();
+    expect(await stored()).toEqual([]);
+    createTag(first, 'Kitchen');
+    await isBlocked();
+    expect(names()).toEqual(['Kitchen']);
+  });
+
+  it('holds in the tab that takes the outbox over', async () => {
+    await block('createTag');
+    const { id } = createTag(first, 'Kitchen');
+    await isBlocked();
+    await hold();
+    void discardBlocked(id).catch(() => {});
+    await vi.waitFor(async () => expect(await marked()).toEqual([id]));
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+    // A tab that was open all along without the outbox, and has it now.
+    let lead = (_lock: object) => {};
+    const { locks } = navigator;
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        ...locks,
+        request: (
+          name: string,
+          options: { ifAvailable?: boolean },
+          run: (lock: unknown) => unknown,
+        ) =>
+          name.startsWith('catch-outbox-')
+            ? options.ifAvailable && !isLeader
+              ? Promise.resolve(run(null))
+              : options.ifAvailable
+                ? Promise.resolve(run({}))
+                : new Promise((resolve) => {
+                    lead = (lock) => resolve(run(lock));
+                  })
+            : Promise.resolve(run({})),
+      },
+    });
+    isLeader = false;
+    await load();
+    expect(status.getSyncStatus().sharedTab).toBe(true);
+    await expect(discardBlocked(id)).rejects.toThrow();
+    isLeader = true;
+    lead({});
+    // Something to write ends its wait for the other tab.
+    createTag(second, 'Garden');
+    await isDone();
+    expect(mocks.request.mock.calls).toEqual([
+      ['createTag', expect.objectContaining({ id: second })],
+    ]);
+  });
+
+  it('says so when the change got through first, and leaves the next', async () => {
+    await block('createTag');
+    const { id } = createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    await isBlocked();
+    const trying = await hold();
+    const discarding = discardBlocked(id);
+    await vi.waitFor(async () => expect(await marked()).toEqual([id]));
+    trying.resolve({ txid: null });
+    await expect(discarding).resolves.toBe('saved');
+    // The next is refused now, and nobody gave up on that one.
+    await vi.waitFor(() => expect(blocked()?.label).toBe('Tag “Garden”'));
+    expect(await stored()).toHaveLength(1);
+    expect(await marked()).toEqual([]);
+    await expect(discardBlocked(id)).resolves.toBe('saved');
+    expect(await stored()).toHaveLength(1);
+  });
+
+  it('is one however often it is asked for', async () => {
+    await block('createTag');
+    const { id } = createTag(first, 'Kitchen');
+    createTag(second, 'Garden');
+    await isBlocked();
+    const trying = await hold();
+    const discarding = discardBlocked(id);
+    await vi.waitFor(async () => expect(await marked()).toEqual([id]));
+    // The device cannot store it once more, but it has the first.
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    const again = discardBlocked(id);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    vi.restoreAllMocks();
+    expect(await marked()).toEqual([id]);
+    trying.reject(await answer(403, { refused: false }));
+    await expect(Promise.all([discarding, again])).resolves.toEqual(['discarded', 'discarded']);
+  });
+
+  it('leaves no trace on a change that was saved first, though the device keeps that', async () => {
+    await block('createNote');
+    const { id } = write(() => collections.notesCollection.insert(note(first)));
+    write(() =>
+      collections.notesCollection.update(first, (draft) => {
+        draft.isPinned = true;
+      }),
+    );
+    await isBlocked();
+    const trying = await hold();
+    const discarding = discardBlocked(id);
+    await vi.waitFor(async () => expect(await marked()).toEqual([id]));
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.request.mockImplementation(() => Promise.reject(new TypeError('Failed to fetch')));
+    trying.resolve({ txid: null });
+    await expect(discarding).resolves.toBe('saved');
+    await vi.waitFor(async () => expect(await marked()).toEqual([]));
+    vi.restoreAllMocks();
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+    await load();
+    await isDone();
+    // The next page cannot know, but the server takes a note again, and what came after it is kept.
+    expect(sent()).toEqual(['createNote', 'updateNote']);
+  });
+
+  it('fails if the note of a file cannot be stored without it, and works later', async () => {
+    const { fileBlock } = await import('./attachments');
+    const row = file(third, first);
+    const content = [...text('Milk'), { ...fileBlock(row), id: 'f' }] as Note['content'];
+    sync(collections.notesCollection, { ...note(first), content } as Note);
+    await block('uploadAttachment');
+    const { id } = write(() => collections.attachmentsCollection.insert(row));
+    await isBlocked();
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    const { put } = IDBObjectStore.prototype;
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: InstanceType<typeof IDBObjectStore>,
+      ...args
+    ) {
+      if (args[1] === `tx:${id}`) return put.apply(this, args);
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    await expect(discardBlocked(id)).rejects.toThrow('could not be taken out');
+    // It stays, as its user is told.
+    expect(await marked()).toEqual([]);
+    expect(blocked()?.label).toBe('File “receipt.pdf”');
+    vi.restoreAllMocks();
+    await expect(discardBlocked(id)).resolves.toBe('discarded');
+    await isDone();
+    expect(JSON.stringify(mocks.request.mock.calls.at(-1))).not.toContain('receipt.pdf');
+  });
+
+  it('does not say that a change was saved which the server then refused', async () => {
+    await block('createTag');
+    const { id } = createTag(first, 'Kitchen');
+    await isBlocked();
+    mocks.request.mockReset().mockRejectedValue(await answer(400, { refused: true }));
+    retry();
+    await isDone();
+    await expect(discardBlocked(id)).resolves.toBe('discarded');
+  });
+
+  it.each(['the same page', 'the next page'])(
+    'takes only the chosen of several changes to a note and to others (on %s)',
+    async (page) => {
+      const { notesCollection } = collections;
+      mocks.database = deviceWith({ notes: [note(first), note(second, 'Eggs')] });
+      await load();
+      const change = (id: string, edit: Partial<Note>) =>
+        write(() =>
+          collections.notesCollection.update(id, (draft) => {
+            Object.assign(draft, edit);
+          }),
+        );
+      collections.notesCollection.startSyncImmediate();
+      await vi.waitFor(() => expect(collections.notesCollection.size).toBe(2));
+      expect(collections.notesCollection).not.toBe(notesCollection);
+      await block('updateNote');
+      const { id } = change(first, { isPinned: true, color: 'red' });
+      change(first, { isArchived: true });
+      change(second, { isPinned: true });
+      change(first, { color: 'blue' });
+      createTag(third, 'Garden');
+      await isBlocked();
+      if (page === 'the next page') {
+        await hold();
+        void discardBlocked(id).catch(() => {});
+        await vi.waitFor(async () => expect(await marked()).toEqual([id]));
+        mocks.request.mockReset().mockResolvedValue({ txid: null });
+        await load();
+      } else {
+        mocks.request.mockReset().mockResolvedValue({ txid: null });
+        await discardBlocked(id);
+      }
+      await isDone();
+      expect(mocks.request.mock.calls).toEqual([
+        ['updateNote', first, expect.objectContaining({ isArchived: true })],
+        ['updateNote', second, expect.objectContaining({ isPinned: true })],
+        ['updateNote', first, expect.objectContaining({ color: 'blue' })],
+        ['createTag', expect.objectContaining({ id: third })],
+      ]);
+      expect(mocks.request.mock.calls[0]?.[2]).not.toHaveProperty('isPinned');
+      expect(mocks.request.mock.calls[0]?.[2]).not.toHaveProperty('color');
+    },
+  );
+
+  it('keeps what the server took of the change in an earlier try, after a reload too', async () => {
+    const refusal = await answer(403, { refused: false });
+    mocks.request.mockImplementation(async (_, body) => {
+      if ((body as Tag).id === second) throw refusal;
+      return { txid: null };
+    });
+    const { id } = write(() => {
+      collections.tagsCollection.insert(tag(first, 'Kitchen'));
+      collections.tagsCollection.insert(tag(second, 'Garden'));
+    });
+    write(() =>
+      collections.tagsCollection.update(first, (draft) => {
+        draft.name = 'Pantry';
+      }),
+    );
+    write(() =>
+      collections.tagsCollection.update(second, (draft) => {
+        draft.name = 'Yard';
+      }),
+    );
+    await vi.waitFor(() => expect(blocked()?.label).toBe('Tag “Garden”'));
+    // Which this try does not learn again.
+    await fail(() => Promise.reject(new TypeError('Failed to fetch')));
+    await hold();
+    void discardBlocked(id).catch(() => {});
+    await vi.waitFor(async () => expect(await marked()).toEqual([id]));
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+    await load();
+    await isDone();
+    expect(mocks.request.mock.calls).toEqual([['updateTag', first, { name: 'Pantry' }]]);
+  });
+
+  /** What the device has of these collections, which it takes a while to read. */
+  function deviceWith(
+    rows: Record<string, (Note | Attachment)[]>,
+    read: Promise<void> = Promise.resolve(),
+  ) {
+    return {
+      persistence: {
+        adapter: {
+          loadSubset: async (id: string) => {
+            await read;
+            return (rows[id] ?? []).map((value) => ({ key: value.id, value }));
+          },
+          applyCommittedTx: async () => {},
+          ensureIndex: async () => {},
+        },
+      },
+      rows: { savedPosition: async () => null, isBehind: () => false },
+      destroy: async () => {},
+    };
+  }
+
+  it('takes a file out of its note on the next page, before the discarded change leaves', async () => {
+    const { fileBlock } = await import('./attachments');
+    const row = file(third, first);
+    const content = [...text('Milk'), { ...fileBlock(row), id: 'f' }] as Note['content'];
+    const read = Promise.withResolvers<void>();
+    await block('uploadAttachment');
+    const { id } = write(() => collections.attachmentsCollection.insert(row));
+    await isBlocked();
+    await hold();
+    void discardBlocked(id).catch(() => {});
+    await vi.waitFor(async () => expect(await marked()).toEqual([id]));
+    mocks.request.mockReset().mockResolvedValue({ txid: null });
+
+    mocks.database = deviceWith({ notes: [{ ...note(first), content }] }, read.promise);
+    const { IDBObjectStore } = await import('fake-indexeddb');
+    const asked: string[] = [];
+    const { put, delete: remove } = IDBObjectStore.prototype;
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+      this: InstanceType<typeof IDBObjectStore>,
+      ...args
+    ) {
+      asked.push(`put ${args[1]}`);
+      return put.apply(this, args);
+    });
+    vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (
+      this: InstanceType<typeof IDBObjectStore>,
+      key,
+    ) {
+      asked.push(`delete ${key}`);
+      return remove.call(this, key);
+    });
+    await load();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // It is not known yet which notes there are.
+    expect(await marked()).toEqual([id]);
+    read.resolve();
+    await isDone();
+    const removal = asked.findIndex(
+      (each) => each.startsWith('put tx:') && each !== `put tx:${id}`,
+    );
+    expect(removal).toBeGreaterThan(-1);
+    expect(asked.indexOf(`delete tx:${id}`)).toBeGreaterThan(removal);
+    const saved = mocks.request.mock.calls.findLast(([name]) => name === 'updateNote');
+    expect(saved?.[1]).toBe(first);
+    expect(JSON.stringify(saved?.[2])).not.toContain('receipt.pdf');
+    expect(mocks.request).not.toHaveBeenCalledWith('uploadAttachment', third, expect.anything());
+    expect(mocks.forget.mock.calls.map(([each]) => each)).toContain(third);
+  });
 });
 
 describe('the name of a blocked change', () => {

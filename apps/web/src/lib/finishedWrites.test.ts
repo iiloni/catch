@@ -122,14 +122,17 @@ it('stores what waits once the device can, after what is done is out', async () 
 it('says whether one that is not done could go, which it cannot before those that are', async () => {
   const { device, finished } = open('mine');
   await finished.finish('1');
-  await expect(finished.rehearse('2')).rejects.toThrow('older');
+  await expect(finished.rehearse('2', async () => {})).rejects.toThrow('older');
   expect(device.rehearse).not.toHaveBeenCalled();
   device.works = true;
   await vi.advanceTimersByTimeAsync(10_000);
   expect(device.removed).toEqual(['1']);
-  await finished.rehearse('2');
+  const then = vi.fn(async () => {});
+  await finished.rehearse('2', then);
+  expect(then).toHaveBeenCalledOnce();
   device.works = false;
-  await expect(finished.rehearse('2')).rejects.toThrow('Lost');
+  await expect(finished.rehearse('2', then)).rejects.toThrow('Lost');
+  expect(then).toHaveBeenCalledOnce();
   expect(device.removed).toEqual(['1']);
 });
 
