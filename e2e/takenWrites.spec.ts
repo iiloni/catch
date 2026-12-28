@@ -7,6 +7,7 @@ import {
   openNote,
   seedNotes,
   signUp,
+  waitForSavedVault,
   waitForSyncedRow,
 } from './helpers';
 
@@ -126,6 +127,7 @@ async function createVault(page: Page) {
   await gate.getByRole('button', { name: 'Create vault' }).click();
   await gate.getByRole('button', { name: 'I have saved it' }).click();
   await expect(page.getByRole('heading', { name: 'Vault', exact: true })).toBeVisible();
+  await waitForSavedVault(page);
 }
 
 async function unlockVault(page: Page) {
