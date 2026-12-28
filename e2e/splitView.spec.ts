@@ -50,8 +50,7 @@ test.describe('expanded Gallery panes', () => {
     const close = await dialog.getByRole('button', { name: 'Close', exact: true }).boundingBox();
     const control = await expand.boundingBox();
     expect(close && control && control.x >= close.x + close.width).toBe(true);
-    await editor.click();
-    await editor.press('Control+End');
+    await caretToEnd(editor, 'Control+End');
     await page.keyboard.type(' extra');
     await expect(editor).toContainText('extra');
 
@@ -773,8 +772,7 @@ test('narrow note panes keep header actions and undo reachable', async ({ page }
   };
 
   await expectActionsInside();
-  await editor.click();
-  await page.keyboard.press('End');
+  await caretToEnd(editor);
   await page.keyboard.type(' extra');
   const history = page.getByRole('toolbar', { name: 'Undo and redo' });
   await expect(history).toBeVisible();

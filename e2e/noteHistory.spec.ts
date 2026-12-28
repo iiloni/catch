@@ -18,6 +18,7 @@ import { type APIRequestContext, expect, type Locator, type Page, test } from '.
 import {
   bearerToken,
   card,
+  dropSelection,
   noteAction,
   openApp,
   openNote,
@@ -557,7 +558,7 @@ test('history keeps the working editor and scroll position, and closes its picke
   await expect(editor).not.toContainText('Paragraph 12:');
   // Undo can bring back the selection it replaced, and at this width the formatting
   // toolbar of a selection covers the header.
-  await page.keyboard.press('ArrowLeft');
+  await dropSelection(editor);
   await expect(page.locator('.bn-formatting-toolbar')).toBeHidden();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
 });

@@ -3,6 +3,7 @@ import { expect, type Page, test } from './fixtures';
 import {
   APP_LOAD_TIMEOUT,
   card,
+  caretToEnd,
   openNote,
   recordFades,
   reloadApp,
@@ -718,8 +719,7 @@ test('catalog actions insert at the cursor and toolbar uploads retain their capt
   const paragraph = page
     .locator('.note-editor [data-content-type="paragraph"]')
     .filter({ hasText: 'First paragraph' });
-  await paragraph.click();
-  await page.keyboard.press('End');
+  await caretToEnd(paragraph);
   await media.getByRole('button', { name: 'Manage pixel.png' }).click();
   await page.getByRole('menuitem', { name: 'Add to note' }).click();
   const order = await page.locator('.note-editor [data-content-type]').evaluateAll((blocks) =>
