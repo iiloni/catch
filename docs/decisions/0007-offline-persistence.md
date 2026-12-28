@@ -375,7 +375,10 @@ therefore takes changes out in the order they were done, wherever that happens:
   stored as it is now once that works again, and not before the part that the server has is kept.
 - What is left is tried again before each later change to the outbox, and by a timer after 1 second, then
   2 and so on, up to a minute. The timer sends nothing. It ends when nothing is left, and changes nothing
-  while the account is signing out. What could not be kept as taken is kept then, if possible.
+  while the account is signing out. What could not be kept as taken is kept then, if possible: with the
+  place in the log it has by then, and not if its rows are saved already. With its first place, a page
+  that opens offline would take newer rows of others for its own. Left behind, it could bring back a
+  deleted row once the log is made anew.
 - What is done is not unsent. The page holds a Web Lock named after each one that is left, and
   `queuedWriteIds` leaves those out, for a sign-out in any tab. The browser lets go of them with the page,
   since the next one does send them. Without Web Locks another tab still counts them.
