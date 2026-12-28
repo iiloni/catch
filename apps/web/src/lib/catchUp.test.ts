@@ -44,7 +44,9 @@ function stream(shape: string, { expected = true } = {}) {
     shown: () => drawn,
   };
   catchUp.watch(shape, log, expected);
-  const fetch = catchUp.follow(() => {
+  let leaves = true;
+  const fetch = catchUp.follow((input) => {
+    if (leaves) catchUp.sent(input);
     settle = Promise.withResolvers();
     return settle.promise;
   });
@@ -53,6 +55,11 @@ function stream(shape: string, { expected = true } = {}) {
       const query = live ? 'offset=1_0&live=true' : 'offset=1_0';
       fetch(`https://catch.example/api/shapes/${shape}?${query}`, { signal }).catch(() => {});
     },
+    /** Has the requests wait before they leave, as for the compatibility check. */
+    keepIn() {
+      leaves = false;
+    },
+    leave: () => catchUp.sent(`https://catch.example/api/shapes/${shape}`),
     /** The server's answer. */
     async answer(response = upToDate()) {
       settle.resolve(response);
@@ -219,6 +226,49 @@ it('leaves a lost connection to its own state, and shows after it until the serv
   expect(catchUp.isShown()).toBe(true);
   await pass(1 + LINGER_MS);
   expect(catchUp.isShown()).toBe(false);
+});
+
+it('does not take a request that has yet to leave for a silent server', async () => {
+  const notes = await current('notes');
+  updateSyncStatus({ offline: true });
+  notes.keepIn();
+  notes.ask({ live: true });
+  updateSyncStatus({ offline: false });
+  await pass(SILENCE_MS * 2);
+  expect(catchUp.getMissing()).toBe('arriving');
+  notes.leave();
+  await pass(SILENCE_MS - 1);
+  expect(catchUp.getMissing()).toBe('arriving');
+  await pass(1);
+  expect(catchUp.getMissing()).toBe('nothing');
+});
+
+it('shows after a return while the request from before it has yet to end', async () => {
+  const notes = await current('notes');
+  const pause = new AbortController();
+  notes.ask({ live: true, signal: pause.signal });
+  setHidden(true);
+  pause.abort();
+  // It waits for something that does not heed the signal.
+  setHidden(false);
+  notes.ask();
+  await pass(SHOW_AFTER_MS);
+  expect(catchUp.isShown()).toBe(true);
+  await notes.catchUp();
+  await pass(MIN_SHOWN_MS);
+  expect(catchUp.isShown()).toBe(false);
+});
+
+it('gives each table its own minute', async () => {
+  const notes = stream('notes');
+  notes.ask();
+  await pass(GIVE_UP_MS - 1000);
+  const reminders = stream('reminders', { expected: false });
+  reminders.ask();
+  await pass(2000);
+  expect(catchUp.getMissing()).toBe('arriving');
+  await reminders.catchUp();
+  expect(catchUp.getMissing()).toBe('unknown');
 });
 
 it('is unsure once Electric calls off a held request that nobody answered', async () => {

@@ -30,10 +30,12 @@ export function SaveStatus({ state, compact = false }: { state: SaveState; compa
 
   const synced = unconfirmed && missing === 'nothing' && !catchingUp;
   useEffect(() => {
-    if (!synced) return;
-    const timer = window.setTimeout(() => setUnconfirmed(false), 2000);
+    if (!unconfirmed) return;
+    if (missing === 'unknown') return setUnconfirmed(false);
+    // Much later, nobody would know which save it is about.
+    const timer = window.setTimeout(() => setUnconfirmed(false), synced ? 2000 : 10_000);
     return () => window.clearTimeout(timer);
-  }, [synced]);
+  }, [unconfirmed, synced, missing]);
 
   const arriving = !heldUp && (catchingUp || (unconfirmed && missing === 'arriving'));
   const visible = saving || arriving || synced || state === 'error';
@@ -48,6 +50,8 @@ export function SaveStatus({ state, compact = false }: { state: SaveState; compa
   return (
     <div
       role="status"
+      // Only saves are worth interrupting a screen reader for: `SyncingPill` tells of the rest, once.
+      aria-live={arriving && !saving && !unconfirmed ? 'off' : 'polite'}
       // Clip the slide at the safe top edge, leaving the sides and the resting shadow room.
       className="pointer-events-none absolute inset-x-0 -top-2 -bottom-10 flex items-center justify-center overflow-x-visible overflow-y-clip pt-2 pb-10"
     >

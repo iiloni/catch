@@ -171,7 +171,8 @@ function AppLayout() {
       <QuickNote />
       <LinkCapture />
       <PageBottomBlur />
-      <SyncingPill noteOpen={Boolean(note)} />
+      {/* Until the editor is up it says nothing itself, as for a note that has yet to arrive. */}
+      <SyncingPill noteOpen={Boolean(note && activeNote?.id === note)} />
       {!waitingForWidgetNote && <Dock />}
       {waitingForWidgetNote && (
         <div

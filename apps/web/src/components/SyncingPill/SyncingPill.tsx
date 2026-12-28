@@ -15,16 +15,16 @@ let announced = false;
 export function SyncingPill({ noteOpen }: { noteOpen: boolean }) {
   const catchingUp = catchUp.useShown();
   const status = useSyncStatus();
-  const shown = catchingUp && !noteOpen && !showsSyncIndicator(status);
+  const syncing = catchingUp && !showsSyncIndicator(status);
   const [speaking, setSpeaking] = useState(false);
   // A return to the app is not worth interrupting a screen reader for each time.
   useEffect(() => {
-    if (!shown) setSpeaking(false);
+    if (!syncing) setSpeaking(false);
     else if (!announced) {
       announced = true;
       setSpeaking(true);
     }
-  }, [shown]);
+  }, [syncing]);
   return (
     <>
       <div
@@ -33,7 +33,7 @@ export function SyncingPill({ noteOpen }: { noteOpen: boolean }) {
         className="pointer-events-none fixed right-[var(--note-pane)] bottom-[calc(var(--dock-bottom)+var(--dock-height)+0.75rem)] left-0 z-[31] flex justify-center"
       >
         <AnimatePresence initial={false}>
-          {shown && <StatusPill key="pill" mode="syncing" from="below" />}
+          {syncing && !noteOpen && <StatusPill key="pill" mode="syncing" from="below" />}
         </AnimatePresence>
       </div>
       <div aria-live="polite" className="sr-only">

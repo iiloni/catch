@@ -151,6 +151,19 @@ test('an open note says it in its own pill, and Synced only once nothing is on i
   await expect(notePill(page)).toBeHidden();
 });
 
+test('says it while an opened note has yet to arrive', async ({ page }) => {
+  await signUp(page);
+  await seedNotes(page, ['Shopping']);
+  await waitForSyncedRow(page, 'Shopping');
+  const letGo = await hold(page, 'notes');
+  // The id of a note that no device has made, as far as this one knows.
+  await openApp(page, '/?note=01900000-0000-7000-8000-000000000000');
+  await expect(pagePill(page)).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await letGo();
+  await expect(pagePill(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
+});
+
 test('can be seen on every page, and lets touches through', async ({ page }) => {
   test.slow();
   await signUp(page);

@@ -39,11 +39,14 @@ type Stream = {
   asks: boolean;
   /** A request is out that the server may hold until there is a change. */
   held: boolean;
+  /** That request has left. It can first wait for the compatibility check, or for a sign-in. */
+  sent: boolean;
   /** Counts its requests, of which only the last one's answer says how far along it is. */
   requests: number;
   /** Counts the times it began to catch up, so that rows of an earlier one do not end this one. */
   turn: number;
   givenUp: boolean;
+  givingUp?: ReturnType<typeof setTimeout>;
   silence?: ReturnType<typeof setTimeout>;
 };
 
@@ -67,7 +70,6 @@ export function createCatchUp() {
   let shownAt = 0;
   let showing: ReturnType<typeof setTimeout> | undefined;
   let hiding: ReturnType<typeof setTimeout> | undefined;
-  let givingUp: ReturnType<typeof setTimeout> | undefined;
 
   const awaited = ({ state, givenUp }: Stream) => state !== 'current' && !givenUp;
 
@@ -79,6 +81,16 @@ export function createCatchUp() {
     missing.set(
       waits ? 'arriving' : all.some(({ state }) => state !== 'current') ? 'unknown' : 'nothing',
     );
+    for (const stream of all) {
+      if (paused || !awaited(stream)) {
+        clearTimeout(stream.givingUp);
+        stream.givingUp = undefined;
+      } else
+        stream.givingUp ??= setTimeout(() => {
+          stream.givenUp = true;
+          update();
+        }, GIVE_UP_MS);
+    }
     if (!paused && waits) {
       clearTimeout(hiding);
       hiding = undefined;
@@ -88,15 +100,10 @@ export function createCatchUp() {
           shownAt = performance.now();
           shown.set(true);
         }, SHOW_AFTER_MS);
-      givingUp ??= setTimeout(() => {
-        for (const stream of streams.values()) if (awaited(stream)) stream.givenUp = true;
-        update();
-      }, GIVE_UP_MS);
       return;
     }
     clearTimeout(showing);
-    clearTimeout(givingUp);
-    showing = givingUp = undefined;
+    showing = undefined;
     if (!shown.get()) return;
     const hide = () => {
       clearTimeout(hiding);
@@ -110,8 +117,8 @@ export function createCatchUp() {
 
   /** The server answered a stream that is behind, so giving up is timed from here. */
   function progressed(stream: Stream, state: Stream['state']) {
-    clearTimeout(givingUp);
-    givingUp = undefined;
+    clearTimeout(stream.givingUp);
+    stream.givingUp = undefined;
     stream.givenUp = false;
     stream.state = state;
     update();
@@ -124,7 +131,7 @@ export function createCatchUp() {
 
   function awaitSilence(stream: Stream) {
     clearTimeout(stream.silence);
-    if (stream.state === 'unsure' && stream.held && !offline)
+    if (stream.state === 'unsure' && stream.held && stream.sent && !offline)
       stream.silence = setTimeout(() => progressed(stream, 'current'), SILENCE_MS);
   }
 
@@ -141,6 +148,7 @@ export function createCatchUp() {
   function asked(stream: Stream, live: boolean) {
     stream.asks = true;
     stream.held = live;
+    stream.sent = false;
     stream.requests += 1;
     if (!live) {
       stream.turn += 1;
@@ -151,7 +159,7 @@ export function createCatchUp() {
       progressed(stream, 'arriving');
       drawing(stream);
     }
-    awaitSilence(stream);
+    clearTimeout(stream.silence);
     update();
     return stream.requests;
   }
@@ -216,6 +224,7 @@ export function createCatchUp() {
         state: expected ? 'behind' : 'current',
         asks: expected,
         held: false,
+        sent: false,
         requests: 0,
         turn: 0,
         givenUp: false,
@@ -241,15 +250,33 @@ export function createCatchUp() {
         if (stream.held && !live && url.searchParams.get('offset') !== '-1')
           return fetchShape(input, init);
         const request = asked(stream, live);
+        const signal = signalOf(input, init);
+        // At once, as the request itself may end later: the next one can have been asked by then.
+        const calledOff = () => {
+          if (request !== stream.requests) return;
+          stream.requests += 1;
+          failed(stream, true);
+        };
+        signal?.addEventListener('abort', calledOff, { once: true });
         try {
           const response = await fetchShape(input, init);
           if (request === stream.requests) answered(stream, response);
           return response;
         } catch (error) {
-          if (request === stream.requests) failed(stream, signalOf(input, init)?.aborted ?? false);
+          if (request === stream.requests) failed(stream, signal?.aborted ?? false);
           throw error;
+        } finally {
+          signal?.removeEventListener('abort', calledOff);
         }
       };
+    },
+
+    /** This request leaves now, so the server's silence is timed from here. */
+    sent(input: Parameters<typeof fetch>[0]) {
+      const stream = streamOf(input);
+      if (!stream) return;
+      stream.sent = true;
+      awaitSilence(stream);
     },
 
     /** Whether to say so, once it has taken a moment. */

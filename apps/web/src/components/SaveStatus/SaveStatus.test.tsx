@@ -115,6 +115,7 @@ describe('SaveStatus', () => {
     expect(screen.getByRole('status')).toBeEmptyDOMElement();
     act(() => shown.set(true));
     expect(screen.getByText('Syncing…')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveAttribute('aria-live', 'off');
     act(() => missing.set('nothing'));
     act(() => shown.set(false));
     expect(screen.getByRole('status')).toBeEmptyDOMElement();
@@ -140,6 +141,22 @@ describe('SaveStatus', () => {
     act(() => missing.set('unknown'));
     const { rerender } = render(<SaveStatus state="saving" />);
     rerender(<SaveStatus state="saved" />);
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    // Nor of that save once the table is back.
+    act(() => missing.set('arriving'));
+    act(() => missing.set('nothing'));
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it('does not confirm a save long after it', () => {
+    vi.useFakeTimers();
+    act(() => updateSyncStatus({ offline: true }));
+    act(() => missing.set('arriving'));
+    const { rerender } = render(<SaveStatus state="saving" />);
+    rerender(<SaveStatus state="saved" />);
+    act(() => vi.advanceTimersByTime(10_000));
+    act(() => updateSyncStatus({ offline: false }));
+    act(() => missing.set('nothing'));
     expect(screen.getByRole('status')).toBeEmptyDOMElement();
   });
 

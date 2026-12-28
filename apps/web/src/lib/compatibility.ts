@@ -6,6 +6,7 @@ import {
   protocolErrorSchema,
   protocolRangeSchema,
 } from '@catch/shared';
+import { catchUp } from './catchUp';
 import { getServerUrl } from './serverUrl';
 import { tryAgainSoon } from './shapeRetry';
 import { getSyncStatus, subscribeToSyncStatus, updateSyncStatus } from './syncStatus';
@@ -382,6 +383,7 @@ function noteLetThrough(table: string) {
 /** Sends a table's request, which is let through if it is held after the last was refused. */
 const tableFetch = (table: string, input: RequestInfo | URL, init?: RequestInit) =>
   gatedFetch(input, init, true, async (...request) => {
+    catchUp.sent(input);
     if (!refusedTables.has(table)) return fetch(...request);
     // For the request alone: once it is refused, the server can be slow to say whether the session
     // stands.
