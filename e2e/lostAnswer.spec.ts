@@ -6,6 +6,7 @@ import {
   openNote,
   seedNotes,
   signUp,
+  waitForSavedVault,
   waitForSyncedRow,
 } from './helpers';
 
@@ -290,6 +291,7 @@ test('a vault note’s edit whose answer was lost shows once unlocked after a re
   await gate.getByRole('button', { name: 'Create vault' }).click();
   await gate.getByRole('button', { name: 'I have saved it' }).click();
   await expect(page.getByRole('heading', { name: 'Vault', exact: true })).toBeVisible();
+  await waitForSavedVault(page);
   const save = (title: string) =>
     page.evaluate(async (title) => {
       const { createNote, updateNote } = await import('/src/lib/notes.ts');
