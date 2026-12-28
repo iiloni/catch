@@ -315,3 +315,25 @@ it('keeps the order past a sign-in page that is gone a moment later', async () =
   await sending;
   expect(ids()).toEqual([uuid(10), uuid(11)]);
 });
+
+it('does not send a version that the user discarded with a newer one', async () => {
+  const { ApiError } = await import('./api');
+  const { getSyncStatus } = await import('./syncStatus');
+  const answer = mocks.request.getMockImplementation()!;
+  let isBlocked = true;
+  mocks.request.mockImplementation(async (name, ...args) => {
+    if (isBlocked && name === 'captureHistory') throw new ApiError(403, 'Not allowed', false);
+    return answer(name, ...args);
+  });
+  await stage(capture(10, 'a'));
+  const discarding = expect(send(uuid(10))).rejects.toThrow();
+  await vi.waitFor(() => expect(getSyncStatus().blocked).not.toBeNull());
+  await stage(capture(11, 'b'));
+  const sending = send(uuid(11));
+  isBlocked = false;
+  expect(await collections.discardBlockedWrite(getSyncStatus().blocked!.id)).toBe('discarded');
+  await discarding;
+  await sending;
+  expect(sent).toEqual([uuid(11)]);
+  expect(await storage.getHistoryRecord(uuid(10))).toMatchObject({ rejected: true });
+});
