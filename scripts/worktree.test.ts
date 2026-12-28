@@ -23,15 +23,22 @@ test('remove-all goes on past the worktrees it refuses to remove', () => {
     copyFileSync(join(import.meta.dirname, script), join(primary, 'scripts', script));
   const git = (cwd: string, ...args: string[]) =>
     execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd });
+  writeFileSync(join(primary, '.gitignore'), '.e2e\nkept\n');
   git(primary, 'init', '-q', '-b', 'main');
   git(primary, 'add', '.');
   git(primary, 'commit', '-q', '-m', 'init');
-  const [dirty, unmerged, clean] = ['dirty', 'unmerged', 'clean'].map((name) => {
-    const path = join(base, `catch-${name}`);
-    git(primary, 'worktree', 'add', '-q', path);
-    return path;
-  }) as [string, string, string];
+  const [dirty, ignored, unmerged, clean] = ['dirty', 'ignored', 'unmerged', 'clean'].map(
+    (name) => {
+      const path = join(base, `catch-${name}`);
+      git(primary, 'worktree', 'add', '-q', path);
+      return path;
+    },
+  ) as [string, string, string, string];
   writeFileSync(join(dirty, 'unsaved'), 'work');
+  writeFileSync(join(ignored, 'kept'), 'work');
+  // What a production stack for the browser tests leaves behind is no one's work.
+  mkdirSync(join(clean, '.e2e'));
+  for (const file of ['env', 'cert.pem', 'key.pem']) writeFileSync(join(clean, '.e2e', file), '');
   git(unmerged, 'commit', '-q', '--allow-empty', '-m', 'not in main');
 
   const { status, stderr } = spawnSync(
@@ -40,8 +47,9 @@ test('remove-all goes on past the worktrees it refuses to remove', () => {
     { cwd: primary, encoding: 'utf8' },
   );
   assert.equal(status, 1);
-  assert.match(stderr, new RegExp(`Not removed:\\n {2}${dirty}\\n`));
+  assert.match(stderr, new RegExp(`Not removed:\\n {2}${dirty}\\n {2}${ignored}\\n`));
   assert.ok(existsSync(join(dirty, 'unsaved')));
+  assert.ok(existsSync(join(ignored, 'kept')));
   assert.ok(!existsSync(unmerged));
   assert.ok(!existsSync(clean));
   // Its commits are nowhere else, so the branch stays.
@@ -49,5 +57,5 @@ test('remove-all goes on past the worktrees it refuses to remove', () => {
     .toString()
     .trim()
     .split('\n');
-  assert.deepEqual(branches.sort(), ['catch-dirty', 'catch-unmerged', 'main']);
+  assert.deepEqual(branches.sort(), ['catch-dirty', 'catch-ignored', 'catch-unmerged', 'main']);
 });

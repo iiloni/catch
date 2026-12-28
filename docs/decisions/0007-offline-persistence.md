@@ -477,8 +477,9 @@ stop waiting once the device's copy has something to show, or when offline
   change. Devices then drop their copy of that collection and sync it again.
 - The web app needs its service worker to start offline. Preview images are cached by it
   too (they never change), so previews keep their pictures offline.
-- The dev server has no service worker, so e2e tests cut off `/api` rather than the whole
-  network, and warm the lazy editor before going offline. A fully offline start of a
+- The dev server has no service worker, and the browser tests block it on a production build, so
+  they cut off `/api` rather than the whole
+  network, or warm the lazy editor before going offline. A fully offline start of a
   production build was checked by hand with `vite preview`: reload offline, write and edit,
   reload again, reconnect.
 - The SQLite worker is 1.7 MB (its WASM is inlined), precached by the service worker, and

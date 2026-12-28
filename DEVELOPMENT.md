@@ -69,6 +69,8 @@ Then run the specs your change affects:
 ```bash
 ./scripts/dev.sh e2e e2e/auth.spec.ts --workers=1
 ./scripts/dev.sh e2e e2e/auth.spec.ts --grep "signing in" --workers=1
+# Against a production build, as in CI, for a test that fails only there:
+./scripts/dev.sh e2e-production e2e/auth.spec.ts --grep "signing in"
 ```
 
 The full suite is slow and runs in CI before a merge, so it is not a routine local check.

@@ -74,6 +74,6 @@ Page metadata remains optional, so an older server or an offline device can stil
 
 Unit tests cover content conversion, durable payloads, file limits, duplicate delivery,
 partial preparation and account isolation. End-to-end tests exercise note creation, login
-continuation and reloads. PWA POST handling must be checked against a production build: the
-development server still has no service worker. OS share-menu registration and granted file
+continuation and reloads. PWA POST handling has a test of its own in `e2e/sharing.spec.ts`, which
+runs only against a production build: the development server has no service worker. OS share-menu registration and granted file
 URIs require Android device testing.

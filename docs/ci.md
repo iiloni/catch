@@ -28,12 +28,15 @@ full plans also verify the preview and dev icons and wordmark lockups.
 Site source remains outside the E2E exemption even though the site deploys separately.
 
 The desktop and Android projects each use three shards, and each shard runs two tests at
-once (`--workers=2`) against its own stack. The API project and a run of only changed specs
-use one worker. Android emulates a phone in Chromium. The last Android shard runs the API
-project and, when required, `./scripts/dev.sh test --integration`. This runs only the
+once (`--workers=2`) against its own stack with [a production build](#the-production-build).
+The API project, which the last Android shard runs too, and a run of only changed specs
+use one worker. Android emulates a phone in Chromium. One more machine, `e2e on the development
+server`, runs what a build can't: the tests tagged `@development` and, when required,
+`./scripts/dev.sh test --integration`. This runs only the
 server's `*.integration.test.ts` suites for backup and restore, shared-note
 transactions and video posters. It checks for the database URL, Postgres client and
 FFmpeg so a missing dependency fails the job. Ordinary unit tests run in `check`.
+Both `e2e (desktop)` and `e2e (android)` need that machine to pass.
 
 Each E2E job has a 45-minute budget for image preparation, stack startup and tests.
 Preparation with a cold image cache can take more than seven minutes. Individual tests
@@ -45,6 +48,31 @@ in both `ci.yml` and `e2e.yml`. [The script](../scripts/retry-docker-hub.sh) goe
 command ended with, so a broken `Dockerfile`, a failed install or a server that doesn't start
 still fails at once, and no test is ever repeated. Each repeat leaves a warning on the run.
 `release.yml` does the same, but only for the steps that fetch images ahead of its builds.
+
+### The production build
+
+The job `build for browser tests` builds the production image once per run, and every machine that
+runs browser tests starts it with `CATCH_STACK=production ./scripts/dev.sh up`. That stack
+([`docker-compose.e2e.yml`](../docker-compose.e2e.yml)) differs from a real server in three ways:
+
+- **The web app was built with `E2E_SOURCE=1`**, which adds files at the source paths that tests
+  import ([`e2e-source.ts`](../scripts/e2e-source.ts)). The app's own files come from the same code
+  and settings. No release sets it, and the image doesn't build if those files are in it without it.
+- **Caddy serves it over HTTP/2**, as a real proxy does, with a certificate made for that stack.
+- **It holds the sample data**, registration is open, and nothing limits sign-in attempts.
+
+Tests tagged `@development` can't run there. In CI they report as the projects
+`desktop-development` and `android-development`. A run of only changed specs starts the development
+stack beside the build if one of them has such a test. The service worker's own test runs only
+against the build.
+
+`./scripts/dev.sh e2e-production <file>` does the same on your machine: it builds, starts a stack of
+its own on a free port from 8080 to 11999, runs the file and removes what it made. It doesn't touch
+the development stack, but run `./scripts/dev.sh down` first when memory is short. It leaves out the
+`@development` tests, which `./scripts/dev.sh e2e` runs.
+
+A reused result always comes from the same kind of build, because `ci.yml` is part of the commit
+or tree that has to match.
 
 See [What gets merged](#what-gets-merged) for reuse after approval and squash
 merges. [Releases](releases.md) require full CI on the exact tagged commit, or a full PR run
@@ -114,6 +142,8 @@ an hour at most, so agents run it in the background. Without repeats it starts a
 | `layout` | `desktop`, `android` or `both` | `desktop` |
 | `repeat` | How often each test runs, over all machines together, up to 200 | 1 |
 | `machines` | The most machines to use, 1 to 4 | 1 |
+| `build` | `production`, as in CI, or `development` for the development server | `production` |
+| `trace` | `on` records a trace of each test and keeps those of failures. `off` records none | `on` |
 
 - **Tests run without retries**, so one failure fails the run. The other tests still finish, which
   shows how often it fails.
@@ -125,12 +155,15 @@ an hour at most, so agents run it in the background. Without repeats it starts a
   --repeat-each=<n> --retries=0`, or with no more repeats than `machines`.
 - [The script](../scripts/chosen-e2e.ts) divides either the repeats or the files over the
   machines, whichever is done sooner. It never starts a machine without work.
+- With the production build, tests tagged `@development` are left out, and the plan names the specs
+  that have them. Run those with `-f build=development`.
 - Tests tagged `@api` need no layout. They run once per repeat with any `layout`, also `both`.
 - The run fails before any stack starts on a bad input, a spec that doesn't exist or has no test
   to run, or a name that matches nothing. It fails afterwards when the layout skipped all
   chosen tests, or all those in a spec you named.
 - Each machine that fails uploads its Playwright report, screenshots and traces for 7 days. Every
-  test records a trace here, unlike in CI, which makes tests about a fifth slower.
+  test records a trace here, unlike in CI, which makes tests about a fifth slower. A test that
+  fails only on a quick page can then pass every time: repeat such a one with `-f trace=off`.
 - Several runs on one branch don't cancel each other, or CI. The owner's repositories share 40
   machines, so ask for more than one only when a run would take long. A machine stops after
   60 minutes.

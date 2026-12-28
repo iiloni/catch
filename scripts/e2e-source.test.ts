@@ -70,7 +70,10 @@ test('only the build for browser tests gets them', () => {
   assert.deepEqual(e2eSource('', '/web'), {});
   assert.match(read('Dockerfile'), /^ARG E2E_SOURCE=$/m);
   // The image itself also refuses them, whatever put them there.
-  assert.match(read('Dockerfile'), /if \[ -z "\$E2E_SOURCE" \] && \{ \[ -e apps\/web\/dist\/src \]/);
+  assert.match(
+    read('Dockerfile'),
+    /if \[ -z "\$E2E_SOURCE" \] && \{ \[ -e apps\/web\/dist\/src \]/,
+  );
   for (const path of [
     '.github/workflows/release.yml',
     'docker-compose.yml',
