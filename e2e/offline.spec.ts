@@ -11,7 +11,7 @@ import {
   signUp,
   waitForSyncedRow,
 } from './helpers';
-import { cutOffServer, endOpenRequests } from './serverConnection';
+import { answerEverySecond, cutOffServer, endOpenRequests } from './serverConnection';
 
 // The dev server has no service worker, so these tests keep the page's own code reachable
 // and cut off the API instead of the whole network. A full offline reload of a production
@@ -154,6 +154,8 @@ test('a table that has waited long for the server syncs as soon as another gets 
   await waitForSyncedRow(page, 'Synced before');
   const refused = { notes: false, tags: false };
   let failures = 0;
+  // The tags get through once they are answered, which in production can take 20 seconds.
+  await answerEverySecond(page, /\/api\/shapes\/tags\b/);
   await page.route(/\/api\/shapes\/(notes|tags)\b/, async (route) => {
     const shape = route.request().url().includes('/shapes/notes') ? 'notes' : 'tags';
     if (!refused[shape]) return route.fallback();
@@ -181,12 +183,9 @@ test('a table that has waited long for the server syncs as soon as another gets 
   });
   expect(added.ok()).toBeTruthy();
   refused.tags = true;
-  // Watched from before the failed try: in a production build the next answer takes 20 seconds more.
-  const tagsAnswered = page.waitForResponse(
+  await page.waitForResponse(
     (response) => !refused.tags && response.url().includes('/api/shapes/tags'),
   );
-  await endOpenRequests(page);
-  await tagsAnswered;
   await expect(card(page, 'From another device')).toBeVisible();
 });
 

@@ -182,7 +182,9 @@ test('a change that a proxy refuses is not sent over and over while a table fail
   await endOpenRequests(page);
   await retitle(page, 'Bake bread', 'Bake rye');
   await expect(waiting(page)).toHaveAccessibleName('Blocked, 1 change waiting');
-  await expect.poll(() => asked, { timeout: 40_000 }).toBeGreaterThanOrEqual(12);
+  // Some 16 seconds in a production build and 25 on the development server, in which a change that is
+  // sent again at each return leaves more than ten times.
+  await expect.poll(() => asked, { timeout: 60_000 }).toBeGreaterThanOrEqual(20);
   // By itself the outbox tries after 0, 1, 3, 7, 15 and 31 seconds, or a little later.
   expect(sent).toBeLessThanOrEqual(6);
 });
