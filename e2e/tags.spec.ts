@@ -12,6 +12,7 @@ import {
   settledBox,
   signIn,
   signUp,
+  waitForSavedRows,
 } from './helpers';
 
 test.setTimeout(90_000);
@@ -873,13 +874,15 @@ test('offline primary and secondary assignments survive reload and sync after re
 }) => {
   const email = await signUp(page);
   const headers = await auth(page);
-  await addTag(request, headers, 'Work', null, 'blue');
-  await addTag(request, headers, 'Ideas');
+  const work = await addTag(request, headers, 'Work', null, 'blue');
+  const ideas = await addTag(request, headers, 'Ideas');
   await createNote(page, 'Offline tags', 'Keep my assignments');
   let dialog = await openNote(page, 'Offline tags');
   await noteToolbar(page).getByRole('button', { name: 'Background color' }).click();
   await expect(page.getByRole('button', { name: 'Blue: Work', exact: true })).toBeVisible();
   await noteToolbar(page).getByRole('button', { name: 'Background color' }).click();
+  // Assignments only name their tags, so offline they show nothing without the tags themselves.
+  await waitForSavedRows(page, 'tags', [work, ideas]);
   await page.route('**/api/**', (route) => route.abort());
   await noteToolbar(page).getByRole('button', { name: 'Background color' }).click();
   await page.getByRole('button', { name: 'Blue: Work', exact: true }).click();

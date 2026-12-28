@@ -2,6 +2,8 @@ package org.iloni.catchnotes;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Notification;
@@ -42,7 +44,7 @@ public class ReminderAlarmsTest {
     @Before
     public void setup() {
         context = RuntimeEnvironment.getApplication();
-        ReminderAlarms.clear(context, null);
+        ReminderAlarms.clear(context, null, false);
         ReminderAlarms.preferences(context).edit().putBoolean("enabled", true).apply();
         notifications = Shadows.shadowOf(context.getSystemService(NotificationManager.class));
     }
@@ -108,6 +110,128 @@ public class ReminderAlarmsTest {
         sync(alarms(wall(5)));
         assertEquals(0, notifications.size());
         assertEquals(1, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+    }
+
+    private void enable() {
+        ReminderAlarms.preferences(context).edit().putBoolean("enabled", true).apply();
+    }
+
+    @Test
+    public void doesNotRingAgainForAnAccountThatSignsInAgain() throws Exception {
+        String time = wall(-2);
+        sync(alarms(time));
+        ReminderAlarms.dismiss(context, NOTE);
+
+        ReminderAlarms.clear(context, ACCOUNT, true);
+        assertFalse(ReminderAlarms.enabled(context));
+        assertEquals(0, ReminderAlarms.accounts(context).length());
+        enable();
+        sync(alarms(time));
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
+    public void forgetsWhatRangWithTheLastAccountThatSignsOut() throws Exception {
+        sync(alarms(wall(-2)));
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertFalse(ReminderAlarms.enabled(context));
+        assertFalse(ReminderAlarms.preferences(context).contains("rung"));
+        assertFalse(ReminderAlarms.preferences(context).contains("walls"));
+    }
+
+    @Test
+    public void holdsBackAnAccountThatSignsOutUntilItIsReleased() throws Exception {
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), new JSONArray());
+        sync(alarms(wall(5)));
+        ReminderAlarms.hold(context, ACCOUNT, true);
+        assertEquals(0, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+
+        // Due meanwhile, as the background check or a restart finds out.
+        ReminderAlarms.store(context, ACCOUNT, alarms(wall(-2)));
+        ReminderAlarms.schedule(context);
+        assertEquals(0, notifications.size());
+
+        ReminderAlarms.hold(context, ACCOUNT, false);
+        assertEquals(1, notifications.size());
+        ReminderAlarms.dismiss(context, NOTE);
+        ReminderAlarms.schedule(context);
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
+    public void whatRangBeforeASignOutThatWasCutShortDoesNotRingAgain() throws Exception {
+        sync(alarms(wall(-2)));
+        ReminderAlarms.dismiss(context, NOTE);
+        ReminderAlarms.hold(context, ACCOUNT, true);
+        ReminderAlarms.hold(context, ACCOUNT, false);
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
+    public void takesAwayTheNotificationsOfAnAccountThatSignsOut() throws Exception {
+        String other = NOTE.replace("0001", "0002");
+        JSONArray theirs = alarms(wall(-2));
+        theirs.getJSONObject(0).put("noteId", other);
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), theirs);
+        sync(alarms(wall(-2)));
+        assertEquals(2, notifications.size());
+
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertNull(notifications.getNotification(NOTE.hashCode()));
+        assertNotNull(notifications.getNotification(other.hashCode()));
+
+        // Signing in again, the reminder that is showing has rung and would not come back.
+        ReminderAlarms.clear(context, "bob", true);
+        assertEquals(1, notifications.size());
+        ReminderAlarms.clear(context, null, false);
+        assertEquals(0, notifications.size());
+    }
+
+    @Test
+    public void keepsWhatRangForAnAccountThatIsBackAfterTheLastOneLeft() throws Exception {
+        String time = wall(-2);
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), new JSONArray());
+        sync(alarms(time));
+        ReminderAlarms.clear(context, ACCOUNT, true);
+        ReminderAlarms.clear(context, "bob", false);
+        // Alice has yet to sign in again, and it is still shown.
+        assertNotNull(notifications.getNotification(NOTE.hashCode()));
+        ReminderAlarms.dismiss(context, NOTE);
+
+        enable();
+        sync(alarms(time));
+        assertEquals(0, notifications.size());
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertFalse(ReminderAlarms.preferences(context).contains("rung"));
+    }
+
+    @Test
+    public void keepsASnoozeForAnAccountThatSignsInAgain() throws Exception {
+        sync(alarms(wall(-2)));
+        ReminderAlarms.snooze(context, ACCOUNT, NOTE, "Call the bank", "");
+        ReminderAlarms.clear(context, ACCOUNT, true);
+        enable();
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), new JSONArray());
+        ReminderAlarms.schedule(context);
+        assertEquals(0, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+
+        sync(alarms(wall(-2)));
+        assertEquals(0, notifications.size());
+        assertEquals(1, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertEquals("[]", ReminderAlarms.preferences(context).getString("snoozes", null));
+    }
+
+    @Test
+    public void takesAwayANotificationFromBeforeTheySaidWhoseTheyAre() throws Exception {
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), new JSONArray());
+        sync(alarms(wall(5)));
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        manager.notify(NOTE.hashCode(), new Notification());
+        manager.notify(7, new Notification());
+        ReminderAlarms.clear(context, ACCOUNT, false);
+        assertNull(notifications.getNotification(NOTE.hashCode()));
+        assertNotNull(notifications.getNotification(7));
     }
 
     @Test

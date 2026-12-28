@@ -143,11 +143,14 @@ tab stores anything for it: a deleted outbox would be made anew.
   the outbox before it was cut short, so the tab that keeps the outbox then stores what it has queued
   again (`resumeOutbox`). A page that opens with a mark left on its account drops it before it reads
   and sends the outbox.
-- *Notifications.* By then the browser, or a phone with no other account, may have stopped ringing
-  for the account. So `leavePush` marks it as leaving (`catch-push:<user id>`) instead of forgetting
-  that notifications were on, and a page of that account turns them on again (`resumePush`). While a
-  tab is signing the account out, no tab saves the subscription for it. A sign-out that finishes, or
-  turning notifications off, removes the mark.
+- *Notifications.* By then the browser may have stopped ringing for the account, or a phone with no
+  other account have turned reminders off. So `leavePush` marks it as leaving
+  (`catch-push:<user id>`) instead of forgetting that notifications were on, and a page of that
+  account turns them on again (`resumePush`). While a tab is signing the account out, no tab saves
+  the subscription for it. A sign-out that finishes, or turning notifications off, removes the mark.
+- *The phone's reminders.* The phone holds the account's reminders back while it signs out, and forgets
+  them as the last step. After a sign-out that was cut short, the next page of any account releases them
+  (`followAccountChanges`), since only the phone and the server have those of an account not in use.
 - *Without Web Locks*, as over plain HTTP, the time the sign-out began stands in for the lock, for 20
   seconds.
 
