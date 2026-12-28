@@ -133,8 +133,10 @@ for (const inUse of [true, false]) {
     await expect(page.getByRole('button', { name: 'Finishing sign-out…' })).toBeDisabled();
     await goOn(tab);
     await expect(avatar(page, email)).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
-    // The other tab has gone, or stayed with the account it shows.
     if (inUse) await expect(tab).not.toHaveURL(/settings/, { timeout: APP_LOAD_TIMEOUT });
+    // If its sign-in page opened after the new session was stored, that tab is the one with the outbox,
+    // and the only one that saves changes offline.
+    await tab.close();
 
     await writeOffline(page, 'Written after');
     await expectKept(page, email, 'Written after');
