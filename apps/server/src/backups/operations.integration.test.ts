@@ -319,6 +319,21 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
         SELECT datname AS name FROM pg_database WHERE datname LIKE 'catch_restore_%'
         UNION ALL SELECT rolname FROM pg_roles WHERE rolname LIKE 'catch_restore_%'`
     ).map(({ name }) => name as string);
+  /**
+   * Looks for what restores left, for as long as another look is dropping the same. The stack's own
+   * server looks too in its first minutes. Postgres then fails one of the two ("could not find tuple
+   * for role"), or one gives up its wait for the lock.
+   */
+  async function clearUp(url = config.databaseUrl) {
+    for (const end = Date.now() + 20_000; ; ) {
+      try {
+        return await dropLeftScratch(url);
+      } catch (error) {
+        const code = error instanceof postgres.PostgresError ? error.code : '';
+        if (!['XX000', '55P03'].includes(code) || Date.now() > end) throw error;
+      }
+    }
+  }
   /** A session that has a table in use until it is ended. */
   async function hold(statement: string) {
     const holder = connect(config.databaseUrl);
@@ -551,7 +566,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       await expect
         .poll(
           async () => {
-            await dropLeftScratch(config.databaseUrl);
+            await clearUp();
             return scratch();
           },
           { timeout: 10_000 },
@@ -577,7 +592,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       cut();
       logged.mockRestore();
     }
-    await dropLeftScratch(config.databaseUrl);
+    await clearUp();
     expect(await scratch()).toEqual([]);
   }, 60_000);
 
@@ -613,7 +628,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
         WHERE datname = ${databases[0]!} AND application_name = ${name ?? ''}`;
       expect(cut).toEqual([{ done: true }]);
       do {
-        await dropLeftScratch(config.databaseUrl);
+        await clearUp();
         looks += 1;
       } while (restoring);
     };
@@ -657,34 +672,46 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
 
   it('clears up after a killed restore at the next start, but not one still under way', async () => {
     const [left, used] = ['a', 'b'].map((id) => `catch_restore_${id}${suffix.slice(1)}`);
+    // As a restore under way is seen, also another server's on the same Postgres. Both are held from
+    // before they are made, or a look by the stack's own server could take them too early.
+    const named = (name: string) =>
+      postgres(serverUrl, { max: 1, connection: { application_name: name } });
+    const killed = named(left!);
+    const restoring = named(used!);
     let monitor: postgres.Sql | undefined;
-    for (const name of [left, used]) {
-      await admin.unsafe(`CREATE ROLE "${name}"`);
-      await admin.unsafe(`CREATE DATABASE "${name}" OWNER "${name}"`);
-    }
-    const url = new URL(config.databaseUrl);
-    // Every connection of this server says so, whatever it is for.
-    url.searchParams.set('application_name', left!);
-    // As another server's restore on the same Postgres is seen.
-    const restoring = postgres(serverUrl, { max: 1, connection: { application_name: used! } });
     try {
-      await restoring`SELECT 1`;
+      for (const [name, holder] of [[left, killed] as const, [used, restoring] as const]) {
+        await holder`SELECT 1`;
+        await admin.unsafe(`CREATE ROLE "${name}"`);
+        await admin.unsafe(`CREATE DATABASE "${name}" OWNER "${name}"`);
+      }
       // Someone else's connection to one, such as a monitor's, does not make it one in use.
       monitor = connect(urlOf(left!));
       await monitor`SELECT 1`;
-      await dropLeftScratch(url.toString());
+      await killed.end();
+      await expect
+        .poll(() => admin`SELECT 1 FROM pg_stat_activity WHERE application_name = ${left!}`)
+        .toHaveLength(0);
+      const url = new URL(config.databaseUrl);
+      // Every connection of this server says so, whatever it is for.
+      url.searchParams.set('application_name', left!);
+      await clearUp(url.toString());
       expect(await scratch()).toEqual([used, used]);
     } finally {
       await monitor?.end();
+      await killed.end();
       await restoring.end();
     }
     await expect
-      .poll(async () => {
-        await dropLeftScratch(config.databaseUrl);
-        return scratch();
-      })
+      .poll(
+        async () => {
+          await clearUp();
+          return scratch();
+        },
+        { timeout: 30_000 },
+      )
       .toEqual([]);
-  }, 30_000);
+  }, 60_000);
 
   /** An archive around a dump that is none, with all its checksums right. */
   async function nonsense() {
