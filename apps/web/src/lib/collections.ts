@@ -11,6 +11,7 @@ import {
   createTagSchema,
   createVaultNoteSchema,
   type HistoryCapture,
+  type HistoryVersion,
   historyArchiveSchema,
   historyCaptureResultSchema,
   historyListSchema,
@@ -108,8 +109,10 @@ import {
   cacheHistoryVersion,
   deleteHistoryStorage,
   getHistoryRecord,
+  historyRecordsForNote,
   markHistoryRejected,
   markHistoryUploaded,
+  type StoredHistory,
   storeHistoryRecord,
 } from './historyStorage';
 import {
@@ -2010,16 +2013,20 @@ function historyErrorCode(error: unknown) {
 }
 /**
  * The version the server has with this one's content. One it kept from a sealed note is known by
- * its ciphertext instead, so there how it reads has to do.
+ * its ciphertext instead, so there how it reads has to do. Without one, whether the server can have
+ * had it and let it go since: it keeps the newest versions only.
  */
-async function versionWithContentOf(capture: HistoryCapture) {
+async function lookUpContentOf(
+  capture: HistoryCapture,
+): Promise<{ known: HistoryVersion | null; mayHaveExpired: boolean }> {
   let cursor: number | undefined;
+  let oldest: HistoryVersion | undefined;
   do {
     const answer = historyListSchema.safeParse(await api.history(capture.noteId, cursor));
     // A sign-in page or a gateway answered in the server's place.
     if (!answer.success) throw new BlockedError();
     const list = answer.data;
-    if (list.summary.epoch !== capture.epoch) return null;
+    if (list.summary.epoch !== capture.epoch) return { known: null, mayHaveExpired: false };
     const same = list.versions.find(
       (version) =>
         version.contentKey === capture.contentKey ||
@@ -2027,39 +2034,82 @@ async function versionWithContentOf(capture: HistoryCapture) {
           version.readingKey !== null &&
           version.readingKey === capture.readingKey),
     );
-    if (same) return same;
+    if (same) return { known: same, mayHaveExpired: false };
+    oldest = list.versions.at(-1) ?? oldest;
     cursor = list.nextCursor ?? undefined;
   } while (cursor);
-  return null;
+  const mayHaveExpired = !!oldest && oldest.sequence > 1 && capture.capturedAt < oldest.receivedAt;
+  return { known: null, mayHaveExpired };
 }
+/**
+ * Sends a version after the ones its tab made of the note before it. The server passes over one that
+ * comes after a newer one of the same tab, and a tab without the outbox leaves those that it could
+ * not send to the tab that has it. One that the server, or something in front of it, turns down does
+ * not hold up the others: it stays on the device, and is still saved if it gets through later.
+ */
 async function sendHistoryCapture(id: string): Promise<TxidResponse> {
-  let record = await getHistoryRecord(id);
-  if (!record?.capture || record.rejected) return { txid: null };
-  try {
-    let result: Awaited<ReturnType<typeof api.captureHistory>>;
-    // Sent this late, a text the server already has would be listed again, as the newest.
-    const known = record.recovered ? await versionWithContentOf(record.capture) : null;
+  const record = await getHistoryRecord(id);
+  if (!isUnsent(record)) return { txid: null };
+  const { originId } = record.capture;
+  const earlier = (await historyRecordsForNote(record.noteId))
+    .filter(isUnsent)
+    .filter((other) => other.capture.originId === originId && other.id < id)
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const other of earlier)
     try {
-      result = known
-        ? { txid: null, versionId: known.id, version: known }
-        : await api.captureHistory(record.noteId, record.capture);
+      await uploadHistoryCapture(other, true);
     } catch (error) {
-      if (historyErrorCode(error) !== 'HISTORY_PARENT_MISSING' || !record.fallback) throw error;
-      record = { ...record, capture: record.fallback };
-      await storeHistoryRecord(record);
-      result = await api.captureHistory(record.noteId, record.capture!);
+      if (error instanceof ChangeHeldError) throw error;
+      const classified = classifyWriteError(error, true);
+      // Behind a hotel's sign-in page none gets through, and they are to go in order after it.
+      const isTurnedDown =
+        classified instanceof NonRetriableError ||
+        (classified instanceof BlockedError && (await isServerThere()));
+      if (!isTurnedDown) throw error;
     }
-    const parsed = historyCaptureResultSchema.parse(ownAnswer(result));
-    if (parsed.version && parsed.version.id !== id) {
-      const archive = historyArchiveSchema.parse(
-        await api.historyVersion(record.noteId, parsed.version.id),
-      );
-      for (const version of archive.versions) await cacheHistoryVersion(version);
+  return uploadHistoryCapture(record, record.recovered);
+}
+type UnsentHistory = StoredHistory & { capture: HistoryCapture };
+const isUnsent = (record: StoredHistory | null): record is UnsentHistory =>
+  !!record?.capture && record.pending && !record.rejected;
+
+/** `isLate` for one that is sent well after it was made. */
+async function uploadHistoryCapture(record: UnsentHistory, isLate = false): Promise<TxidResponse> {
+  const { id, noteId, fallback } = record;
+  let { capture } = record;
+  const post = async (originId: string) => {
+    try {
+      return ownAnswer(await api.captureHistory(noteId, { ...capture, originId }));
+    } catch (error) {
+      if (historyErrorCode(error) !== 'HISTORY_PARENT_MISSING' || !fallback) throw error;
+      capture = fallback;
+      await storeHistoryRecord({ ...record, capture });
+      return ownAnswer(await api.captureHistory(noteId, { ...capture, originId }));
     }
-    if (parsed.version)
-      for (const listener of historyUploaded) listener(record.noteId, id, parsed.version);
-    await markHistoryUploaded(id, parsed.version);
-    return { txid: parsed.txid };
+  };
+  const asKnown = (known: HistoryVersion) => ({ txid: null, versionId: known.id, version: known });
+  try {
+    // Sent this late, a text the server already has would be listed again, as the newest.
+    const known = isLate ? (await lookUpContentOf(capture)).known : null;
+    let result = historyCaptureResultSchema.parse(
+      known ? asKnown(known) : await post(capture.originId),
+    );
+    if (!result.version) {
+      // The server has it from an earlier try, or passed over it for a newer one of the same tab. It
+      // does not say which. Under an origin of its own, there is no newer one, and it is saved once.
+      const { known: saved, mayHaveExpired } = await lookUpContentOf(capture);
+      if (saved) result = asKnown(saved);
+      // One that expired must not come back as the newest. The list still shows this device's own.
+      else if (!mayHaveExpired) result = historyCaptureResultSchema.parse(await post(id));
+    }
+    const { version } = result;
+    if (version && version.id !== id) {
+      const archive = historyArchiveSchema.parse(await api.historyVersion(noteId, version.id));
+      for (const each of archive.versions) await cacheHistoryVersion(each);
+    }
+    if (version) for (const listener of historyUploaded) listener(noteId, id, version);
+    await markHistoryUploaded(id, version);
+    return { txid: result.txid };
   } catch (error) {
     if (
       error instanceof ApiError &&

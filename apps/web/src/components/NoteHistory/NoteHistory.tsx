@@ -119,6 +119,25 @@ const failure = (error: unknown) => {
 const readsSame = (one: HistoryVersion, other: HistoryVersion) =>
   one.contentKey === other.contentKey ||
   (one.readingKey !== null && one.readingKey === other.readingKey);
+/**
+ * The server's versions, with those that this device has sent and the server does not list: an app
+ * before this one took a version for saved that the server had passed over. Only one whose text is not
+ * listed, here or in `rows`, since the server also keeps a text it has already as the version it has.
+ * Each goes where its time puts it.
+ */
+function withPassedOver(
+  listed: readonly HistoryVersion[],
+  passedOver: readonly HistoryVersion[],
+  rows: readonly HistoryVersion[],
+) {
+  const all = [...listed];
+  for (const version of passedOver) {
+    if ([...rows, ...all].some((other) => readsSame(other, version))) continue;
+    const next = all.findIndex((other) => other.receivedAt <= version.capturedAt);
+    all.splice(next < 0 ? all.length : next, 0, version);
+  }
+  return all;
+}
 type Snapshot = {
   id: string;
   /** The ones to read, a restorable one first; any of them is the snapshot. */
@@ -212,6 +231,8 @@ export function NoteHistory({
   const [versions, setVersions] = useState<HistoryVersion[]>([]);
   const [available, setAvailable] = useState(new Set<string>());
   const [local, setLocal] = useState(new Set<string>());
+  /** Of those, the ones that are still to be sent. */
+  const [unsent, setUnsent] = useState(new Set<string>());
   const [selected, setSelected] = useState<HistoryVersion | null>(null);
   const [state, setState] = useState<HistoryState | null>(null);
   // The snapshot before the one being read, to mark what changed; null when it cannot be read.
@@ -251,26 +272,22 @@ export function NoteHistory({
       const records = await historyRecordsForNote(note.id);
       if (!mounted.current) return;
       const known = new Set(history?.versions.map((row) => row.id));
-      const pending = records.filter(
-        (row) =>
-          row.capture &&
-          !known.has(row.id) &&
-          (row.pending ||
-            row.rejected ||
-            !history ||
-            (!!row.version && row.epoch === history.summary.epoch)),
-      );
-      const rows = pending.map((row) => ({
-        ...row.capture!,
-        sequence: 0,
-        receivedAt: row.capture!.capturedAt,
-      }));
-      const ids = new Set(rows.map((row) => row.id));
+      const rows: HistoryVersion[] = [];
+      const passedOver: HistoryVersion[] = [];
+      for (const { capture, ...row } of records) {
+        if (!capture || known.has(row.id)) continue;
+        const version = { ...capture, sequence: 0, receivedAt: capture.capturedAt };
+        if (row.pending || row.rejected || !history) rows.push(version);
+        else if (row.epoch === history.summary.epoch)
+          (row.version ? rows : passedOver).push(version);
+      }
+      const ids = new Set([...rows, ...passedOver].map((row) => row.id));
       setVersions([
         ...rows.reverse(),
-        ...(history?.versions ?? []).filter((row) => !ids.has(row.id)),
+        ...withPassedOver(history?.versions ?? [], passedOver, rows),
       ]);
       setLocal(ids);
+      setUnsent(new Set(records.filter((row) => row.pending).map((row) => row.id)));
       setAvailable(
         new Set(records.filter((row) => row.capture || row.version).map((row) => row.id)),
       );
@@ -737,7 +754,9 @@ export function NoteHistory({
         !connected
           ? 'Restoring the original requires a connection to check for newer edits.'
           : local.has(selected.id)
-            ? 'This local version can be restored after it syncs.'
+            ? unsent.has(selected.id)
+              ? 'This local version can be restored after it syncs.'
+              : 'This version is only on this device. Save it as a new note to use it.'
             : null,
       ].filter((note) => note !== null);
   const dockButton =
