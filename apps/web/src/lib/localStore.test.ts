@@ -463,6 +463,58 @@ describe('opening the database while other tabs do', () => {
     }
   });
 
+  describe('deletes files of which one is in use', () => {
+    const inUse = new DOMException('In use', 'NoModificationAllowedError');
+    function storeFiles(names: string[], held: string) {
+      const files = new Set(names);
+      vi.stubGlobal('navigator', {
+        ...navigator,
+        locks: navigator.locks,
+        storage: {
+          getDirectory: async () => ({
+            keys: async function* () {
+              yield* [...files];
+            },
+            removeEntry: async (name: string) => {
+              if (name === held) throw inUse;
+              files.delete(name);
+            },
+          }),
+        },
+      });
+      return files;
+    }
+
+    it.each(['of another account', 'of this page'])(
+      'all but that one, and says that it is left (%s)',
+      async (whose) => {
+        const files = storeFiles(
+          ['catch-ada.sqlite-journal', 'catch-ada.sqlite-wal', 'catch-ada.sqlite'],
+          'catch-ada.sqlite-journal',
+        );
+        const deleting =
+          whose === 'of this page'
+            ? (await openLocalDatabase('ada'))?.destroy(async () => true)
+            : deleteLocalDatabase('ada');
+        await expect(deleting).rejects.toBe(inUse);
+        expect([...files]).toEqual(['catch-ada.sqlite-journal']);
+      },
+    );
+
+    it('but not the journals of a database that stays, which may need them', async () => {
+      const names = ['catch-ada.sqlite-journal', 'catch-ada.sqlite'];
+      const files = storeFiles(names, 'catch-ada.sqlite');
+      await expect(deleteLocalDatabase('ada')).rejects.toBe(inUse);
+      expect([...files]).toEqual(names);
+    });
+
+    it('and none of an account whose id starts with this one’s', async () => {
+      const files = storeFiles(['catch-ada2.sqlite', 'catch-ada.sqlite'], '');
+      await deleteLocalDatabase('ada');
+      expect([...files]).toEqual(['catch-ada2.sqlite']);
+    });
+  });
+
   it('has nothing to delete where the browser has no file system', async () => {
     vi.stubGlobal('navigator', { locks: navigator.locks });
     await expect(deleteLocalDatabase('one')).resolves.toBeUndefined();

@@ -36,6 +36,7 @@ vi.mock('./collections', () => ({
 vi.mock('./localStore', () => ({
   deleteLocalDatabase: mocks.deleteDatabase,
   deleteOutbox: mocks.deleteOutbox,
+  isInUse: (error: unknown) => error instanceof DOMException,
   queuedWriteIds: mocks.queued,
 }));
 vi.mock('./historyStorage', () => ({ deleteHistoryStorage: mocks.deleteRest }));
@@ -392,5 +393,80 @@ describe.each(['ada', 'bob'])('the unsent changes of %s, counted again', (id) =>
     expect(mocks.accounts).toContainEqual(expect.objectContaining({ token: `${id}-again` }));
     expect(localStorage.getItem(key)).toBeNull();
     expect(mocks.deleteOutbox).not.toHaveBeenCalled();
+  });
+});
+
+describe('a database that a closing tab still has open', () => {
+  const inUse = () => new DOMException('In use', 'NoModificationAllowedError');
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mocks.accounts = [account('ada')];
+    mark('bob');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    mocks.deleteDatabase.mockReset();
+  });
+
+  it('is deleted a moment later, without another page load', async () => {
+    rememberUnfinished('bob');
+    mocks.deleteDatabase.mockRejectedValueOnce(inUse()).mockRejectedValueOnce(inUse());
+    const finished = finishSignOuts();
+    await vi.advanceTimersByTimeAsync(99);
+    expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(401);
+    await finished;
+    expect(mocks.deleteDatabase).toHaveBeenCalledTimes(3);
+    expect(unfinishedSignOuts()).toEqual([]);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('is left to the next page if it is never let go, and holds up no other', async () => {
+    mark('cleo');
+    rememberUnfinished('bob');
+    rememberUnfinished('cleo');
+    mocks.deleteDatabase.mockImplementation(async (id: string) => {
+      if (id === 'bob') throw inUse();
+    });
+    void finishSignOuts();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(unfinishedSignOuts()).toEqual(['bob']);
+    expect(console.warn).toHaveBeenCalledOnce();
+    mocks.deleteDatabase.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mocks.deleteDatabase).not.toHaveBeenCalled();
+  });
+
+  it('is not tried again when it is left for another reason', async () => {
+    rememberUnfinished('bob');
+    mocks.deleteDatabase.mockRejectedValue(new Error('Disk failure'));
+    void finishSignOuts();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
+    expect(unfinishedSignOuts()).toEqual(['bob']);
+  });
+
+  it('is kept once its account has signed in again', async () => {
+    rememberUnfinished('bob');
+    mocks.deleteDatabase.mockRejectedValue(inUse());
+    void finishSignOuts();
+    await vi.advanceTimersByTimeAsync(50);
+    signInAgain('bob');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.deleteDatabase).toHaveBeenCalledOnce();
+    expect(mocks.deleteOutbox).toHaveBeenCalledOnce();
+    expect(unfinishedSignOuts()).toEqual([]);
+  });
+
+  it('is deleted after another account signed out, which does not wait for that', async () => {
+    mocks.accounts = [account('ada'), account('bob')];
+    vi.stubGlobal('fetch', async () => ({}));
+    mocks.deleteDatabase.mockRejectedValueOnce(inUse()).mockRejectedValueOnce(inUse());
+    expect(await signOutAccount(account('bob'), null)).toBeNull();
+    expect(mocks.accounts).toEqual([account('ada')]);
+    expect(unfinishedSignOuts()).toEqual(['bob']);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(unfinishedSignOuts()).toEqual([]);
   });
 });

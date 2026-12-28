@@ -98,6 +98,7 @@ vi.mock('./collections', () => ({
 vi.mock('./localStore', () => ({
   deleteLocalDatabase: async () => {},
   deleteOutbox: () => {},
+  isInUse: () => false,
   queuedWriteIds: async () => [],
 }));
 vi.mock('./historyStorage', () => ({ deleteHistoryStorage: async () => {} }));

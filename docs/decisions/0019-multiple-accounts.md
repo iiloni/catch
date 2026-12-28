@@ -150,7 +150,10 @@ browser, which gets one second more.
 A database that does not close holds a sign-out up for five seconds at most. The account then leaves
 all the same, `catch-unfinished-sign-outs` remembers it, and the pages that load after it delete the
 rest (`finishSignOuts`), unless it has signed in again. The same goes for data that could not be
-deleted for another reason, such as another tab having it open.
+deleted for another reason, such as another tab having it open. The browser lets go of a closed tab's
+files only a moment after the tab, so a file in use is tried again after 0.1, 0.4 and 1.5 seconds, also
+once another account was signed out from the list, where no page loads. While the database file itself is
+in use its journals stay, since an account that signs in again may need them to open it.
 
 A sign-out whose tab closes midway is dropped, not finished: the account is still signed in, and
 nobody is there to be asked about changes the server does not have. The tab signing out holds a Web

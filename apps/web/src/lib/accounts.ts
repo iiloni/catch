@@ -20,7 +20,7 @@ import { editorNote, quickNote, quickNoteMounted } from './dockState';
 import { deleteHistoryStorage } from './historyStorage';
 import { forgetImport } from './imports';
 import { linkCaptureOpen } from './linkCapture';
-import { deleteLocalDatabase, deleteOutbox, queuedWriteIds } from './localStore';
+import { deleteLocalDatabase, deleteOutbox, isInUse, queuedWriteIds } from './localStore';
 import { nativeReminders } from './nativeReminders';
 import { nativeWidgets } from './nativeWidgets';
 import {
@@ -356,7 +356,7 @@ async function clearAccountWidgets(userId?: string) {
   }
 }
 
-/** Deletes the data of an account that this page has not opened. Returns whether all of it went. */
+/** Deletes the data of an account that this page has not opened. Returns why some of it is left. */
 async function deleteAccountData(id: string) {
   // Asked for before anything is waited for. The account may sign in again meanwhile, and the
   // outbox it opens then comes after this deletion, with changes that nobody else has.
@@ -368,13 +368,19 @@ async function deleteAccountData(id: string) {
     clearIncomingShares(id),
     forgetVault(id),
   ]);
-  for (const result of removed) {
-    if (result.status === 'rejected') {
-      console.warn("Some of a signed-out account's data is still on this device.", result.reason);
-    }
-  }
-  return removed.every(({ status }) => status === 'fulfilled');
+  return removed.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
 }
+
+function reportLeft(errors: readonly unknown[]) {
+  for (const error of errors)
+    console.warn("Some of a signed-out account's data is still on this device.", error);
+}
+
+/**
+ * How long to wait before trying again to delete a file that is in use: the browser lets go of a
+ * closed tab's files a moment after the tab is gone.
+ */
+const TRY_AGAIN_MS = [100, 400, 1500];
 
 /**
  * Deletes what earlier sign-outs had to leave behind: a database that did not close, or one that
@@ -384,9 +390,14 @@ export async function finishSignOuts() {
   for (const userId of unfinishedSignOuts()) {
     // It may be signing in now, which then waits until this is done.
     await whileSigningOut(userId, async () => {
-      // One that signed in again uses that data, also after its session has ended.
-      const isBack = isListed(userId) || !isLeaving(userId);
-      if (isBack || (await deleteAccountData(userId))) forgetUnfinished(userId);
+      for (const wait of [...TRY_AGAIN_MS, null]) {
+        // One that signed in again uses that data, also after its session has ended.
+        const isBack = isListed(userId) || !isLeaving(userId);
+        const left = isBack ? [] : await deleteAccountData(userId);
+        if (left.length === 0) return forgetUnfinished(userId);
+        if (wait === null || !left.some(isInUse)) return reportLeft(left);
+        await after(wait);
+      }
     });
   }
 }
@@ -401,7 +412,10 @@ export async function signOutAccount(
   agreed: number | null,
 ): Promise<Unsent | null> {
   if (account.user.id === getSignedInUser()?.id) return signOutCurrentAccount(agreed);
-  return signingOut(account.user.id, agreed, (goesOn) => leaveOther(account, goesOn));
+  const unsent = await signingOut(account.user.id, agreed, (goesOn) => leaveOther(account, goesOn));
+  // No page load follows to do it.
+  if (unfinishedSignOuts().includes(account.user.id)) void finishSignOuts();
+  return unsent;
 }
 
 async function leaveOther(account: Account, goesOn: GoesOn) {
@@ -417,7 +431,9 @@ async function leaveOther(account: Account, goesOn: GoesOn) {
   );
   const { id } = account.user;
   if (!(await goesOn())) return;
-  if (!(await deleteAccountData(id))) rememberUnfinished(id);
+  const left = await deleteAccountData(id);
+  reportLeft(left);
+  if (left.length > 0) rememberUnfinished(id);
   // The last time it is asked: all that follows is a moment's work, and the phone cannot give back
   // what it forgets.
   if (!(await goesOn())) return;
