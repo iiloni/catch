@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type SuccessContext = { response: Response; request: { url: string }; data: unknown };
 const mocks = vi.hoisted(() => ({
-  success: undefined as ((context: SuccessContext) => void) | undefined,
+  success: undefined as ((context: SuccessContext) => Promise<void>) | undefined,
   serverSignOut: vi.fn(async (): Promise<unknown> => ({})),
   save: vi.fn(async (_body: unknown, _token: string): Promise<unknown> => ({ ok: true })),
   remove: vi.fn(async (): Promise<unknown> => ({ ok: true })),
@@ -74,7 +74,7 @@ vi.mock('./snooze', () => ({ snoozeMinutes: () => 30, onSnoozeChange: () => () =
 vi.mock('./serverUrl', () => ({ getServerUrl: () => 'http://server' }));
 vi.mock('better-auth/react', () => ({
   createAuthClient: (options: {
-    fetchOptions: { onSuccess: (context: SuccessContext) => void };
+    fetchOptions: { onSuccess: (context: SuccessContext) => Promise<void> };
   }) => {
     mocks.success = options.fetchOptions.onSuccess;
     return { signOut: mocks.serverSignOut };
@@ -160,11 +160,13 @@ function closeTabs() {
 
 async function signIn(user: typeof ada) {
   await load();
-  mocks.success?.({
+  await mocks.success?.({
     response: new Response(null, { headers: { 'set-auth-token': `${user.id}-token` } }),
     request: { url: 'http://server/api/auth/sign-in/email' },
     data: { user },
   });
+  // The page that follows frees the account's lock.
+  await vi.advanceTimersByTimeAsync(1000);
 }
 
 /** Signs out, and closes the tab while the server has yet to end the session. */

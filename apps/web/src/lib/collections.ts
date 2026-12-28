@@ -143,7 +143,12 @@ import { type LogPosition, logPositionSchema, ShapeLogs } from './shapeLog';
 import { MAX_WAIT_MS, retryingShape, tryAgainSoon } from './shapeRetry';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
-import { isLeaving, isSigningOut as isSigningOutNow, signOutSettled } from './signOutLock';
+import {
+  type GoesOn,
+  isLeaving,
+  isSigningOut as isSigningOutNow,
+  signOutSettled,
+} from './signOutLock';
 import { watchPreferences } from './storage';
 import {
   addPendingWrite,
@@ -1520,21 +1525,30 @@ export async function resumeOutbox() {
 
 /**
  * Signs out of this device: forgets writes that have not synced and deletes the device's
- * copy of the user's data. The page must reload afterwards.
+ * copy of the user's data. Stops once the sign-out no longer `goesOn`. The page must reload
+ * afterwards.
  */
-export async function clearLocalData() {
-  finished.forget();
-  // One that cannot be read is still deleted below.
-  await executor.clearOutbox().catch(() => {});
-  executor.dispose();
-  await clearAttachmentFiles();
-  if (user) await clearIncomingShares(user.id);
-  if (user) await forgetVault(user.id);
-  if (user) await deleteHistoryStorage(user.id);
+export async function clearLocalData(goesOn: GoesOn) {
+  const steps = [
+    () => finished.forget(),
+    // One that cannot be read is still deleted below.
+    () => executor.clearOutbox().catch(() => {}),
+    () => executor.dispose(),
+    clearAttachmentFiles,
+    () => user && clearIncomingShares(user.id),
+    () => user && forgetVault(user.id),
+    () => user && deleteHistoryStorage(user.id),
+  ];
+  for (const step of steps) {
+    if (!(await goesOn())) return;
+    await step();
+  }
+  if (!(await goesOn())) return;
   try {
-    await database?.destroy();
+    await database?.destroy(goesOn);
   } finally {
-    if (user) deleteOutbox(user.id);
+    // Closing the database can take a while. The outbox by now may be the one of a new session.
+    if (user && (await goesOn())) deleteOutbox(user.id);
   }
 }
 
