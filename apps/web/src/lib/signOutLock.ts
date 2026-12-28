@@ -1,7 +1,7 @@
 // `auth.ts` imports this file too. Neither may use the other while it loads.
 import { getAccounts } from './auth';
 import { waitsForSignOut } from './signInWait';
-import { callOffSignOut, isLeaving } from './signOutMark';
+import { callOffSignOut, isLeaving, SETTLE_MS } from './signOutMark';
 
 /** Held while a tab signs the account out. The browser lets go of it when the tab closes. */
 const lockName = (userId: string) => `catch-signing-out:${userId}`;
@@ -14,11 +14,6 @@ const lockName = (userId: string) => `catch-signing-out:${userId}`;
  */
 const SIGN_OUT_LIMIT_MS = 20_000;
 
-/**
- * How long after a sign-out or a sign-in to look at what it left: another tab's last changes to
- * local storage can arrive after its lock has gone.
- */
-const SETTLE_MS = 1000;
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -34,8 +29,12 @@ export type GoesOn = () => Promise<boolean>;
  */
 export async function whileSigningOut<T>(
   userId: string,
-  leave: (goesOn: GoesOn) => Promise<T>,
+  /** `isJoined` says whether another tab is signing the account out as well. */
+  leave: (goesOn: GoesOn, isJoined: () => Promise<boolean>) => Promise<T>,
 ): Promise<T> {
+  // Without locks this says so only until this one has begun.
+  const isBehind = !navigator.locks && (await isSigningOut(userId));
+  const isJoined = async () => isBehind || (await signingOutTabs(userId)) > 1;
   const run = () => {
     const start = Date.now();
     let looked = start;
@@ -46,7 +45,7 @@ export async function whileSigningOut<T>(
       if (now - start >= SIGN_OUT_LIMIT_MS && now - looked >= SETTLE_MS) await wait(SETTLE_MS);
       looked = Date.now();
       return isLeaving(userId);
-    });
+    }, isJoined);
   };
   if (navigator.locks) {
     const mode = 'shared';
@@ -78,9 +77,13 @@ export async function isSigningOut(userId: string) {
     const age = Date.now() - Number(localStorage.getItem(lockName(userId)));
     return age >= 0 && age < SIGN_OUT_LIMIT_MS;
   }
-  const { held = [] } = await navigator.locks.query();
+  return (await signingOutTabs(userId)) > 0;
+}
+
+async function signingOutTabs(userId: string) {
+  const { held = [] } = (await navigator.locks?.query()) ?? {};
   // One that is not shared is `unlessSigningOut`.
-  return held.some(({ name, mode }) => name === lockName(userId) && mode === 'shared');
+  return held.filter(({ name, mode }) => name === lockName(userId) && mode === 'shared').length;
 }
 
 /** Runs `act` while no tab can begin to sign the account out. Null if one is doing so. */

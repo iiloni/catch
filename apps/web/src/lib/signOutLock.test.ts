@@ -346,6 +346,23 @@ describe.each(['with', 'without'])('signing in again %s Web Locks', (locks) => {
   });
 });
 
+it('knows whether another tab signs the account out as well', async () => {
+  const joined: boolean[] = [];
+  const ask = async (_: unknown, isJoined: () => Promise<boolean>) =>
+    void joined.push(await isJoined());
+  await lock.whileSigningOut('ada', ask);
+  signOutElsewhere('bob');
+  await lock.whileSigningOut('ada', ask);
+  signOutElsewhere('ada');
+  await lock.whileSigningOut('ada', ask);
+  Reflect.deleteProperty(navigator, 'locks');
+  await lock.whileSigningOut('ada', ask);
+  signOutElsewhere('ada');
+  await vi.advanceTimersByTimeAsync(0);
+  await lock.whileSigningOut('ada', ask);
+  expect(joined).toEqual([false, false, true, false, true]);
+});
+
 it('gives a stuck sign-out time to hear of the sign-in that went ahead', async () => {
   let asked = never();
   let thaw = () => {};

@@ -173,7 +173,7 @@ async function signIn(user: typeof ada) {
 async function cutSignOutShort() {
   mocks.serverSignOut.mockClear();
   mocks.serverSignOut.mockImplementation(never);
-  void tab.accounts.signOutCurrentAccount();
+  void tab.accounts.signOutCurrentAccount(null);
   await vi.advanceTimersByTimeAsync(1000);
   expect(mocks.serverSignOut).toHaveBeenCalledOnce();
   closeTabs();
@@ -299,7 +299,7 @@ describe('notifications after a sign-out that was cut short', () => {
   ])('are on again at the next start, when closed while %s', async (_, hang, ms) => {
     await ringing();
     hang();
-    void tab.accounts.signOutCurrentAccount();
+    void tab.accounts.signOutCurrentAccount(null);
     await vi.advanceTimersByTimeAsync(ms);
     closeTabs();
     await start();
@@ -328,7 +328,7 @@ describe('notifications after a sign-out that was cut short', () => {
     await load();
     mocks.serverSignOut.mockImplementation(never);
     mocks.clearLocal.mockImplementation(never);
-    void tab.accounts.signOutCurrentAccount();
+    void tab.accounts.signOutCurrentAccount(null);
     await vi.advanceTimersByTimeAsync(1000);
     window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
     await vi.advanceTimersByTimeAsync(9000);
@@ -344,7 +344,7 @@ describe('notifications after a sign-out that was cut short', () => {
     vi.spyOn(tab.auth.authClient, 'signOut').mockImplementation(() => {
       throw new Error('No session client');
     });
-    await expect(tab.accounts.signOutCurrentAccount()).rejects.toThrow('No session client');
+    await expect(tab.accounts.signOutCurrentAccount(null)).rejects.toThrow('No session client');
     await vi.advanceTimersByTimeAsync(5000);
     expect(listed()).toEqual(['ada']);
     expect(savedFor()).toEqual(['ada-token']);
@@ -356,7 +356,7 @@ describe('notifications after a sign-out that was cut short', () => {
     await signIn(bob);
     await start();
     vi.stubGlobal('fetch', async () => new Response('{}'));
-    void tab.accounts.signOutAccount(accountOf('ada'));
+    void tab.accounts.signOutAccount(accountOf('ada'), null);
     await vi.advanceTimersByTimeAsync(1000);
     expect(listed()).toEqual(['bob']);
     closeTabs();
@@ -364,6 +364,24 @@ describe('notifications after a sign-out that was cut short', () => {
     expect(localStorage.getItem('catch-push:ada')).toBeNull();
     expect(localStorage.getItem('catch-push:bob')).toBeNull();
     expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  it('do not come back when a second tab signs the account out as well', async () => {
+    await ringing();
+    const end = Promise.withResolvers<object>();
+    mocks.serverSignOut.mockImplementation(() => end.promise);
+    const first = tab.accounts.signOutCurrentAccount(0);
+    await vi.advanceTimersByTimeAsync(100);
+    await load();
+    // This must not take the mark for one that was left behind, and count under it.
+    const second = tab.accounts.signOutCurrentAccount(0);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(localStorage.getItem('catch-account-removed:ada')).toBe('true');
+    end.resolve({});
+    await vi.advanceTimersByTimeAsync(3000);
+    expect([await first, await second]).toEqual([null, null]);
+    expect(listed()).toEqual([]);
+    expect(localStorage.getItem('catch-push:ada')).toBeNull();
   });
 
   it('stay off where they were off', async () => {
@@ -389,7 +407,7 @@ describe('notifications after a sign-out that was cut short', () => {
     await signIn(bob);
     await ringing();
     vi.stubGlobal('fetch', never);
-    void tab.accounts.signOutAccount(accountOf('bob'));
+    void tab.accounts.signOutAccount(accountOf('bob'), null);
     await vi.advanceTimersByTimeAsync(1000);
     closeTabs();
     await start();
@@ -435,7 +453,7 @@ describe('storing changes after a sign-out that was cut short', () => {
     await load();
     mocks.serverSignOut.mockImplementation(never);
     mocks.clearLocal.mockImplementation(never);
-    void tab.accounts.signOutCurrentAccount();
+    void tab.accounts.signOutCurrentAccount(null);
     await vi.advanceTimersByTimeAsync(1000);
     window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
     await vi.advanceTimersByTimeAsync(9000);
@@ -461,7 +479,7 @@ describe('storing changes after a sign-out that was cut short', () => {
     await signIn(ada);
     mocks.serverSignOut.mockImplementation(never);
     mocks.clearLocal.mockImplementation(never);
-    void tab.accounts.signOutCurrentAccount();
+    void tab.accounts.signOutCurrentAccount(null);
     await vi.advanceTimersByTimeAsync(1000);
     await start();
     expect(marked('ada')).toBe(true);
@@ -469,7 +487,7 @@ describe('storing changes after a sign-out that was cut short', () => {
 
   it('is not once the sign-out has finished', async () => {
     await signIn(ada);
-    void tab.accounts.signOutCurrentAccount();
+    void tab.accounts.signOutCurrentAccount(null);
     await vi.advanceTimersByTimeAsync(8000);
     expect(listed()).toEqual([]);
     window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
@@ -483,7 +501,7 @@ describe('storing changes after a sign-out that was cut short', () => {
     vi.spyOn(tab.auth.authClient, 'signOut').mockImplementation(() => {
       throw new Error('No session client');
     });
-    await expect(tab.accounts.signOutCurrentAccount()).rejects.toThrow('No session client');
+    await expect(tab.accounts.signOutCurrentAccount(null)).rejects.toThrow('No session client');
     await vi.advanceTimersByTimeAsync(5000);
     expect(marked('ada')).toBe(false);
   });
@@ -494,7 +512,7 @@ describe('notifications while another tab signs an account out', () => {
     if (users.length > 1) await signIn(bob);
     await ringing();
     mocks.serverSignOut.mockImplementation(never);
-    void tab.accounts.signOutCurrentAccount();
+    void tab.accounts.signOutCurrentAccount(null);
     await vi.advanceTimersByTimeAsync(1000);
     // Another tab opens, on the same account.
     const { push, accounts } = await load();
@@ -518,7 +536,7 @@ describe('notifications after a sign-out that finished', () => {
   ])('are off when the account signs in again, when the server %s', async (_, server) => {
     await ringing();
     server();
-    void tab.accounts.signOutCurrentAccount();
+    void tab.accounts.signOutCurrentAccount(null);
     await vi.advanceTimersByTimeAsync(8000);
     expect(listed()).toEqual([]);
     expect(localStorage.getItem('catch-push:ada')).toBeNull();
@@ -546,7 +564,7 @@ describe('notifications after a sign-out that finished', () => {
     mocks.save.mockReturnValueOnce(new Promise<void>((resolve) => (saved = resolve)));
     void tab.push.syncPush();
     await vi.advanceTimersByTimeAsync(0);
-    void tab.accounts.signOutCurrentAccount();
+    void tab.accounts.signOutCurrentAccount(null);
     await vi.advanceTimersByTimeAsync(8000);
     expect(listed()).toEqual([]);
     saved();
@@ -574,7 +592,7 @@ describe('reminders on the phone', () => {
   /** Signs Bob out while Ada is in use, and closes the app midway. */
   async function cutBobShort() {
     vi.stubGlobal('fetch', never);
-    void tab.accounts.signOutAccount(accountOf('bob'));
+    void tab.accounts.signOutAccount(accountOf('bob'), null);
     await vi.advanceTimersByTimeAsync(1000);
     closeTabs();
   }
@@ -724,7 +742,7 @@ describe('reminders on the phone', () => {
   describe('after a sign-out that finished', () => {
     it('are off, also when the account signs in again', async () => {
       await phoneWith(true, ada);
-      await tab.accounts.signOutCurrentAccount();
+      await tab.accounts.signOutCurrentAccount(null);
       expect(phone).toMatchObject({ enabled: false, accounts: {}, rung: false });
       closeTabs();
       await signIn(ada);
@@ -735,7 +753,7 @@ describe('reminders on the phone', () => {
     it('are gone for that account alone', async () => {
       await phoneWith(true, bob, ada);
       vi.stubGlobal('fetch', async () => new Response('{}'));
-      await tab.accounts.signOutAccount(accountOf('bob'));
+      await tab.accounts.signOutAccount(accountOf('bob'), null);
       expect(Object.keys(phone.accounts)).toEqual(['ada']);
       expect(ringing()).toEqual(['ada']);
       closeTabs();

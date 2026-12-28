@@ -37,7 +37,7 @@ beforeEach(() => {
   mocks.accounts = [ada, bob];
   mocks.blocked.mockReturnValue(false);
   mocks.unsyncedChanges.mockResolvedValue(0);
-  mocks.signOutAccount.mockResolvedValue(undefined);
+  mocks.signOutAccount.mockResolvedValue(null);
 });
 
 const openList = () => fireEvent.click(screen.getByRole('button', { name: 'Account: Ada' }));
@@ -74,6 +74,7 @@ describe('AccountSwitcher', () => {
   it('asks, then signs another account out and drops it from the list', async () => {
     mocks.signOutAccount.mockImplementation(async () => {
       mocks.accounts = [ada];
+      return null;
     });
     render(<AccountSwitcher />);
     openList();
@@ -81,7 +82,7 @@ describe('AccountSwitcher', () => {
     expect(await screen.findByRole('dialog', { name: 'Sign out bob@example.com?' })).toBeVisible();
     expect(mocks.signOutAccount).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await waitFor(() => expect(mocks.signOutAccount).toHaveBeenCalledWith(bob));
+    await waitFor(() => expect(mocks.signOutAccount).toHaveBeenCalledWith(bob, 0));
     openList();
     expect(screen.queryByRole('button', { name: 'bob@example.com' })).not.toBeInTheDocument();
   });
@@ -104,7 +105,7 @@ describe('AccountSwitcher', () => {
     expect(await screen.findByText('Unsynced: 2')).toBeInTheDocument();
     expect(mocks.signOutAccount).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await waitFor(() => expect(mocks.signOutAccount).toHaveBeenCalledWith(bob));
+    await waitFor(() => expect(mocks.signOutAccount).toHaveBeenCalledWith(bob, 2));
   });
 
   it('warns when it cannot tell whether changes have synced', async () => {
@@ -114,6 +115,24 @@ describe('AccountSwitcher', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign out bob@example.com' }));
     expect(await screen.findByText('Unsynced: null')).toBeInTheDocument();
     expect(mocks.signOutAccount).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(mocks.signOutAccount).toHaveBeenCalledWith(bob, null));
+  });
+
+  it('asks again when there are more changes than it was told to delete', async () => {
+    mocks.unsyncedChanges.mockResolvedValue(1);
+    mocks.signOutAccount.mockResolvedValueOnce({ pending: 3 });
+    render(<AccountSwitcher />);
+    openList();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out bob@example.com' }));
+    await screen.findByText('Unsynced: 1');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(await screen.findByText('There are new changes. Unsynced: 3')).toBeVisible();
+    expect(screen.getByRole('dialog', { name: 'Sign out bob@example.com?' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    openList();
+    expect(screen.getByRole('button', { name: 'bob@example.com' })).toBeVisible();
+    expect(mocks.signOutAccount).toHaveBeenCalledOnce();
   });
 
   it('moves an account with the arrow keys and saves the order', () => {

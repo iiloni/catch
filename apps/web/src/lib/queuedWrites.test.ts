@@ -192,13 +192,11 @@ describe('leaving the page right after a change', () => {
   it('keeps one that waited for a sign-out, once that proves to be cut short', async () => {
     const kept = stubLeavingPage();
     let isSigningOut = true;
-    const outbox = createOutboxStorage(
-      'ada',
-      () => isSigningOut,
-      async () => {
+    const outbox = createOutboxStorage('ada', () => isSigningOut, {
+      settled: async () => {
         isSigningOut = false;
       },
-    );
+    });
     void outbox.set('tx:1', 'write');
     await settle();
     expect(kept()).toEqual(['tx:1']);
@@ -246,11 +244,9 @@ describe('a new write while its account is signing out', () => {
   let isSigningOut = true;
   let settle = () => {};
   const open = () =>
-    createOutboxStorage(
-      'ada',
-      () => isSigningOut,
-      () => new Promise<void>((resolve) => (settle = resolve)),
-    );
+    createOutboxStorage('ada', () => isSigningOut, {
+      settled: () => new Promise<void>((resolve) => (settle = resolve)),
+    });
   beforeEach(() => {
     isSigningOut = true;
   });
@@ -301,6 +297,35 @@ describe('a new write while its account is signing out', () => {
   });
 });
 
+describe('while a sign-out counts the changes', () => {
+  let isHeld = false;
+  let settle = () => {};
+  const open = () =>
+    createOutboxStorage('ada', () => false, {
+      isHeld: () => isHeld,
+      isEarlier: (id) => id.startsWith('earlier'),
+      settled: () => new Promise<void>((resolve) => (settle = resolve)),
+    });
+
+  it('stores those made before, and one made since only after that', async () => {
+    const outbox = open();
+    await outbox.set('tx:earlier-1', 'first');
+    isHeld = true;
+    const since = outbox.set('tx:since', 'new');
+    await outbox.set('tx:earlier-2', 'was on its way');
+    // How a try went.
+    await outbox.set('tx:earlier-1', 'tried');
+    expect(await outbox.get('tx:earlier-1')).toBe('tried');
+    expect(await queuedWriteIds('ada')).toEqual(['earlier-1', 'earlier-2']);
+    expect(outbox.isWaiting()).toBe(true);
+    isHeld = false;
+    settle();
+    await since;
+    expect(outbox.isWaiting()).toBe(false);
+    expect(await queuedWriteIds('ada')).toContain('since');
+  });
+});
+
 describe('an outbox that another tab deletes as it signs the account out', () => {
   let isSigningOut = false;
   const open = () => createOutboxStorage('ada', () => isSigningOut);
@@ -318,6 +343,18 @@ describe('an outbox that another tab deletes as it signs the account out', () =>
     await expect(outbox.keys()).rejects.toThrow('signing out');
     await expect(outbox.get('tx:1')).rejects.toThrow('signing out');
     expect(await left()).toEqual([]);
+  });
+
+  it('is not made anew by a tab that has not opened it, as one that takes it over', async () => {
+    isSigningOut = true;
+    const outbox = open();
+    await expect(outbox.open()).rejects.toThrow('signing out');
+    await expect(outbox.keys()).rejects.toThrow('signing out');
+    expect(await left()).toEqual([]);
+    // The account stayed after all, or is back.
+    isSigningOut = false;
+    await outbox.open();
+    expect(await outbox.keys()).toEqual([]);
   });
 
   it('keeps what is written after the sign-out was cut short', async () => {

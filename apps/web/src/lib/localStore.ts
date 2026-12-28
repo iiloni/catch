@@ -73,13 +73,30 @@ export async function openLocalDatabase(
 export function createOutboxStorage(
   userId: string | null,
   isSigningOut = () => false,
-  signOutSettled = async () => {},
+  hold: Partial<SignOutHold> = {},
 ): OutboxStorage {
   if (!userId) return new MemoryStorage();
-  return new IndexedDBOutbox(outboxName(userId), 'transactions', isSigningOut, signOutSettled);
+  return new IndexedDBOutbox(outboxName(userId), 'transactions', isSigningOut, {
+    isHeld: isSigningOut,
+    isEarlier: () => false,
+    settled: async () => {},
+    ...hold,
+  });
 }
 
+/** How a sign-out holds up new writes. */
+type SignOutHold = {
+  /** Whether a new write has to wait: also while the sign-out counts those it would delete. */
+  isHeld: () => boolean;
+  /** Whether the write with this id was made before that, so that the count waits for it. */
+  isEarlier: (id: string) => boolean;
+  /** Settles once the sign-out has finished, or has been called off. */
+  settled: () => Promise<void>;
+};
+
 type OutboxStorage = StorageAdapter & {
+  /** Whether new writes wait for a sign-out to settle. */
+  isWaiting: () => boolean;
   /** Rejects when the store cannot be opened. */
   open: () => Promise<void>;
   /**
@@ -118,8 +135,6 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   private readonly gone = new Set<string>();
   /** Those this page has stored or read. */
   private readonly known = new Set<string>();
-  /** Whether a sign-out deleted the store. */
-  private deleted = false;
   /** New writes wait here for a sign-out to settle. */
   private waiting: Promise<void> | null = null;
 
@@ -127,7 +142,7 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     dbName: string,
     storeName: string,
     private readonly isSigningOut: () => boolean,
-    private readonly signOutSettled: () => Promise<void>,
+    private readonly hold: SignOutHold,
   ) {
     super(dbName, storeName);
     // biome-ignore lint/complexity/useLiteralKeys: private.
@@ -169,15 +184,14 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   }
 
   private async openAfterSignOut(openDB: () => Promise<IDBDatabase>) {
-    // Reading would make it anew too.
-    if (this.deleted) this.refuseWhileSigningOut();
+    // Another tab may have deleted it, and reading would make it anew too.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    if (this['db'] === null) this.refuseWhileSigningOut();
     const connection = await openDB();
-    this.deleted = false;
     // Another tab that signs the account out deletes the outbox. Kept open, this connection would
     // hold that up, and with it signing in again, and what is queued here since would go with it.
     connection.onversionchange = () => {
       connection.close();
-      this.deleted = true;
       // biome-ignore lint/complexity/useLiteralKeys: private.
       if (this['db'] === connection) this['db'] = null;
     };
@@ -206,7 +220,8 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     if (this.isSigningOut() && this.known.has(key)) return;
     // The account stays if its sign-out is cut short, and then this must not be lost. Another tab
     // can find that first: what is written then still goes after what waits here.
-    if (this.isSigningOut() || this.waiting) await this.waitForSignOut();
+    if (this.isSigningOut() || (this.isLater(key) && (this.hold.isHeld() || this.waiting)))
+      await this.waitForSignOut();
     this.refuseWhileSigningOut();
     if (this.gone.has(key)) return;
     await super.set(key, value);
@@ -287,8 +302,17 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     await (navigator.locks ? navigator.locks.request(name, run) : run());
   }
 
+  isWaiting() {
+    return this.waiting !== null;
+  }
+
+  /** Whether a write is not one of those that a sign-out counts. */
+  private isLater(key: string) {
+    return !this.known.has(key) && !this.hold.isEarlier(key.slice(QUEUED.length));
+  }
+
   private waitForSignOut() {
-    this.waiting ??= Promise.race([this.signOutSettled(), wait(SIGN_OUT_WAIT_MS)]).finally(() => {
+    this.waiting ??= Promise.race([this.hold.settled(), wait(SIGN_OUT_WAIT_MS)]).finally(() => {
       this.waiting = null;
     });
     return this.waiting;
@@ -383,6 +407,7 @@ async function removeBrowserDatabase(name: string) {
 }
 
 class MemoryStorage implements OutboxStorage {
+  isWaiting = () => false;
   open = async () => {};
   rehearseRemoval = async () => {};
   readonly taken = null;

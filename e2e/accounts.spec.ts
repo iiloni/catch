@@ -172,7 +172,7 @@ test('signing out asks first about changes another tab has queued', async ({ pag
   await tab.getByRole('button', { name: 'Sign out', exact: true }).click();
   const confirm = tab.getByRole('dialog', { name: 'Sign out?' });
   await expect(confirm).toContainText(
-    /Signing out deletes (1 unsynced change|\d+ unsynced changes)/,
+    /Signing out deletes (1 change that has|\d+ changes that have) not reached the server/,
   );
   await confirm.getByRole('button', { name: 'Cancel' }).click();
   await expect(confirm).toBeHidden();

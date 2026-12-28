@@ -1009,6 +1009,48 @@ describe('a server that comes back while the device keeps its connection', {
       expect(sent()).toEqual(['Kitchen', 'Garden']);
     });
 
+    it('leaves no empty outbox in a tab that takes it over once the account has left', async () => {
+      isTaken = true;
+      await open();
+      mark('true');
+      indexedDB.deleteDatabase(`catch-outbox-${USER}`);
+      isTaken = false;
+      inLine.shift()?.({});
+      await pass(20_000);
+      const left = (await indexedDB.databases()).map(({ name }) => name);
+      expect(left).not.toContain(`catch-outbox-${USER}`);
+      mark(null);
+    });
+
+    it('gets nothing while the changes are counted, and all of them if it stays', async () => {
+      await waitLong();
+      takes();
+      mark('counting 1');
+      const { checkCompatibility } = await import('./compatibility');
+      await checkCompatibility(true);
+      await pass(90_000);
+      expect(sent()).toEqual([]);
+      // One made since is on the screen, but not among those that are counted.
+      await create('Attic');
+      await pass(100);
+      expect(await stored()).toHaveLength(2);
+      mark(null);
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen', 'Garden', 'Attic']);
+      expect(await stored()).toEqual([]);
+    });
+
+    it('gets what a tab without the outbox sends while they are counted', async () => {
+      isTaken = true;
+      await open();
+      takes();
+      mark('counting 1');
+      await create('Kitchen');
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen']);
+      mark(null);
+    });
+
     it('gets nothing more of a change that a tab without the outbox sends', async () => {
       isTaken = true;
       await open();

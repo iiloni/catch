@@ -6,15 +6,8 @@ import { AccountSummary } from '@/components/AccountSummary/AccountSummary';
 import { ChangeName } from '@/components/ChangeName/ChangeName';
 import { ChangePassword } from '@/components/ChangePassword/ChangePassword';
 import { SettingsRow, SettingsSection } from '@/components/SettingsSection/SettingsSection';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { signOutCurrentAccount, unsyncedChanges, unsyncedWarning } from '@/lib/accounts';
+import { SignOutDialog, type SignOutQuestion } from '@/components/SignOutDialog/SignOutDialog';
+import { signOutCurrentAccount, unsyncedChanges } from '@/lib/accounts';
 import { getSignedInUser } from '@/lib/auth';
 import { getServerUrl } from '@/lib/serverUrl';
 
@@ -24,13 +17,14 @@ export const Route = createFileRoute('/_app/settings/account')({
 
 function AccountSettings() {
   const [user, setUser] = useState(getSignedInUser);
-  // What signing out would delete, while it is being asked about. Null when it is not known.
-  const [confirming, setConfirming] = useState<{ pending: number | null } | null>(null);
+  const [question, setQuestion] = useState<SignOutQuestion | null>(null);
 
   async function askToSignOut() {
+    const asked = { title: 'Sign out?', signOut: signOutCurrentAccount };
     const pending = user ? await unsyncedChanges({ user }).catch(() => null) : null;
-    if (pending === 0) await signOutCurrentAccount();
-    else setConfirming({ pending });
+    if (pending !== 0) return setQuestion({ ...asked, pending });
+    const unsent = await signOutCurrentAccount(0);
+    if (unsent) setQuestion({ ...asked, ...unsent, again: true });
   }
 
   return (
@@ -53,28 +47,7 @@ function AccountSettings() {
           Sign out
         </button>
       </div>
-      <Dialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
-        {confirming && (
-          <DialogContent>
-            <DialogTitle>Sign out?</DialogTitle>
-            <DialogDescription>{unsyncedWarning(confirming.pending)}</DialogDescription>
-            <div className="flex justify-end gap-2">
-              <DialogClose asChild>
-                <Button variant="ghost" className="rounded-full">
-                  Cancel
-                </Button>
-              </DialogClose>
-              <Button
-                variant="destructive"
-                className="rounded-full"
-                onClick={signOutCurrentAccount}
-              >
-                Sign out
-              </Button>
-            </div>
-          </DialogContent>
-        )}
-      </Dialog>
+      <SignOutDialog question={question} onAsk={setQuestion} />
     </div>
   );
 }
