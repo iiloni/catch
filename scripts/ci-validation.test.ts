@@ -831,17 +831,26 @@ test('failures are repeated only once, on the first attempt of a full run on mai
     outputs?: object;
     result?: string;
     isCancelled?: boolean;
+    build?: string;
   }) =>
-    runInNewContext(guard.replace('needs.*.result', 'results'), {
-      cancelled: () => overrides.isCancelled ?? false,
-      contains: (values: string[], value: string) => values.includes(value),
-      results: ['success', overrides.result ?? 'failure'],
-      github: {
-        event_name: overrides.event_name ?? 'schedule',
-        run_attempt: overrides.run_attempt ?? '1',
+    runInNewContext(
+      guard
+        .replace('needs.*.result', 'results')
+        .replace('needs.e2e-build.result', "needs['e2e-build'].result"),
+      {
+        cancelled: () => overrides.isCancelled ?? false,
+        contains: (values: string[], value: string) => values.includes(value),
+        results: ['success', overrides.result ?? 'failure'],
+        github: {
+          event_name: overrides.event_name ?? 'schedule',
+          run_attempt: overrides.run_attempt ?? '1',
+        },
+        needs: {
+          reuse: { outputs: { run_checks: 'true', scope: 'full', ...overrides.outputs } },
+          'e2e-build': { result: overrides.build ?? 'success' },
+        },
       },
-      needs: { reuse: { outputs: { run_checks: 'true', scope: 'full', ...overrides.outputs } } },
-    });
+    );
   assert.equal(repeats({}), true);
   assert.equal(repeats({ event_name: 'workflow_dispatch', outputs: { on_main: 'true' } }), true);
   assert.equal(repeats({ event_name: 'workflow_dispatch' }), false);
@@ -850,6 +859,8 @@ test('failures are repeated only once, on the first attempt of a full run on mai
   }
   assert.equal(repeats({ run_attempt: '2' }), false);
   assert.equal(repeats({ isCancelled: true }), false);
+  // Without a build there is nothing to repeat the tests on.
+  assert.equal(repeats({ build: 'failure' }), false);
   assert.equal(repeats({ outputs: { run_checks: 'false' } }), false);
   for (const result of ['success', 'skipped', 'cancelled']) {
     assert.equal(repeats({ result }), false);

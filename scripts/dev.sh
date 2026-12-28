@@ -199,6 +199,10 @@ trace=()
 
 run_production_e2e() {
     local development_url='' status
+    [[ -f $env_file ]] || {
+        echo "No production stack is up. Use './scripts/dev.sh e2e-production', which starts one." >&2
+        return 2
+    }
     # In CI both stacks can be up, and then this also runs the tests that need the other one.
     if [[ -n ${GITHUB_ACTIONS:-} && -n $("${development[@]}" ps -q --status running app) ]]; then
         development_url=http://localhost:$(env_file=$worktree_env env_value CATCH_PORT)

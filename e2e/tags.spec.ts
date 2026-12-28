@@ -1711,7 +1711,9 @@ test('offline subtree deletion preserves a sibling assigned by another device', 
     )
     .toBe(true);
   // No code can load offline.
-  await page.evaluate(() => import('/src/lib/tags.ts'));
+  await page.evaluate(async () => {
+    await import('/src/lib/tags.ts');
+  });
   await page.context().setOffline(true);
   await endOpenRequests(page);
   expect(

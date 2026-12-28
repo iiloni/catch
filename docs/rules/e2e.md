@@ -41,9 +41,10 @@ paths:
 - Tag a test `@development` only when a build can't run it, and write the reason above it.
 - **Cut the server off with `cutOffServer` in `e2e/serverConnection.ts`**, not with `page.route` or
   `setOffline` alone. A build holds a request per table open for up to 20 seconds, which still brings
-  changes. A page that has not loaded yet has none open, so there `page.route` is enough. After a
-  route that changes what the tables get, call `endOpenRequests`, or the app asks only 20 seconds
-  later. `answerEverySecond` is for a test that needs a table read again and again.
+  what another device changes. A page that has not loaded yet has none open, so there `page.route` is
+  enough, as `setOffline` is while nothing else changes anything. After a route that changes what the
+  tables get, call `endOpenRequests`, or the app asks only 20 seconds later. `answerEverySecond` is for
+  a test that needs a table read again and again.
 - Tests block the service worker, so a page cannot load code offline: cut off `/api` alone, or load
   lazy code before going offline. Only the service worker's own test in `e2e/sharing.spec.ts` allows it.
 - A build's security policy blocks `eval` and `new Function` in the page.

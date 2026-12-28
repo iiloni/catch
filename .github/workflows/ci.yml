@@ -135,8 +135,8 @@ jobs:
         env:
           SCOPE: ${{ needs.reuse.outputs.scope }}
 
-  # The production build that the browser tests of this run use, made once. It is the image that
-  # releases ship, and also serves the modules that tests import (scripts/e2e-source.ts).
+  # The production build that the browser tests of this run use, made once. It is made as a release's
+  # image is, and also serves the modules that tests import (scripts/e2e-source.ts).
   e2e-build:
     name: build for browser tests
     needs: reuse
@@ -395,8 +395,8 @@ jobs:
   # jobs should be rerun once, by hand (docs/ci.md, "Full runs on main").
   repeat-failures:
     name: repeat failures
-    needs: [reuse, check, e2e-desktop, e2e-android, e2e-development]
-    if: ${{ !cancelled() && contains(needs.*.result, 'failure') && github.run_attempt == 1 && needs.reuse.outputs.run_checks == 'true' && needs.reuse.outputs.scope == 'full' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && needs.reuse.outputs.on_main == 'true') }}
+    needs: [reuse, check, e2e-build, e2e-desktop, e2e-android, e2e-development]
+    if: ${{ !cancelled() && needs.e2e-build.result == 'success' && contains(needs.*.result, 'failure') && github.run_attempt == 1 && needs.reuse.outputs.run_checks == 'true' && needs.reuse.outputs.scope == 'full' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && needs.reuse.outputs.on_main == 'true') }}
     runs-on: ubuntu-latest
     # Running into this counts as failing again.
     timeout-minutes: 60

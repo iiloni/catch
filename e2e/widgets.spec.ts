@@ -456,7 +456,9 @@ test('widget images encode bounded attachment and link thumbnails and work from 
   await reloadApp(page);
   await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
   // The files are what has to be there offline, not this module.
-  await page.evaluate(() => import('/src/lib/widgetImages.ts'));
+  await page.evaluate(async () => {
+    await import('/src/lib/widgetImages.ts');
+  });
   await context.setOffline(true);
   try {
     const cached = await encode('attachment', attachment);

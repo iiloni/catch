@@ -53,12 +53,14 @@ still fails at once, and no test is ever repeated. Each repeat leaves a warning 
 
 The job `build for browser tests` builds the production image once per run, and every machine that
 runs browser tests starts it with `CATCH_STACK=production ./scripts/dev.sh up`. That stack
-([`docker-compose.e2e.yml`](../docker-compose.e2e.yml)) differs from a real server in three ways:
+([`docker-compose.e2e.yml`](../docker-compose.e2e.yml)) differs from a real server in four ways:
 
 - **The web app was built with `E2E_SOURCE=1`**, which adds files at the source paths that tests
   import ([`e2e-source.ts`](../scripts/e2e-source.ts)). The app's own files come from the same code
   and settings. No release sets it, and the image doesn't build if those files are in it without it.
 - **Caddy serves it over HTTP/2**, as a real proxy does, with a certificate made for that stack.
+- **Its channel is `dev`**, as on the development server, so the icons and the update page are those of
+  Catch Dev.
 - **It holds the sample data**, registration is open, and nothing limits sign-in attempts.
 
 Tests tagged `@development` can't run there. In CI they report as the projects
