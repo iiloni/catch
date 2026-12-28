@@ -147,7 +147,7 @@ export function VaultSettings() {
         {keyLeft && (
           <SettingsRow
             icon={TriangleAlert}
-            label="Could not delete the vault's key"
+            label="Could not delete vault key"
             description={<span className="whitespace-normal">It may still be on this device</span>}
           >
             <Button

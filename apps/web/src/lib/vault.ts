@@ -751,7 +751,7 @@ export async function lockVault() {
 }
 
 const reportKeyLeft = () =>
-  toast.error("Could not delete the vault's key", {
+  toast.error('Could not delete vault key', {
     // One at a time, however often it fails.
     id: 'vault-key-left',
     description: key
