@@ -120,6 +120,17 @@ function tableIsBack(table: string) {
   serverIsBack();
 }
 
+const answerListeners = new Set<() => void>();
+
+/**
+ * Calls `listener` each time the server gives a table's rows, or says that there are none. Unlike the
+ * check, that takes its database, as a change does.
+ */
+export function onTableAnswer(listener: () => void) {
+  answerListeners.add(listener);
+  return () => void answerListeners.delete(listener);
+}
+
 /** The check works after it had not. It may never fail again, so one too soon is told of later. */
 function checkIsBack() {
   clearTimeout(heldBack);
@@ -420,7 +431,10 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
       }
       // The server's own, also one that says that Electric is down.
       if (mayBeOwnAnswer(response)) noteLetThrough(table);
-      if (response.ok) tableIsBack(table);
+      if (response.ok) {
+        tableIsBack(table);
+        for (const listener of answerListeners) listener();
+      }
       return response;
     } catch (error) {
       if (!(error instanceof CompatibilityError)) {

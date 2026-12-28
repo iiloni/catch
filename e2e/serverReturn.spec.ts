@@ -39,6 +39,15 @@ const tries = (page: Page) =>
 
 const TITLES = ['Bake rye', 'Simmer broth'];
 
+/** The notes' titles as the server has them, without what this page still shows over them. */
+const serverTitles = (page: Page) =>
+  page.evaluate(async () => {
+    const { notesCollection } = await import('/src/lib/collections.ts');
+    return [...notesCollection._state.syncedData.values()]
+      .map(({ content }) => String(JSON.stringify(content).match(/(Bake|Simmer) \w+/)?.[0]))
+      .sort();
+  });
+
 /** The title that a request gives a note, if that is what it does. */
 const titleSent = (request: Request) =>
   request.method() === 'PATCH' && request.url().includes('/api/notes/')
@@ -158,37 +167,62 @@ test('changes are sent soon after the server is back, though it holds the tables
   await waitForSyncedRow(page, 'Bake rye');
 });
 
-test('a change that gets no answer does not hold up the others once the server is back', async ({
-  page,
-}) => {
-  await start(page);
-  let isAway = false;
-  const sent: string[] = [];
-  await page.route('**/api/**', async (route) => {
-    if (isAway) return route.abort('connectionrefused');
-    const titles = titleSent(route.request());
-    sent.push(...titles);
-    // The server vanishes with the first change on its way, without closing the connection.
-    if (titles.length > 0 && sent.length === 1) {
+for (const arrives of ['late', 'at once'] as const)
+  test(`a text edit that gets no answer holds nothing up, also if it arrives ${arrives}`, async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(isMobile && arrives !== 'late', NOT_LAYOUT);
+    await start(page);
+    let isAway = false;
+    const sent: string[] = [];
+    const answers: unknown[] = [];
+    let deliver = async (): Promise<unknown> => null;
+    await page.route('**/api/**', async (route) => {
+      if (isAway) return route.abort('connectionrefused');
+      const request = route.request();
+      const titles = titleSent(request);
+      sent.push(...titles);
+      if (titles.length === 0) return route.fallback();
+      if (sent.length > 1) {
+        const response = await route.fetch();
+        answers.push(await response.json());
+        return route.fulfill({ response });
+      }
+      // The server vanishes with the first change on its way, without closing the connection.
       isAway = true;
-      return;
-    }
-    return route.fallback();
+      const copy = { headers: await request.allHeaders(), data: request.postData() ?? '' };
+      deliver = async () => (await page.request.patch(request.url(), copy)).json();
+      if (arrives === 'at once') answers.push(await deliver());
+    });
+    await retitle(page, 'Bake bread', 'Bake rye');
+    await retitle(page, 'Simmer stock', 'Simmer broth');
+    await expect(waiting(page)).toHaveAccessibleName('Offline, 2 changes waiting', {
+      timeout: 30_000,
+    });
+    isAway = false;
+    // Within 40 seconds of when it left, the next answer to a table, and five seconds after that.
+    await expect
+      .poll(() => sent, { timeout: 90_000, intervals: [50] })
+      .toEqual(['Bake rye', ...TITLES]);
+    await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
+    await expect.poll(() => serverTitles(page), { timeout: 30_000 }).toEqual(TITLES);
+    const changed = { txid: expect.any(Number) };
+    const hadIt = { txid: null, appliedTxid: expect.any(Number) };
+    expect(answers).toEqual(arrives === 'late' ? [changed, changed] : [changed, hadIt, changed]);
+
+    await retitle(page, 'Bake rye', 'Bake buns');
+    await expect
+      .poll(() => serverTitles(page), { timeout: 30_000 })
+      .toEqual(['Bake buns', 'Simmer broth']);
+    if (arrives === 'late') expect(await deliver()).toEqual({ txid: null });
+    // Whatever that changed would stream before this does.
+    await retitle(page, 'Simmer broth', 'Simmer soup');
+    await expect
+      .poll(() => serverTitles(page), { timeout: 30_000 })
+      .toEqual(['Bake buns', 'Simmer soup']);
+    await expect(card(page, 'Bake buns')).toBeVisible();
   });
-  await retitle(page, 'Bake bread', 'Bake rye');
-  await retitle(page, 'Simmer stock', 'Simmer broth');
-  await expect.poll(() => sent).toEqual(['Bake rye']);
-  await expect(waiting(page)).toHaveAccessibleName('Offline, 2 changes waiting', {
-    timeout: 30_000,
-  });
-  isAway = false;
-  await expect
-    .poll(() => sent, { timeout: 60_000, intervals: [50] })
-    .toEqual(['Bake rye', ...TITLES]);
-  await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
-  await waitForSyncedRow(page, 'Bake rye');
-  await waitForSyncedRow(page, 'Simmer broth');
-});
 
 test('a change that a proxy refuses is not sent over and over while a table fails', async ({
   page,
