@@ -369,7 +369,7 @@ test('a quick note list also reorders by holding, while a tap still edits text',
   const items = editor.locator('[data-content-type="checkListItem"]');
   await items.first().locator('p').tap();
   await expect(editor).toBeFocused();
-  await page.keyboard.press('End');
+  await caretToEnd(items.first().locator('p'));
   await page.keyboard.type('!');
   await expect(items.first()).toHaveText('First!');
   const from = await center(items.first());
@@ -424,10 +424,11 @@ for (const kind of ['checkListItem', 'bulletListItem', 'numberedListItem']) {
     }
     const item = (id: string) =>
       dialog.locator(`.bn-editor [data-node-type="blockOuter"][data-id="${id}"]`);
-    await item('item-0')
-      .locator(`:scope > [data-node-type="blockContainer"] > [data-content-type="${kind}"]`)
-      .click();
-    await page.keyboard.press('End');
+    await caretToEnd(
+      item('item-0').locator(
+        `:scope > [data-node-type="blockContainer"] > [data-content-type="${kind}"]`,
+      ),
+    );
     await page.keyboard.press('Control+b');
     await page.keyboard.type('!');
     const row = item('item-0').locator(

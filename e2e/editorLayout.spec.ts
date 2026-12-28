@@ -1,5 +1,5 @@
 import { expect, type Page, test } from './fixtures';
-import { openNote, seedNotes, settledBox, signUp } from './helpers';
+import { caretToEnd, openNote, seedNotes, settledBox, signUp } from './helpers';
 
 /**
  * Records the sync pill in every frame until it shows only `label` and its `moving` side has
@@ -139,8 +139,7 @@ test('the sync pill slides from above and changes width without moving the heade
     if (route.request().method() === 'PATCH') await holdWrite;
     await route.continue();
   });
-  await dialog.getByText('Read a few pages').click();
-  await page.keyboard.press('End');
+  await caretToEnd(dialog.getByText('Read a few pages'));
   const entrance = recordPill(page, 'Syncing…', 'top');
   await page.keyboard.type(' and take some notes');
   await expect(status.getByText('Syncing…')).toBeVisible();

@@ -9,6 +9,7 @@ Decision: ADR 0007; rules: [sync.md](../rules/sync.md). Start in `lib/collection
 the collections and sends each queued write (`pushWrites`). Around it, `lib/shapeLog.ts` follows how
 far each collection's stream has read, `lib/shapeRetry.ts` says when one that failed tries again,
 `lib/compatibility.ts` tells when the server is back, which has the outbox send what waits,
+`lib/unanswered.ts` gives up a text edit that gets no answer, so that it is sent again,
 `lib/localStore.ts` keeps the rows and the outbox on the device, `lib/outboxLeader.ts` picks the tab
 that has the outbox and corrects its queued writes, `lib/finishedWrites.ts` takes what is done out of
 it in order,
