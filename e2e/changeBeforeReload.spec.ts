@@ -177,13 +177,14 @@ test('a vault key the device cannot delete is reported, and does not open the va
   ).toBeVisible();
   await expect(page.getByText('It may still be on this device', { exact: true })).toBeVisible();
   expect(await opensByItself(page)).toBe(true);
-  // A try that fails again says so again, though the toast it was asked from is leaving.
+  // A try that fails again says so in a toast of its own, as the one it was asked from leaves.
   const toasts = page.locator('[data-sonner-toast]');
+  await toasts.evaluate((toast) => toast.setAttribute('data-first-try', ''));
   await toasts.getByRole('button', { name: 'Try again' }).click();
-  await expect(toasts).toHaveCount(1);
-  await expect(toasts).toContainText('Could not delete vault key');
-  // Longer than a toast takes to leave.
-  await page.waitForTimeout(500);
+  await expect(page.locator('[data-sonner-toast]:not([data-first-try])')).toContainText(
+    'Could not delete vault key',
+  );
+  await expect(page.locator('[data-first-try]')).toHaveCount(0);
   await expect(toasts).toHaveCount(1);
 
   // Neither this tab nor a new one opens the vault with the key that is left.
