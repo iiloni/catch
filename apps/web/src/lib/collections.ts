@@ -80,8 +80,22 @@ import {
   watchAttachmentFiles,
 } from './attachmentFiles';
 import { getAuthToken, resolveSignedInUser } from './auth';
-import { BlockedError, describeWrite, madeAnew, ownAnswer, withoutGone } from './blockedWrites';
-import { CompatibilityError, noteWriteDone, onServerBack, watchWritesSent } from './compatibility';
+import {
+  BlockedError,
+  describeWrite,
+  discardOf,
+  madeAnew,
+  ownAnswer,
+  withoutGone,
+} from './blockedWrites';
+import {
+  CompatibilityError,
+  isServerThere,
+  noteWriteDone,
+  onServerBack,
+  watchWritesSent,
+} from './compatibility';
+import { FinishedWrites } from './finishedWrites';
 import {
   historyOriginId,
   historyUploaded,
@@ -101,6 +115,7 @@ import {
   createOutboxStorage,
   deleteOutbox,
   openLocalDatabase,
+  outboxName,
   SIGN_OUT_WAIT_MS,
 } from './localStore';
 import { mergeQueuedWrites } from './mergeQueuedWrites';
@@ -115,6 +130,7 @@ import {
   readOutboxFirst,
   serverHas,
   storeQueue,
+  storeQueued,
   takeOut,
 } from './outboxLeader';
 import { getServerUrl } from './serverUrl';
@@ -129,11 +145,13 @@ import {
   addPendingWrite,
   getPendingWriteIds,
   getSyncStatus,
+  isSettledWrite,
   settlePendingWrite,
+  subscribeToSyncStatus,
   updateSyncStatus,
   useAwaitingSync,
 } from './syncStatus';
-import { type TakenMutation, TakenWrites } from './takenWrites';
+import { type TakenMutation, type TakenStore, TakenWrites } from './takenWrites';
 import { forgetVault } from './vaultKeyStore';
 import { type WidgetImageSource, widgetImageSources } from './widgetImages';
 import { widgetSnapshot } from './widgetSnapshot';
@@ -398,9 +416,6 @@ export const noteHistoryCollection = createCollection(
   ),
 );
 
-// Controls must stay hydrated even before the viewer opens: queued captures await this shape.
-if (user) noteHistoryCollection.subscribeChanges(() => {}, { includeInitialState: true });
-
 /** Settles once a change the vault's own requests made has synced back, or after a wait. */
 export const awaitVaultSync = (txid: number | null) =>
   txid === null
@@ -429,11 +444,62 @@ const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut, async 
   if (user) await signOutSettled(user.id);
 });
 
+/**
+ * What is to be kept of the writes that the device could not keep as taken, and of the parts of others
+ * (`splitTaken`). It is tried once more before they leave the outbox: a page that then opens offline
+ * would otherwise show the rows from before them.
+ */
+const unkept = new Map<string, string>();
+const partsOf = (id: string) => [...unkept.keys()].filter((part) => part.startsWith(`${id}:`));
+
+async function keepParts(id: string) {
+  for (const part of partsOf(id)) {
+    await outboxStorage.taken?.take(part, unkept.get(part) ?? '');
+    unkept.delete(part);
+  }
+}
+
+/** Takes the writes that are done out of the outbox, in order also when the device's storage fails. */
+const finished = new FinishedWrites(outboxName(user?.id ?? ''), {
+  remove: async (id) => {
+    await keepParts(id).catch(() => {});
+    const value = unkept.get(id);
+    const isKept =
+      value !== undefined &&
+      (await outboxStorage.taken?.take(id, value).then(
+        () => true,
+        () => false,
+      ));
+    if (!isKept) await executor.removeFromOutbox(id);
+    for (const each of [id, ...partsOf(id)]) unkept.delete(each);
+  },
+  rehearse: (id) => outboxStorage.rehearseRemoval(id),
+  store: async (ids) => {
+    for (const id of ids) await keepParts(id);
+    await storeQueued(executor, ids);
+  },
+  isSigningOut,
+});
+
+/** Moves writes out of the outbox too, so not before the older ones that are done. */
+const takenInOrder: TakenStore | null = outboxStorage.taken && {
+  ...outboxStorage.taken,
+  take: async (id, value) => {
+    try {
+      if (!(await finished.clear())) throw new Error('An older change is still in the outbox.');
+      await outboxStorage.taken?.take(id, value);
+    } catch (error) {
+      unkept.set(id, value);
+      throw error;
+    }
+  },
+};
+
 /** Writes the server has taken, which stay on the device until their rows are. */
 const takenWrites = new TakenWrites(
   shapeLogs,
   writableCollections,
-  database && outboxStorage.taken && { store: outboxStorage.taken, rows: database.rows },
+  database && takenInOrder && { store: takenInOrder, rows: database.rows },
   (collectionId, row) => {
     if (collectionId !== noteTagsCollection.id) return row;
     // Of two changes to a note's tags, the server fits what one left to the other.
@@ -491,12 +557,11 @@ async function pushWrites({
   if (isQueued) hasSent = () => false;
   /** What is not through yet. */
   let left: PendingMutation[] = [];
+  if (discarded.has(transaction.id)) {
+    await dropDiscarded(transaction, accepted);
+    throw new NonRetriableError('Discarded');
+  }
   try {
-    if (discarded.has(transaction.id)) {
-      if (heldUp?.id === transaction.id)
-        for (const globalKey of heldUp.accepted) accepted.add(globalKey);
-      throw new NonRetriableError('Discarded');
-    }
     const { requests, implied } = requestsFor(transaction.mutations, {
       idempotencyKey,
       metadata: transaction.metadata,
@@ -564,34 +629,41 @@ async function pushWrites({
   } catch (error) {
     const isDiscarded = discarded.has(transaction.id);
     const classified = classifyWriteError(error, isDiscarded);
-    // What was sent directly is undone rather than tried again, so it holds nothing up.
-    if (isQueued)
-      noteHeldUp(
-        classified instanceof BlockedError ? { id: transaction.id, left, accepted } : null,
-      );
     addImplied();
+    if (isQueued) noteAccepted(transaction, accepted);
     await splitTaken(transaction, taken);
+    if (classified instanceof BlockedError) {
+      // Such as a hotel's sign-in page, or a proxy whose server restarts. Waiting helps there.
+      const isThere = await isServerThere();
+      // What was sent directly is undone rather than tried again, so it holds nothing up.
+      if (isQueued) noteHeldUp(isThere ? { id: transaction.id, left } : null);
+      updateSyncStatus({ offline: !isThere });
+      throw isThere ? classified : new Error('Server unreachable');
+    }
+    if (isQueued) noteHeldUp(null);
     if (classified instanceof NonRetriableError) {
-      await dropRefused(executor, transaction.id, accepted).catch((problem) =>
-        console.warn('The writes after a refused one could not be corrected.', problem),
-      );
-      if (isDiscarded)
-        await discardDependants(transaction, accepted).catch((problem) =>
-          console.warn('What followed a discarded change could not be discarded.', problem),
-        );
-      settlePendingWrite(transaction.id);
-      if (isQueued) noteWriteDone();
+      if (isDiscarded) await dropDiscarded(transaction, accepted);
+      else {
+        turnedDown.add(transaction.id);
+        await correctLater(transaction.id, accepted);
+        settlePendingWrite(transaction.id);
+        if (isQueued) noteWriteDone();
+      }
     }
     throw classified;
   }
+  // It got through before it could be.
+  discarded.delete(transaction.id);
   updateSyncStatus({ offline: false, signedOut: false });
   if (isQueued) noteHeldUp(null);
   settlePendingWrite(transaction.id);
+  // If the device keeps it all the same, the next page must not undo it with what was built on it.
+  if (discardOf(transaction)) await storeMark(transaction.id, null).catch(() => {});
   // Out of the outbox now rather than once it streams back: a page that closed in between would
   // send it again at its next start, over anything newer. That page shows it instead. What cannot
   // be kept leaves all the same, and the outbox removes it once more after this.
   const kept = !isSigningOut() && taken.length > 0 && takenWrites.take(transaction.id, taken);
-  if (!(await kept)) await executor.removeFromOutbox(transaction.id).catch(() => {});
+  if (!(await kept) && isQueued) await finished.finish(transaction.id);
   await Promise.all(
     waits.map(({ collection, txid }) =>
       // The server has the write; a slow stream only delays the hand-over.
@@ -616,7 +688,8 @@ async function splitTaken(
   // Shown under the write before it is taken out of it, so that it never leaves the screen.
   takenWrites.show(part);
   takeOut(executor, transaction, new Set(taken.map(({ mutation }) => mutation.globalKey)));
-  await kept;
+  // Not stored without that part before it is kept.
+  if (!(await kept)) await finished.store([transaction.id]);
 }
 
 function writableOf(collectionId: string | undefined): WritableCollection {
@@ -889,10 +962,7 @@ function classifyWriteError(error: unknown, quiet: boolean): Error {
   if (error instanceof NonRetriableError) return reject(error.message, quiet);
   if (error instanceof z.ZodError) return reject('Invalid change', quiet);
   // A page in place of the answer, such as a firewall's or a sign-in's, though it says it went well.
-  if (error instanceof BlockedError || error instanceof SyntaxError) {
-    updateSyncStatus({ offline: false });
-    return new BlockedError();
-  }
+  if (error instanceof BlockedError || error instanceof SyntaxError) return new BlockedError();
   if (error instanceof ApiError) {
     if (error.status === 401) {
       updateSyncStatus({ signedOut: true });
@@ -902,9 +972,9 @@ function classifyWriteError(error: unknown, quiet: boolean): Error {
       updateSyncStatus({ offline: true });
       return new Error('Server unavailable');
     }
+    if (!error.refused) return new BlockedError();
     // Refused, so the server is there, and no later success of this write will say so.
     updateSyncStatus({ offline: false });
-    if (!error.refused) return new BlockedError();
     // A 404 is an edit to a note or column deleted on another device before it arrived.
     if (error.status === 404) return reject('It was deleted on another device.', quiet);
     // A 413 is the server's limit on one request or on an account's attachment storage, or
@@ -946,18 +1016,28 @@ async function tryOnceMore() {
   await sender?.executeAll();
 }
 
+type QueuedWrite = { id: string; mutations: PendingMutation[]; metadata?: Record<string, unknown> };
+
 /** Writes the user gave up on, which are dropped in place of their next try. */
 const discarded = new Set<string>();
+/** Writes that the server itself refused. */
+const turnedDown = new Set<string>();
+
+/** Of the write this page tried last, the rows whose change the server took in any of its tries. */
+let tried = { id: '', accepted: new Set<string>() };
+
+function noteAccepted({ id, metadata }: QueuedWrite, accepted: ReadonlySet<string>) {
+  if (tried.id !== id) tried = { id, accepted: new Set() };
+  for (const globalKey of accepted) tried.accepted.add(globalKey);
+  // The outbox stores it again after this.
+  if (discardOf({ metadata })) Object.assign(metadata ?? {}, { discarded: [...tried.accepted] });
+}
 
 /**
- * The write that something in front of the server refuses, with what is left of it to send and the
- * rows the server has. The ones after it wait, and only its next try can tell that it is through.
+ * Shows the write that something in front of the server refuses, by what is left of it to send. The
+ * ones after it wait, and only its next try can tell that it is through.
  */
-type HeldUp = { id: string; left: PendingMutation[]; accepted: ReadonlySet<string> };
-let heldUp: HeldUp | null = null;
-
-function noteHeldUp(next: HeldUp | null) {
-  heldUp = next;
+function noteHeldUp(next: { id: string; left: PendingMutation[] } | null) {
   const described =
     next &&
     describeWrite(next.left, {
@@ -1003,37 +1083,153 @@ async function discardDependants(
   }
 }
 
+const correctLater = (id: string, accepted: ReadonlySet<string>) =>
+  dropRefused(executor, id, accepted).catch((problem) =>
+    console.warn('The writes after a refused one could not be corrected.', problem),
+  );
+
+/**
+ * Undoes a discarded write here, with what cannot be without it. It leaves the outbox after this.
+ * Rejects when the notes of its files could not be stored without them: then it is tried again.
+ */
+async function dropDiscarded(transaction: QueuedWrite, justAccepted: ReadonlySet<string>) {
+  const { id, mutations } = transaction;
+  const accepted = new Set([
+    ...justAccepted,
+    ...(discardOf(transaction) ?? []),
+    ...(tried.id === id ? tried.accepted : []),
+  ]);
+  // A page that has just opened knows what the server has only once the device's rows are in.
+  await readFromDevice(mutations.map(({ collection }) => collection.id));
+  const hasFiles = filesOf(id, accepted).length > 0;
+  if (hasFiles)
+    await readFromDevice([notesCollection.id, vaultNotesCollection.id, attachmentsCollection.id]);
+  const files = filesOf(id, accepted).filter(({ keepsNote }) => keepsNote);
+  if (files.length > 0) {
+    // It builds on this module.
+    const { removeFiles } = await import('./discardBlocked');
+    removeFiles(files);
+    // A page that closes after this one has left would not know of them.
+    await waitForPendingWritesStored();
+    if (files.some(({ file }) => attachmentsCollection.get(file.id)?.deletedAt === null))
+      throw new Error('The files of a discarded change could not be taken out of their notes.');
+  }
+  await correctLater(id, accepted);
+  await discardDependants(transaction, accepted).catch((problem) =>
+    console.warn('What followed a discarded change could not be discarded.', problem),
+  );
+  noteHeldUp(null);
+  settlePendingWrite(id);
+  noteWriteDone();
+}
+
+/** Waits until the device's rows are in these collections. */
+async function readFromDevice(collectionIds: readonly string[]) {
+  await Promise.all(
+    [...new Set(collectionIds)].map((id) => {
+      writableOf(id).startSyncImmediate();
+      return shapeLogs.of(id).hydrated.catch(() => {});
+    }),
+  );
+}
+
 /**
  * Drops a change that something in front of the server keeps refusing, and undoes it here, so that
- * the ones after it are sent. One that gets through after all before then stays. Files go with
- * their blocks: use `discardBlocked` from `lib/discardBlocked.ts`. `prepare` is called once it is
- * sure to go, and before it does.
+ * the ones after it are sent: whatever its last try met, also offline, and on the next page if this
+ * one closes first. One that gets through after all before then stays: `saved`. Rejects when the
+ * device could not take it out of the outbox, or not note that it is discarded: then it stays.
  */
-export async function discardBlockedWrite(id: string, prepare = () => {}) {
+export async function discardBlockedWrite(id: string): Promise<'discarded' | 'saved'> {
+  if (!executor.isOfflineEnabled) throw new Error('Another tab has the outbox.');
+  // One that is asked for twice must not be taken back by the second.
+  const discarding = discards.get(id) ?? discardQueued(id).finally(() => discards.delete(id));
+  discards.set(id, discarding);
+  await discarding;
+  return !discarded.has(id) && !turnedDown.has(id) ? 'saved' : 'discarded';
+}
+
+/** The discards that are being made. */
+const discards = new Map<string, Promise<void>>();
+
+const queuedWrite = (id: string) => queuedWrites(executor).find((write) => write.id === id);
+
+async function discardQueued(id: string) {
+  if (isSettledWrite(id) || !queuedWrite(id)) return;
+  try {
+    // Only tried: it leaves once those after it are corrected, in case the page closes in between.
+    await finished.rehearse(id, async () => {
+      if (!isSettledWrite(id)) await storeMark(id, tried.id === id ? [...tried.accepted] : []);
+    });
+    if (isSettledWrite(id)) return;
+    discarded.add(id);
+    await dropNow(id);
+    if (!isSettledWrite(id)) throw new Error('The change could not be taken out.');
+  } catch (error) {
+    if (isSettledWrite(id)) return;
+    // It stays, as its user is told, also on the next page.
+    discarded.delete(id);
+    const write = queuedWrite(id);
+    if (write && discardOf(write)) {
+      delete write.metadata?.discarded;
+      // A try that ended meanwhile can have stored it so.
+      void finished.store([id]);
+    }
+    throw error;
+  }
+}
+
+/** Stores with a queued write that it is discarded, and what the server has of it, or that it is not. */
+async function storeMark(id: string, accepted: string[] | null) {
+  const write = queuedWrite(id);
+  if (!write) return;
+  write.metadata ??= {};
+  if (accepted) write.metadata.discarded = accepted;
+  else delete write.metadata.discarded;
+  await storeQueued(executor, new Set([id]));
+}
+
+/**
+ * Drops a discarded write, once a try that is under way is over: that can still get it through. Does
+ * not wait for what comes after it, which can take long to send.
+ */
+async function dropNow(id: string) {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to send before the wait is over.
   const sender = executor['executor'];
-  // It may be on its way now.
-  await sender?.executeAll();
-  if (heldUp?.id !== id) return;
-  prepare();
-  discarded.add(id);
-  sender?.resetRetryDelays();
-  await sender?.executeAll();
+  const send = async () => {
+    await sender?.executeAll();
+    if (isSettledWrite(id)) return;
+    sender?.resetRetryDelays();
+    await sender?.executeAll();
+  };
+  let stop = () => {};
+  const settled = new Promise<void>((resolve) => {
+    stop = subscribeToSyncStatus(() => {
+      if (isSettledWrite(id)) resolve();
+    });
+  });
+  try {
+    await Promise.race([send(), settled]);
+  } finally {
+    stop();
+  }
 }
+
+/** Whether the outbox has something to do without a connection. */
+const isDiscardNext = () => discarded.has(queuedWrites(executor)[0]?.id ?? '') && !isSigningOut();
 
 /** Whether the user gave up on the write with this transaction id, so its failure is no news. */
 export const isDiscardedWrite = (id: string) => discarded.has(id);
 
-/**
- * The files whose upload goes when this blocked write is discarded, copies of them included, and
- * whether the note of each stays.
- */
-export function filesOfBlockedWrite(id: string) {
+/** A file whose upload goes with a discarded write, and whether its note stays. */
+export type FileOfDiscarded = { file: Attachment; keepsNote: boolean };
+
+/** The files that go with a queued write if it is discarded, copies of them included. */
+function filesOf(id: string, accepted: ReadonlySet<string>): FileOfDiscarded[] {
   const queue = queuedWrites(executor);
   const place = queue.findIndex((queued) => queued.id === id);
-  const [blocked, ...later] = queue.slice(Math.max(place, 0));
-  if (heldUp?.id !== id || place < 0 || !blocked) return [];
-  const gone = creationsOf(blocked.mutations, heldUp.accepted);
+  const [write, ...later] = queue.slice(Math.max(place, 0));
+  if (place < 0 || !write) return [];
+  const gone = creationsOf(write.mutations, accepted);
   const isGone = (collectionId: string, key: unknown) =>
     gone.some((creation) => creation.collection.id === collectionId && creation.key === key);
   for (const mutation of later.flatMap(({ mutations }) => mutations))
@@ -1092,19 +1288,28 @@ const executor = startOfflineExecutor({
   storage: outboxStorage,
   // Without Web Locks the executor falls back to electing a leader over a BroadcastChannel.
   leaderElection: leader,
-  onlineDetector,
+  onlineDetector: {
+    ...onlineDetector,
+    isOnline: () => onlineDetector.isOnline() || isDiscardNext(),
+  },
   // Called with the writes an earlier visit, or the tab that had the outbox before this one,
   // left in it. They show, and count as pending, until they sync.
   beforeRetry: (queued: OfflineTransaction[]) => {
     const kept = mergeQueuedWrites(queued, notesCollection.id);
-    for (const { id } of kept) addPendingWrite(id);
+    for (const write of kept) {
+      addPendingWrite(write.id);
+      // An earlier page closed before it left.
+      if (discardOf(write)) discarded.add(write.id);
+    }
     return kept;
   },
   onLeadershipChange: (isLeader) => {
     updateSyncStatus({ sharedTab: !isLeader });
     // The tab that has the outbox now finds out for itself.
-    if (!isLeader) noteHeldUp(null);
-    else for (const listener of outboxTakenOver) listener();
+    if (!isLeader) {
+      noteHeldUp(null);
+      finished.forget();
+    } else for (const listener of outboxTakenOver) listener();
   },
 });
 /** A write that was slow to be decided on may show under ones that were queued since. */
@@ -1117,7 +1322,7 @@ readOutboxFirst(executor, () => outboxStorage.open(), {
   restore: restoreTaken,
   shown: () => takenWrites.shown(),
 });
-keepTrying(executor, isSigningOut);
+keepTrying(executor, finished, isSigningOut);
 
 const updateConnection = () => updateSyncStatus({ offline: !onlineDetector.isConnected() });
 updateConnection();
@@ -1134,6 +1339,14 @@ await executor.waitForInit();
 // A tab without the outbox shows what the server has taken too, before anyone can edit the rows
 // from before that.
 if (!executor.isOfflineEnabled) await restoreTaken();
+
+if (user) {
+  // The device reads one thing at a time, and nearly every page needs these first.
+  notesCollection.startSyncImmediate();
+  // Controls must stay hydrated even before the viewer opens: queued captures await this shape. Not
+  // before the page has what it waited for above.
+  noteHistoryCollection.subscribeChanges(() => {}, { includeInitialState: true });
+}
 
 /**
  * Applies the changes `mutate` makes to the collections optimistically and queues them for
@@ -1280,6 +1493,7 @@ export async function resumeOutbox() {
  * copy of the user's data. The page must reload afterwards.
  */
 export async function clearLocalData() {
+  finished.forget();
   // One that cannot be read is still deleted below.
   await executor.clearOutbox().catch(() => {});
   executor.dispose();
@@ -1754,8 +1968,9 @@ export async function waitForNoteWritesSynced(noteId: string) {
   const deadline = Date.now() + 15_000;
   while (
     takenWrites.isWaiting(noteId) ||
-    (await executor.peekOutbox()).some((tx) =>
-      tx.mutations.some((mutation) => String(mutation.key) === noteId),
+    (await executor.peekOutbox()).some(
+      (tx) =>
+        !finished.has(tx.id) && tx.mutations.some((mutation) => String(mutation.key) === noteId),
     )
   ) {
     if (!onlineDetector.isConnected()) throw new Error('Connect to restore the original note.');

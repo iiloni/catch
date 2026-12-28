@@ -60,19 +60,22 @@ and preview must advance independently, including preview versions ahead of stab
   approval is still required, and `run e2e` overrides the exemption. Manual requests and
   merge groups always require full E2E; a release cannot reuse a pass that skipped it.
   PRs test GitHub's temporary merge
-  commit and need not be up to date with `main` to merge; the full suite on each non-exempt
-  `main` push covers combinations of PRs (see [CI setup](../ci.md)). New PR runs cancel superseded
-  PR runs. Non-exempt main pushes, manual CI requests and merge groups request checks and full E2E
-  without a label. PRs and merge groups always test their combined code rather than reusing
-  main/tag CI. The tag-push or manually dispatched
+  commit and need not be up to date with `main` to merge; the full suite on `main` every 4 hours
+  covers combinations of PRs (see [CI setup](../ci.md#full-runs-on-main)). New PR runs cancel
+  superseded PR runs. Main pushes run checks at most. The schedule, manual CI requests and merge
+  groups request checks and full E2E without a label. PRs and merge groups always test their
+  combined code rather than reusing main/tag CI. The tag-push or manually dispatched
   release workflow waits for successful CI at the exact tagged commit and verifies checks
   and both E2E projects succeeded, there or in a full run of the PR the commit was squashed
   from, on the same parent and tree. Without either, or if no CI run appears within a
   minute, it requests CI on the release tag, including for an intermediate commit in a batch push. Main/tag CI runs
   for the same commit queue without cancellation and check for a previous pass before running
-  tests, so competing push and release requests do not duplicate E2E. A release waits up
-  to 30 minutes; without a previous pass, unsuccessful CI blocks release until rerun
-  successfully.
+  tests, so competing scheduled and release requests do not duplicate E2E. A release waits up
+  to 2 hours; without a previous pass, unsuccessful CI blocks release until rerun
+  successfully. While the last full run on `main` is red, only that commit or a later one can
+  be released, after a full run of its own.
+  Changed on 2026-12-27: before, each non-exempt push to `main` ran the full suite, and a red
+  `main` only blocked releasing that commit.
   Android signing secrets are checked before either build starts. After CI passes, it
   builds a signed APK and builds and pushes a multi-platform container image to GHCR in
   parallel. The GitHub Release with the APK and checksum and the channel image aliases

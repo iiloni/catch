@@ -10,10 +10,67 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(async (): Promise<unknown> => ({ ok: true })),
   clearLocal: vi.fn(async (): Promise<void> => {}),
   resumeOutbox: vi.fn(async (): Promise<void> => {}),
-  /** The Android app's side: whether it is one, and whether the phone rings. */
-  phone: { available: false, on: false, allowed: true },
+  /** The Android app, and what the phone keeps for it, as `ReminderAlarms.java` does. */
+  phone: {
+    available: false,
+    enabled: false,
+    permission: 'granted' as 'granted' | 'prompt' | 'denied',
+    /** Whose reminders it has, and whether it holds them back. */
+    accounts: {} as Record<string, { held: boolean }>,
+    /** Whether it still knows what has rung. */
+    rung: false,
+    asked: 0,
+  },
 }));
-vi.mock('@capacitor/core', () => ({ Capacitor: { isNativePlatform: () => false } }));
+vi.mock('@capacitor/core', () => {
+  const { phone } = mocks;
+  const status = async () => ({ enabled: phone.enabled, permission: phone.permission });
+  return {
+    Capacitor: {
+      isNativePlatform: () => phone.available,
+      getPlatform: () => (phone.available ? 'android' : 'web'),
+    },
+    registerPlugin: () => ({
+      status,
+      enable: async () => {
+        if (phone.permission === 'prompt') phone.asked++;
+        phone.enabled = phone.permission === 'granted';
+        return status();
+      },
+      disable: async () => {
+        phone.enabled = false;
+        return status();
+      },
+      sync: async ({ account }: { account: string }) => {
+        phone.accounts[account] = { held: false };
+      },
+      hold: async ({ account }: { account: string }) => {
+        const entry = phone.accounts[account];
+        if (entry) entry.held = true;
+      },
+      release: async ({ account }: { account: string }) => {
+        const entry = phone.accounts[account];
+        if (entry) entry.held = false;
+      },
+      resume: async () => {
+        phone.enabled = true;
+      },
+      clear: async ({ account, returning }: { account?: string; returning?: boolean }) => {
+        if (account) delete phone.accounts[account];
+        else phone.accounts = {};
+        if (Object.keys(phone.accounts).length > 0) return;
+        phone.enabled = false;
+        if (!returning) phone.rung = false;
+      },
+      configure: async () => {},
+      pendingSnoozes: async () => ({ snoozes: [] }),
+    }),
+  };
+});
+vi.mock('@capacitor/app', () => ({ App: { addListener: async () => ({ remove() {} }) } }));
+vi.mock('./clock', () => ({ setSystemHour12: () => {} }));
+vi.mock('./reminders', () => ({}));
+vi.mock('./snooze', () => ({ snoozeMinutes: () => 30, onSnoozeChange: () => () => {} }));
 vi.mock('./serverUrl', () => ({ getServerUrl: () => 'http://server' }));
 vi.mock('better-auth/react', () => ({
   createAuthClient: (options: {
@@ -30,27 +87,13 @@ vi.mock('./api', () => ({
     deletePushSubscription: mocks.remove,
   },
 }));
-vi.mock('./nativeReminders', () => ({
-  nativeReminders: {
-    get available() {
-      return mocks.phone.available;
-    },
-    state: async () => (mocks.phone.on && mocks.phone.allowed ? 'on' : 'off'),
-    disable: async () => {
-      mocks.phone.on = false;
-    },
-    resume: async () => {
-      if (mocks.phone.allowed) mocks.phone.on = true;
-    },
-    // As `ReminderAlarms.clear` does for the phone's last account.
-    clear: async () => {
-      mocks.phone.on = false;
-    },
-  },
-}));
 vi.mock('./collections', () => ({
   clearLocalData: mocks.clearLocal,
   resumeOutbox: mocks.resumeOutbox,
+  watchReminderAlarms: (listener: (alarms: unknown[]) => void) => {
+    listener([]);
+    return () => {};
+  },
 }));
 vi.mock('./localStore', () => ({
   deleteLocalDatabase: async () => {},
@@ -63,7 +106,10 @@ vi.mock('./shareInbox', () => ({ clearIncomingShares: async () => {} }));
 vi.mock('./vaultKeyStore', () => ({ forgetVault: async () => {} }));
 vi.mock('./nativeWidgets', () => ({ nativeWidgets: { clear: async () => {} } }));
 vi.mock('./imports', () => ({ forgetImport: () => {} }));
-vi.mock('./syncStatus', () => ({}));
+vi.mock('./syncStatus', () => ({
+  getPendingWriteIds: () => [],
+  subscribeToSyncStatus: () => () => {},
+}));
 vi.mock('./linkCapture', () => ({ linkCaptureOpen: {} }));
 
 const ada = { id: 'ada', name: 'Ada', email: 'ada@example.com' };
@@ -74,6 +120,7 @@ type Tab = {
   auth: typeof import('./auth');
   accounts: typeof import('./accounts');
   push: typeof import('./push');
+  native: typeof import('./nativeReminders');
 };
 let tab: Tab;
 let stops: (() => void)[] = [];
@@ -87,14 +134,15 @@ async function load() {
     auth: await import('./auth'),
     accounts: await import('./accounts'),
     push: await import('./push'),
+    native: await import('./nativeReminders'),
   };
   return tab;
 }
 
 /** Starts the app as the shell does, and gives it time to settle. */
 async function start() {
-  const { accounts, push } = await load();
-  stops.push(accounts.followAccountChanges());
+  const { accounts, push, native } = await load();
+  stops.push(native.watchNativeReminders(), accounts.followAccountChanges());
   void push.syncPush();
   await vi.advanceTimersByTimeAsync(5000);
 }
@@ -144,7 +192,14 @@ beforeEach(() => {
   sessionStorage.clear();
   window.history.replaceState(null, '', '/');
   closeTabs();
-  Object.assign(mocks.phone, { available: false, on: false, allowed: true });
+  Object.assign(mocks.phone, {
+    available: false,
+    enabled: false,
+    permission: 'granted',
+    accounts: {},
+    rung: false,
+    asked: 0,
+  });
   // jsdom reports the page load that follows a sign-out, which it cannot make.
   vi.spyOn(console, 'error').mockImplementation(() => {});
   subscribed = null;
@@ -499,46 +554,191 @@ describe('notifications after a sign-out that finished', () => {
 });
 
 describe('reminders on the phone', () => {
-  beforeEach(() => {
-    mocks.phone.available = true;
-  });
-
-  async function phoneWith(on: boolean) {
-    mocks.phone.on = on;
-    await signIn(ada);
-    await start();
+  const { phone } = mocks;
+  /** Whose reminders the phone rings. */
+  const ringing = () =>
+    phone.enabled && phone.permission === 'granted'
+      ? Object.keys(phone.accounts).filter((id) => !phone.accounts[id]?.held)
+      : [];
+  /** Signs these in one after the other, the last one in use. */
+  async function phoneWith(on: boolean, ...users: (typeof ada)[]) {
+    Object.assign(phone, { available: true, enabled: on, rung: true });
+    for (const user of users) {
+      closeTabs();
+      await signIn(user);
+      await start();
+    }
+  }
+  /** Signs Bob out while Ada is in use, and closes the app midway. */
+  async function cutBobShort() {
+    vi.stubGlobal('fetch', never);
+    void tab.accounts.signOutAccount(accountOf('bob'));
+    await vi.advanceTimersByTimeAsync(1000);
+    closeTabs();
+  }
+  /** The session ended, and "Sign in" was tapped, which leaves for the sign-in page. */
+  async function leaveToSignIn() {
+    tab.accounts.signInAgain();
+    await vi.advanceTimersByTimeAsync(1000);
+    closeTabs();
   }
 
-  it('are on again after a sign-out that was cut short', async () => {
-    await phoneWith(true);
-    await cutSignOutShort();
-    expect(mocks.phone.on).toBe(false);
-    await start();
-    expect(mocks.phone.on).toBe(true);
+  describe('after a sign-out that was cut short', () => {
+    it('are on again, and only once the app is back', async () => {
+      await phoneWith(true, ada);
+      await cutSignOutShort();
+      expect(ringing()).toEqual([]);
+      await start();
+      expect(ringing()).toEqual(['ada']);
+      // Or what rang today would ring again.
+      expect(phone.rung).toBe(true);
+    });
+
+    it('stay off where they were off', async () => {
+      await phoneWith(false, ada);
+      await cutSignOutShort();
+      await start();
+      expect(phone.enabled).toBe(false);
+    });
+
+    it('stay off when they were turned off since', async () => {
+      await phoneWith(true, ada);
+      await cutSignOutShort();
+      await load();
+      await tab.push.disablePush();
+      await start();
+      expect(phone.enabled).toBe(false);
+    });
+
+    it('are on again for an account that is not in use, without opening it', async () => {
+      await phoneWith(true, bob, ada);
+      expect(ringing()).toEqual(['bob', 'ada']);
+      await cutBobShort();
+      expect(ringing()).toEqual(['ada']);
+      await start();
+      expect(ringing()).toEqual(['bob', 'ada']);
+    });
+
+    it('are not held back for good when the app closes before it has given them back', async () => {
+      await phoneWith(false, bob, ada);
+      await cutBobShort();
+      // The next start got as far as taking the mark off.
+      localStorage.removeItem('catch-account-removed:bob');
+      await start();
+      expect(phone.accounts.bob).toEqual({ held: false });
+    });
+
+    it('can be turned on again for an account that is not in use', async () => {
+      await phoneWith(false, bob, ada);
+      await cutBobShort();
+      await start();
+      expect(phone.enabled).toBe(false);
+      await tab.push.enablePush();
+      expect(ringing()).toEqual(['bob', 'ada']);
+    });
+
+    it.each(['prompt', 'denied'] as const)(
+      'are as they were when the phone blocks them (%s), without asking',
+      async (permission) => {
+        await phoneWith(true, ada);
+        phone.permission = permission;
+        await cutSignOutShort();
+        await start();
+        expect(phone.asked).toBe(0);
+        // Allowed again in the phone's settings.
+        phone.permission = 'granted';
+        expect(ringing()).toEqual(['ada']);
+      },
+    );
   });
 
-  it('stay off where they were off', async () => {
-    await phoneWith(false);
-    await cutSignOutShort();
-    await start();
-    expect(mocks.phone.on).toBe(false);
+  describe('after signing in again', () => {
+    it.each(['granted', 'prompt', 'denied'] as const)(
+      'are as they were for the only account (%s)',
+      async (permission) => {
+        await phoneWith(true, ada);
+        phone.permission = permission;
+        await leaveToSignIn();
+        expect(listed()).toEqual([]);
+        expect(phone).toMatchObject({ enabled: false, accounts: {} });
+        await signIn(ada);
+        await start();
+        expect(phone.asked).toBe(0);
+        phone.permission = 'granted';
+        expect(ringing()).toEqual(['ada']);
+        // Or what rang today would ring again.
+        expect(phone.rung).toBe(true);
+      },
+    );
+
+    it('leaves for the sign-in page although the phone does not answer', async () => {
+      await phoneWith(true, ada);
+      vi.spyOn(tab.native.nativeReminders, 'wanted').mockImplementation(never);
+      await leaveToSignIn();
+      expect(listed()).toEqual([]);
+    });
+
+    it('are on again for one of several accounts', async () => {
+      await phoneWith(true, bob, ada);
+      await leaveToSignIn();
+      expect(ringing()).toEqual(['bob']);
+      await signIn(ada);
+      await start();
+      expect(ringing()).toEqual(['bob', 'ada']);
+    });
+
+    it('stay off where they were off', async () => {
+      await phoneWith(false, ada);
+      await leaveToSignIn();
+      await signIn(ada);
+      await start();
+      expect(phone.enabled).toBe(false);
+    });
+
+    it('are off for another person, and stay so when the first one comes back', async () => {
+      await phoneWith(true, ada);
+      await leaveToSignIn();
+      await signIn(bob);
+      await start();
+      expect(phone.enabled).toBe(false);
+      closeTabs();
+      await signIn(ada);
+      await start();
+      expect(phone.enabled).toBe(false);
+    });
+
+    it('stay off when another account turned them off meanwhile', async () => {
+      await phoneWith(true, bob, ada);
+      await leaveToSignIn();
+      await start();
+      await tab.push.disablePush();
+      closeTabs();
+      await signIn(ada);
+      await start();
+      expect(phone.enabled).toBe(false);
+    });
   });
 
-  it('stay off when they were turned off since', async () => {
-    await phoneWith(true);
-    await cutSignOutShort();
-    await load();
-    await tab.push.disablePush();
-    await start();
-    expect(mocks.phone.on).toBe(false);
-  });
+  describe('after a sign-out that finished', () => {
+    it('are off, also when the account signs in again', async () => {
+      await phoneWith(true, ada);
+      await tab.accounts.signOutCurrentAccount();
+      expect(phone).toMatchObject({ enabled: false, accounts: {}, rung: false });
+      closeTabs();
+      await signIn(ada);
+      await start();
+      expect(phone.enabled).toBe(false);
+    });
 
-  it('are off once a sign-out finishes, also when the account signs in again', async () => {
-    await phoneWith(true);
-    await tab.accounts.signOutCurrentAccount();
-    closeTabs();
-    await signIn(ada);
-    await start();
-    expect(mocks.phone.on).toBe(false);
+    it('are gone for that account alone', async () => {
+      await phoneWith(true, bob, ada);
+      vi.stubGlobal('fetch', async () => new Response('{}'));
+      await tab.accounts.signOutAccount(accountOf('bob'));
+      expect(Object.keys(phone.accounts)).toEqual(['ada']);
+      expect(ringing()).toEqual(['ada']);
+      closeTabs();
+      await start();
+      expect(ringing()).toEqual(['ada']);
+    });
   });
 });

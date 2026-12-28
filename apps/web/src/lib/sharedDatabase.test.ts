@@ -42,8 +42,15 @@ const openTabs: { close: () => Promise<void> }[] = [];
 /** Long enough for tabs to hear of each other's writes. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
-async function openTab() {
+/** Without waiting for the disk at each save: the order of saves matters here, not a power cut. */
+function openFile() {
   const sqlite = new DatabaseSync(join(directory, 'shared.sqlite'));
+  sqlite.exec('PRAGMA synchronous = OFF');
+  return sqlite;
+}
+
+async function openTab() {
+  const sqlite = openFile();
   sqlite.exec('PRAGMA busy_timeout = 0');
   mocks.open.mockResolvedValue({
     execute: async (sql: string, params: readonly unknown[] = []) => {
@@ -339,7 +346,7 @@ describe('two tabs saving to one database', () => {
 
 describe('a database an older build wrote to', () => {
   const run = (sql: string, ...params: SQLInputValue[]) => {
-    const sqlite = new DatabaseSync(join(directory, 'shared.sqlite'));
+    const sqlite = openFile();
     const changed = sqlite.prepare(sql).run(...params).changes;
     sqlite.close();
     return changed;

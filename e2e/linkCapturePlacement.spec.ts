@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { expect, type Page, type Route, test } from './fixtures';
-import { APP_LOAD_TIMEOUT, openApp, openDeck, reloadApp, signUp } from './helpers';
+import {
+  APP_LOAD_TIMEOUT,
+  openApp,
+  openDeck,
+  reloadApp,
+  signUp,
+  waitForSavedRows,
+} from './helpers';
 
 const id = () => {
   const value = randomUUID();
@@ -43,6 +50,8 @@ async function seedChoices(page: Page) {
     .getByRole('dialog', { name: 'Secondary tags', exact: true })
     .getByRole('button', { name: 'Done', exact: true })
     .click();
+  await waitForSavedRows(page, 'tags', [reading, web, later]);
+  await waitForSavedRows(page, 'board-columns', [column]);
   await page.reload();
   await page.getByRole('button', { name: 'Save to Gallery', exact: true }).click();
   await expect(destination.getByRole('button', { name: 'Inbox', exact: true })).toBeVisible();

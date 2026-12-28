@@ -119,7 +119,7 @@ describe.skipIf(!available)('backing up and restoring a database', () => {
     }
     await admin?.end();
     if (dir) await rm(dir, { recursive: true, force: true });
-  });
+  }, 60_000);
 
   /** What changes after a backup: a note goes, a user arrives, a file is lost. */
   async function change() {
@@ -319,6 +319,21 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
         SELECT datname AS name FROM pg_database WHERE datname LIKE 'catch_restore_%'
         UNION ALL SELECT rolname FROM pg_roles WHERE rolname LIKE 'catch_restore_%'`
     ).map(({ name }) => name as string);
+  /**
+   * Looks for what restores left, for as long as another look is dropping the same. The stack's own
+   * server looks too in its first minutes. Postgres then fails one of the two ("could not find tuple
+   * for role"), or one gives up its wait for the lock.
+   */
+  async function clearUp(url = config.databaseUrl) {
+    for (const end = Date.now() + 20_000; ; ) {
+      try {
+        return await dropLeftScratch(url);
+      } catch (error) {
+        const code = error instanceof postgres.PostgresError ? error.code : '';
+        if (!['XX000', '55P03'].includes(code) || Date.now() > end) throw error;
+      }
+    }
+  }
   /** A session that has a table in use until it is ended. */
   async function hold(statement: string) {
     const holder = connect(config.databaseUrl);
@@ -356,7 +371,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     await sql`
       INSERT INTO attachments (id, user_id, note_id, name, mime_type, size, kind, status)
       VALUES (${FILE}, 'ada', ${NOTE}, 'photo.png', 'image/png', 5, 'image', 'ready')`;
-  });
+  }, 60_000);
 
   afterEach(() => void vi.mocked(statfs).mockReset());
   afterAll(async () => {
@@ -365,7 +380,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       await admin?.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
     await admin?.end();
     if (dir) await rm(dir, { recursive: true, force: true });
-  });
+  }, 60_000);
 
   it('restores the oldest safety backup, which the new one pushes out', async () => {
     await rename('oldest');
@@ -480,13 +495,14 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
   }, 40_000);
 
   /** Another way to this file's database, which can be cut without touching Postgres itself. */
-  async function proxied() {
+  async function proxied(cutAt?: RegExp) {
     const real = new URL(config.databaseUrl);
     const sockets: Socket[] = [];
     const proxy = createServer((client) => {
       if (away) return void client.on('error', () => {}).end();
       const server = createConnection(Number(real.port || 5432), real.hostname);
       for (const socket of [client, server]) sockets.push(socket.on('error', () => {}));
+      client.on('data', (data) => cutAt?.test(data.toString('latin1')) && cut(true));
       client.pipe(server).pipe(client);
     }).listen(0, '127.0.0.1');
     await once(proxy, 'listening');
@@ -513,6 +529,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     ['restore', 'Postgres', false],
     ['query', 'Postgres', false],
     ['restore', 'only what is behind a proxy', true],
+    ['query', 'only what is behind a proxy', true],
   ])(
     'ends when a %s waits for an answer and %s goes away',
     async (kind, _, listens) => {
@@ -549,7 +566,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
       await expect
         .poll(
           async () => {
-            await dropLeftScratch(config.databaseUrl);
+            await clearUp();
             return scratch();
           },
           { timeout: 10_000 },
@@ -558,6 +575,26 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
     },
     60_000,
   );
+
+  it('ends when only what is behind a proxy goes away while a restore clears up', async () => {
+    const { workDir, dumpFile } = await dumped(await createBackup(config, databaseOnly));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { url, cut } = await proxied(/DROP DATABASE/);
+    try {
+      const restored = restoreDatabase(url, dumpFile, { workDir, migrationsFolder }).then(
+        () => 'done',
+      );
+      const never = new Promise((resolve) => setTimeout(resolve, 30_000, 'still running'));
+      expect(await Promise.race([restored, never])).toBe('done');
+      // Neither the database nor its role could be dropped.
+      expect(logged).toHaveBeenCalledTimes(2);
+    } finally {
+      cut();
+      logged.mockRestore();
+    }
+    await clearUp();
+    expect(await scratch()).toEqual([]);
+  }, 60_000);
 
   /** Notes that take a while to load, for the search index. */
   const fillWords = (rows: number) => sql`
@@ -591,7 +628,7 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
         WHERE datname = ${databases[0]!} AND application_name = ${name ?? ''}`;
       expect(cut).toEqual([{ done: true }]);
       do {
-        await dropLeftScratch(config.databaseUrl);
+        await clearUp();
         looks += 1;
       } while (restoring);
     };
@@ -635,34 +672,46 @@ describe.skipIf(!available)('what a restore or an update must not lose', () => {
 
   it('clears up after a killed restore at the next start, but not one still under way', async () => {
     const [left, used] = ['a', 'b'].map((id) => `catch_restore_${id}${suffix.slice(1)}`);
+    // As a restore under way is seen, also another server's on the same Postgres. Both are held from
+    // before they are made, or a look by the stack's own server could take them too early.
+    const named = (name: string) =>
+      postgres(serverUrl, { max: 1, connection: { application_name: name } });
+    const killed = named(left!);
+    const restoring = named(used!);
     let monitor: postgres.Sql | undefined;
-    for (const name of [left, used]) {
-      await admin.unsafe(`CREATE ROLE "${name}"`);
-      await admin.unsafe(`CREATE DATABASE "${name}" OWNER "${name}"`);
-    }
-    const url = new URL(config.databaseUrl);
-    // Every connection of this server says so, whatever it is for.
-    url.searchParams.set('application_name', left!);
-    // As another server's restore on the same Postgres is seen.
-    const restoring = postgres(serverUrl, { max: 1, connection: { application_name: used! } });
     try {
-      await restoring`SELECT 1`;
+      for (const [name, holder] of [[left, killed] as const, [used, restoring] as const]) {
+        await holder`SELECT 1`;
+        await admin.unsafe(`CREATE ROLE "${name}"`);
+        await admin.unsafe(`CREATE DATABASE "${name}" OWNER "${name}"`);
+      }
       // Someone else's connection to one, such as a monitor's, does not make it one in use.
       monitor = connect(urlOf(left!));
       await monitor`SELECT 1`;
-      await dropLeftScratch(url.toString());
+      await killed.end();
+      await expect
+        .poll(() => admin`SELECT 1 FROM pg_stat_activity WHERE application_name = ${left!}`)
+        .toHaveLength(0);
+      const url = new URL(config.databaseUrl);
+      // Every connection of this server says so, whatever it is for.
+      url.searchParams.set('application_name', left!);
+      await clearUp(url.toString());
       expect(await scratch()).toEqual([used, used]);
     } finally {
       await monitor?.end();
+      await killed.end();
       await restoring.end();
     }
     await expect
-      .poll(async () => {
-        await dropLeftScratch(config.databaseUrl);
-        return scratch();
-      })
+      .poll(
+        async () => {
+          await clearUp();
+          return scratch();
+        },
+        { timeout: 30_000 },
+      )
       .toEqual([]);
-  }, 30_000);
+  }, 60_000);
 
   /** An archive around a dump that is none, with all its checksums right. */
   async function nonsense() {

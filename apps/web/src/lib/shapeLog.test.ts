@@ -10,6 +10,7 @@ import { type TakenStore, TakenWrites } from './takenWrites';
 
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock('./compatibility', () => ({
+  areTablesTurnedAway: () => false,
   checkCompatibility: async () => {
     if (!online) throw new Error('Offline');
   },
@@ -32,8 +33,13 @@ let online: boolean;
 let reading: Promise<void>;
 /** Holds back every save but the first of a page, which then never happens: the page closed. */
 let savesLeft: number;
+/** Of each test its own: Electric's client remembers by it which logs the server no longer has. */
+let shapeUrl: string;
+let tests = 0;
 
 beforeEach(() => {
+  tests += 1;
+  shapeUrl = `https://catch.example/${tests}/api/shapes/notes`;
   sqlite = new DatabaseSync(':memory:');
   reading = Promise.resolve();
   broken = null;
@@ -117,7 +123,7 @@ async function openPage(answers: Response[], logs = new ShapeLogs()) {
         id: 'notes',
         getKey: (row: Row) => row.id,
         shapeOptions: {
-          url: 'https://catch.example/api/shapes/notes',
+          url: shapeUrl,
           fetchClient: logs.fetchFor('notes', fetch),
         },
       } as never),
@@ -190,6 +196,22 @@ it('saves all that streamed while the device was still read', async () => {
   await vi.waitFor(() => expect(saved()).toEqual({ text: 'new', offset: '20_0' }));
 });
 
+it('has the device’s rows anew once a collection that was cleaned up starts again', async () => {
+  const page = await openPage([answer('0_0', [{ id: 'a', text: 'old' }], 'insert')]);
+  await vi.waitFor(() => expect(saved()).toEqual({ text: 'old', offset: '0_0' }));
+  await page.collection.cleanup();
+  const read = Promise.withResolvers<void>();
+  reading = read.promise;
+  page.collection.startSyncImmediate();
+  const hydrated = vi.fn();
+  void page.logs.of('notes').hydrated.then(hydrated);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(hydrated).not.toHaveBeenCalled();
+  read.resolve();
+  await vi.waitFor(() => expect(hydrated).toHaveBeenCalled());
+  expect(page.collection.get('a')?.text).toBe('old');
+});
+
 it('saves all that streamed while the device was read again, in a page that stayed open', async () => {
   const answers = [answer('0_0', [{ id: 'a', text: 'old' }], 'insert')];
   const page = await openPage(answers);
@@ -215,6 +237,12 @@ function keptWrites() {
     take: async (id, value) => void kept.set(id, value),
     all: async () => [...kept].map(([id, value]) => ({ id, value })),
     get: async (id) => kept.get(id) ?? null,
+    revise: async (id, revise) => {
+      const value = kept.get(id);
+      const next = value === undefined ? null : revise(value);
+      if (next === null) kept.delete(id);
+      else kept.set(id, next);
+    },
     forget: async (id, value) => {
       if (value === undefined || kept.get(id) === value) kept.delete(id);
     },
@@ -385,6 +413,124 @@ describe('rows an older build saved', () => {
   });
 });
 
+describe('a log that Electric’s client reads from its start again by itself', () => {
+  /** An answer that says neither that anything has changed nor that this is all there is. */
+  const stuck = (offset = '10_0') => {
+    const { headers } = answer(offset, [], 'update');
+    headers.delete('electric-up-to-date');
+    return new Response('[]', { headers });
+  };
+  const LOOP = 4;
+  const loop = () => Array.from({ length: LOOP }, () => stuck());
+  const rows = (page: Awaited<ReturnType<typeof openPage>>) =>
+    [...page.collection.values()].map(({ id, text }) => `${id} ${text}`).sort();
+
+  /** A device with two notes, one of which the server then deletes for good. */
+  async function visited() {
+    const both = [
+      { id: 'a', text: 'deleted since' },
+      { id: 'b', text: 'old' },
+    ];
+    const page = await openPage([answer('10_0', both, 'insert')]);
+    await vi.waitFor(() => expect(saved().offset).toBe('10_0'));
+    await page.collection.cleanup();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  }
+  const left = (handle: string) => answer('20_0', [{ id: 'b', text: 'new' }], 'insert', { handle });
+
+  it.each(['log', 'next'])(
+    'leaves no rows that the server has deleted (log “%s”)',
+    async (handle) => {
+      await visited();
+      const page = await openPage([...loop(), left(handle)]);
+      await vi.waitFor(() => expect(page.collection.get('b')?.text).toBe('new'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(rows(page)).toEqual(['b new']);
+      expect(page.asked.filter((offset) => offset === '-1')).toHaveLength(1);
+      await vi.waitFor(() => expect(saved().offset).toBe('20_0'));
+      await page.collection.cleanup();
+
+      // Nor on the device, for the next page.
+      const next = await openPage([]);
+      await vi.waitFor(() => expect(rows(next)).toEqual(['b new']));
+      expect(next.asked[0]).toBe('20_0');
+    },
+  );
+
+  it('shows the device’s rows until all of the server’s are there', async () => {
+    await visited();
+    const all = later(left('log'));
+    const page = await openPage([...loop(), all.waiting]);
+    await vi.waitFor(() => expect(page.asked).toContain('-1'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(rows(page)).toEqual(['a deleted since', 'b old']);
+    // A page that closes here leaves the device as it was, or to take a new snapshot.
+    expect(saved().text).toBe('deleted since');
+    all.arrive();
+    await vi.waitFor(() => expect(rows(page)).toEqual(['b new']));
+  });
+
+  it('keeps a change the server took on screen meanwhile', async () => {
+    await visited();
+    const { kept, on } = keptWrites();
+    const closed = await openPage([]);
+    await vi.waitFor(() => expect(closed.collection.has('a')).toBe(true));
+    await on(closed).take('mine', 7);
+    await closed.collection.cleanup();
+
+    const all = later(answer('20_0', [{ id: 'a', text: 'mine' }], 'insert', { txid: 7 }));
+    const page = await openPage([...loop(), all.waiting]);
+    await on(page).writes.restore();
+    const shown = new Set([page.collection.get('a')?.text]);
+    page.collection.subscribeChanges(() => shown.add(page.collection.get('a')?.text));
+    await vi.waitFor(() => expect(page.asked).toContain('-1'));
+    all.arrive();
+    await vi.waitFor(() => expect(rows(page)).toEqual(['a mine']));
+    await vi.waitFor(() => expect(kept.size).toBe(0));
+    expect([...shown]).toEqual(['mine']);
+  });
+
+  it('leaves none either while the device is still reading its rows', async () => {
+    await visited();
+    const read = Promise.withResolvers<void>();
+    reading = read.promise;
+    const page = await openPage([...loop(), left('log')]);
+    await vi.waitFor(() => expect(page.asked).toHaveLength(LOOP));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    read.resolve();
+    await vi.waitFor(() => expect(rows(page)).toEqual(['b new']));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(rows(page)).toEqual(['b new']);
+    expect(page.collection.status).toBe('ready');
+    await vi.waitFor(() => expect(saved().offset).toBe('20_0'));
+  });
+
+  it('leaves nothing of an answer that it had only a part of', async () => {
+    await visited();
+    const { headers } = stuck();
+    const change = { operation: 'insert', txids: [2] };
+    const part = new Response(
+      JSON.stringify([
+        { key: '"public"."notes"/"c"', value: { id: 'c', text: 'part' }, headers: change },
+      ]),
+      { headers },
+    );
+    const page = await openPage([part, ...loop(), left('log')]);
+    await vi.waitFor(() => expect(rows(page)).toEqual(['b new']));
+    // One that stays would have its rows count as syncing for good.
+    expect(page.collection._state.pendingSyncedTransactions).toEqual([]);
+    await vi.waitFor(() => expect(saved().offset).toBe('20_0'));
+  });
+
+  it('is read as before when the server says that the log is gone', async () => {
+    await visited();
+    const gone = new Response('[]', { status: 409, headers: { 'electric-handle': 'next' } });
+    const page = await openPage([gone, left('next')]);
+    await vi.waitFor(() => expect(rows(page)).toEqual(['b new']));
+    expect(page.asked.filter((offset) => offset === '-1')).toHaveLength(1);
+  });
+});
+
 describe('when the device’s rows cannot be read', () => {
   const news = () => [
     answer('30_0', [{ id: 'a', text: 'new' }], 'insert'),
@@ -423,7 +569,9 @@ describe('when the device’s rows cannot be read', () => {
   describe('for a long time', () => {
     beforeEach(async () => {
       await visited();
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      });
       reading = new Promise(() => {});
     });
     afterEach(() => {

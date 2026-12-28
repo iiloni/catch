@@ -10,8 +10,10 @@ the collections and sends each queued write (`pushWrites`). Around it, `lib/shap
 far each collection's stream has read, `lib/shapeRetry.ts` says when one that failed tries again,
 `lib/compatibility.ts` tells when the server is back, which has the outbox send what waits,
 `lib/localStore.ts` keeps the rows and the outbox on the device, `lib/outboxLeader.ts` picks the tab
-that has the outbox and corrects its queued writes,
-`lib/blockedWrites.ts` and `lib/discardBlocked.ts` hold and discard what a proxy refuses, and
+that has the outbox and corrects its queued writes, `lib/finishedWrites.ts` takes what is done out of
+it in order,
+`lib/blockedWrites.ts` names what a proxy refuses and says what goes with it, `discardBlockedWrite` in
+`lib/collections.ts` discards it, `lib/discardBlocked.ts` takes its files out of their notes, and
 `lib/takenWrites.ts` shows what the server has until its rows are saved. The last relies on the
 positions that `lib/shapeLog.ts` and `lib/localStore.ts` keep. On the server, `db/walNudge.ts` wakes
 Postgres when it is late to tell Electric of a transaction, and `db/replicaIdentity.ts` sets up the

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { changeScope } from './change-scope.ts';
+import { changeScope, hasSchedule } from './change-scope.ts';
 
 const passing = {
   EVENT_NAME: 'pull_request',
@@ -235,6 +235,57 @@ test('within CI only main can accept tree evidence, and a tag dispatch runs full
   assert.equal(validate({ ...plan, EVENT_NAME: 'push' }).status, 0);
   assert.equal(validate({ ...plan, EVENT_NAME: 'push', PR_CI_SOURCE: 'bad' }).status, 1);
   assert.equal(validate({ ...plan, EVENT_NAME: 'workflow_dispatch' }).status, 1);
+});
+
+const merged = {
+  EVENT_NAME: 'push',
+  SCOPE: 'merged',
+  E2E_REQUESTED: 'false',
+  REUSE_RESULT: 'success',
+  RUN_CHECKS: 'true',
+  CHECK_RESULT: 'success',
+  DESKTOP_RESULT: 'skipped',
+  ANDROID_RESULT: 'skipped',
+};
+
+test('a merge that is only checked passes on its checks, and says it is no full pass', () => {
+  const result = validate(merged);
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /^Checks passed \(not a full pass: .+\) for the tested commit\.$/m);
+  for (const value of ['failure', 'cancelled', 'skipped', '']) {
+    assert.equal(validate({ ...merged, CHECK_RESULT: value }).status, 1);
+    assert.equal(validate({ ...merged, REUSE_RESULT: value }).status, 1);
+  }
+  const reused = { ...merged, RUN_CHECKS: 'false', CHECK_RESULT: 'skipped', PR_CI_SOURCE: '12' };
+  assert.match(validate(reused).stdout, /The same tree passed PR validation in run 12/);
+  assert.equal(validate({ ...merged, RUN_CHECKS: '' }).status, 1);
+  assert.equal(validate({ ...merged, E2E_REQUESTED: 'true' }).status, 1);
+  for (const EVENT_NAME of ['pull_request', 'schedule', 'workflow_dispatch', 'merge_group']) {
+    const approval = { MERGE_APPROVED: 'true', PR_APPROVED_NOW: 'true' };
+    assert.equal(validate({ ...merged, ...approval, EVENT_NAME }).status, 1, EVENT_NAME);
+  }
+});
+
+test('a scheduled run needs every job, or an earlier full pass of its commit', () => {
+  const scheduled = {
+    ...passing,
+    EVENT_NAME: 'schedule',
+    EVENT_ACTION: '',
+    MERGE_APPROVED: 'false',
+  };
+  assert.equal(validate(scheduled).status, 0);
+  for (const job of ['CHECK_RESULT', 'DESKTOP_RESULT', 'ANDROID_RESULT']) {
+    for (const value of ['failure', 'cancelled', 'skipped', '']) {
+      assert.equal(validate({ ...scheduled, [job]: value }).status, 1, `${job}=${value}`);
+    }
+  }
+  for (const SCOPE of ['web', 'server', 'specs', 'site', 'docs', '']) {
+    assert.equal(validate({ ...scheduled, SCOPE }).status, 1, SCOPE);
+  }
+  const reused = { ...scheduled, RUN_CHECKS: 'false', CHECK_RESULT: 'skipped' };
+  assert.equal(validate(reused).status, 0);
+  assert.equal(validate({ ...reused, REUSE_RESULT: 'failure' }).status, 1);
+  assert.equal(validate({ ...reused, PR_CI_SOURCE: '12' }).status, 1);
 });
 
 const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
@@ -469,7 +520,7 @@ test('a manual run is validation only for a commit known to be on main', () => {
         ]);
       }
       // No other event looks, and each still reports the required check.
-      for (const event of ['push', 'merge_group', 'pull_request']) {
+      for (const event of ['push', 'schedule', 'merge_group', 'pull_request']) {
         assert.deepEqual(gate(event, result, undefined, isCancelled), [true, 'validation']);
       }
     }
@@ -610,7 +661,7 @@ test('only approval or a full test request starts PR E2E', () => {
       ['merge on pass'],
       ['run e2e', 'merge on pass'],
     ]) {
-      for (const scope of ['full', 'docs', 'web', 'site', 'server', 'specs']) {
+      for (const scope of ['full', 'docs', 'merged', 'web', 'site', 'server', 'specs']) {
         const requested = runInNewContext(
           expression.replaceAll('github.event.pull_request.labels.*.name', 'labels'),
           {
@@ -622,7 +673,7 @@ test('only approval or a full test request starts PR E2E', () => {
         );
         assert.equal(
           requested,
-          scope !== 'docs' &&
+          !['docs', 'merged'].includes(scope) &&
             (event !== 'pull_request' ||
               labels.includes('run e2e') ||
               labels.includes('merge on pass')),
@@ -637,6 +688,8 @@ test('Docker runs server integrations once and includes API tests for mixed web 
   const integrations = workflow.match(/- if: (.+)\n +run: \.\/scripts\/dev\.sh test --integration/);
   const api = workflow.match(/- if: (.+)\n +run: \.\/scripts\/dev\.sh e2e --project=api/);
   assert.ok(integrations && api);
+  // The job that repeats failures runs the command that a failed step leaves behind.
+  assert.match(workflow, /echo '\.\/scripts\/dev\.sh test --integration' > .*\.failed"$/m);
   for (const scope of ['web', 'server', 'site', 'full', 'specs']) {
     for (const specs of ['', 'e2e/notes.spec.ts']) {
       for (const PROJECT of ['desktop', 'android', 'selected']) {
@@ -679,12 +732,13 @@ test('the check runner only tests and builds affected packages', (t) => {
     'branding/wordmark/compose-catch-lockups.py --icons-json branding/wordmark/wordmark-icon-inputs.json --output-dir apps/web/public/wordmark --check',
   ];
   const common = ['lint', 'typecheck', '--test scripts/*.test.ts'];
-  for (const scope of ['full', 'docs', 'web', 'server', 'specs', 'site']) {
+  for (const scope of ['full', 'docs', 'merged', 'web', 'server', 'specs', 'site']) {
     const result = run(scope);
     assert.equal(result.status, 0);
     const [shared, ...commands] = result.stdout.trim().split('\n');
     assert.equal(shared, 'scripts/foundation.ts check --remote');
-    if (scope === 'full' || scope === 'docs') assert.deepEqual(commands, [...branding, 'check']);
+    if (['full', 'docs', 'merged'].includes(scope))
+      assert.deepEqual(commands, [...branding, 'check']);
     else if (scope === 'specs') assert.deepEqual(commands, common);
     else
       assert.deepEqual(commands, [
@@ -708,5 +762,93 @@ test('all Postgres and FFmpeg suites are included by the Docker filter', () => {
     ) {
       assert.ok(path.endsWith('.integration.test.ts'), path);
     }
+  }
+});
+
+test('the full suite runs on main on a schedule, which is what lets a merge run only check', (t) => {
+  assert.ok(hasSchedule(workflow));
+  const cron = workflow.match(/- cron: '(\d+) ([\d,]+) \* \* \*'/);
+  assert.ok(cron);
+  // Throw starts an hour after this, then Bounce, then Dial.
+  assert.deepEqual(cron[2].split(',').map(Number), [3, 7, 11, 15, 19, 23]);
+  assert.match(workflow, /id: exact\n +if: .*github\.event_name == 'schedule'\n/);
+
+  const e2e = expression(/^\s+E2E_REQUESTED: \$\{\{ (steps\..+) \}\}$/m);
+  const requested = (event_name: string, scope: string) =>
+    runInNewContext(e2e, {
+      github: { event_name },
+      steps: { scope: { outputs: { scope } } },
+      labels: [],
+      contains: () => false,
+    });
+  assert.equal(requested('push', 'merged'), false);
+  assert.equal(requested('schedule', 'full'), true);
+
+  // A merge still looks for the PR's result first, and never does so for a full run.
+  const script = workflow.match(/id: ci\n[\s\S]*?run: \|\n((?: {10}.*\n)+)/)?.[1];
+  assert.ok(script);
+  const cwd = mkdtempSync(join(tmpdir(), 'ci-decide-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, 'node'), '#!/bin/sh\necho reuse=asked >> "$GITHUB_OUTPUT"\n', {
+    mode: 0o755,
+  });
+  const decide = (env: Record<string, string>) => {
+    const output = join(cwd, 'output');
+    writeFileSync(output, '');
+    const { status, stderr } = spawnSync('bash', ['-e', '-c', script], {
+      encoding: 'utf8',
+      // With a socket as its input, bash would read the user's own startup files.
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        PATH: `${cwd}:${process.env.PATH}`,
+        GITHUB_OUTPUT: output,
+        GITHUB_RUN_ATTEMPT: '1',
+        ...env,
+      },
+    });
+    assert.equal(status, 0, stderr);
+    return readFileSync(output, 'utf8').trim().split('\n')[1];
+  };
+  const merge = { SCOPE: 'merged', E2E_REQUESTED: 'false', SINGLE_PUSH: 'true' };
+  assert.equal(decide(merge), 'reuse=asked');
+  assert.equal(decide({ ...merge, SINGLE_PUSH: 'false' }), 'run_checks=true');
+  assert.equal(decide({ ...merge, GITHUB_RUN_ATTEMPT: '2' }), 'run_checks=true');
+  assert.equal(decide({ ...merge, NEEDS_CHECKS: 'false' }), 'run_checks=false');
+  const scheduled = { SCOPE: 'full', E2E_REQUESTED: 'true', SINGLE_PUSH: 'false' };
+  assert.equal(decide(scheduled), 'run_checks=true');
+});
+
+test('failures are repeated only once, on the first attempt of a full run on main', () => {
+  const guard = expression(/ {2}repeat-failures:\n(?: {4}.*\n)*? {4}if: \$\{\{ (.+) \}\}\n/);
+  // docs/ci.md goes by this name.
+  assert.match(workflow, / {2}repeat-failures:\n {4}name: repeat failures\n/);
+  const repeats = (overrides: {
+    event_name?: string;
+    run_attempt?: string;
+    outputs?: object;
+    result?: string;
+    isCancelled?: boolean;
+  }) =>
+    runInNewContext(guard.replace('needs.*.result', 'results'), {
+      cancelled: () => overrides.isCancelled ?? false,
+      contains: (values: string[], value: string) => values.includes(value),
+      results: ['success', overrides.result ?? 'failure'],
+      github: {
+        event_name: overrides.event_name ?? 'schedule',
+        run_attempt: overrides.run_attempt ?? '1',
+      },
+      needs: { reuse: { outputs: { run_checks: 'true', scope: 'full', ...overrides.outputs } } },
+    });
+  assert.equal(repeats({}), true);
+  assert.equal(repeats({ event_name: 'workflow_dispatch', outputs: { on_main: 'true' } }), true);
+  assert.equal(repeats({ event_name: 'workflow_dispatch' }), false);
+  for (const event_name of ['pull_request', 'push', 'merge_group']) {
+    assert.equal(repeats({ event_name }), false);
+  }
+  assert.equal(repeats({ run_attempt: '2' }), false);
+  assert.equal(repeats({ isCancelled: true }), false);
+  assert.equal(repeats({ outputs: { run_checks: 'false' } }), false);
+  for (const result of ['success', 'skipped', 'cancelled']) {
+    assert.equal(repeats({ result }), false);
   }
 });

@@ -211,6 +211,16 @@ export async function enablePush() {
   });
 }
 
+/**
+ * On the phone, also for accounts that are not signed in now: one that has yet to sign in again
+ * (`pausePush`) must not turn them back on.
+ */
+function forgetPaused() {
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(enabledKey(''))) localStorage.removeItem(key);
+  }
+}
+
 const forgetEnabled = () => {
   for (const { user } of getAccounts()) localStorage.removeItem(enabledKey(user.id));
 };
@@ -219,7 +229,10 @@ const forgetEnabled = () => {
 export function disablePush() {
   const accounts = getAccounts();
   forgetEnabled();
-  if (nativeReminders.available) return nativeReminders.disable().then(refreshPushState);
+  if (nativeReminders.available) {
+    forgetPaused();
+    return nativeReminders.disable().then(refreshPushState);
+  }
   return inTurn(async () => {
     // A launch that was still saving accounts can have turned them on again since.
     forgetEnabled();
@@ -244,6 +257,26 @@ export function disablePush() {
 }
 
 /**
+ * Remembers that the phone's reminders are on, for an account that leaves and may be back. Also
+ * where the phone's settings block them: allowed there again, they would ring.
+ */
+async function rememberOn(userId: string) {
+  const on = await nativeReminders.wanted();
+  if (on && isListed(userId)) localStorage.setItem(enabledKey(userId), LEAVING);
+}
+
+/**
+ * The account's session has ended, and it is about to sign in again. The phone is silent until
+ * then, and reminders go back on with the account (`resumePush`). A browser keeps its
+ * subscription, and what it had.
+ */
+export async function pausePush(userId?: string) {
+  if (!nativeReminders.available) return;
+  if (userId) await rememberOn(userId).catch(() => {});
+  await nativeReminders.clear(userId, true);
+}
+
+/**
  * An account is signing out of this device: the server must stop sending this browser its
  * reminders, while the session still stands. Not for long, though: a connection that never
  * answers must not hold up leaving. The accounts that stay keep ringing.
@@ -252,12 +285,8 @@ export function disablePush() {
  */
 export async function leavePush(account: Account) {
   const { id } = account.user;
-  if (nativeReminders.available) {
-    // The phone turns reminders off with its last account (`ReminderAlarms.clear`).
-    const on = (await nativeReminders.state()) === 'on';
-    if (on && isListed(id)) localStorage.setItem(enabledKey(id), LEAVING);
-    return;
-  }
+  // The phone turns reminders off with its last account (`ReminderAlarms.clear`).
+  if (nativeReminders.available) return rememberOn(id);
   const wanted = deviceWantsPush();
   // A mark left by an earlier sign-out that was cut short stays, for this account alone.
   if (wanted) localStorage.setItem(enabledKey(id), LEAVING);
@@ -312,10 +341,12 @@ export const forgetPush = (userId: string) => localStorage.removeItem(enabledKey
 export const leftPush = (userId: string) => localStorage.getItem(enabledKey(userId)) === LEAVING;
 
 /**
- * The account's sign-out was cut short, so it is still here: notifications go back on if they
- * were on before it, and stay off if they have been turned off since.
+ * The account's sign-out was cut short, or it has signed in again on the phone, so it is here:
+ * notifications go back on if they were on before, and stay off if they have been turned off since.
  */
 export async function resumePush(userId: string) {
+  // The phone held its reminders back even if they were off, for someone may turn them on.
+  if (nativeReminders.available) await nativeReminders.release(userId);
   if (!leftPush(userId)) return;
   if (nativeReminders.available) {
     await nativeReminders.resume();
@@ -337,7 +368,7 @@ export async function dropPushSubscription() {
  * then), a restored server backup may not hold this one, and an account may have been added.
  */
 export function syncPush() {
-  if (nativeReminders.available) return refreshPushState();
+  if (nativeReminders.available) return syncPhone();
   return inTurn(async () => {
     try {
       const worker = await registration();
@@ -355,6 +386,13 @@ export function syncPush() {
     }
     await refreshPushState();
   });
+}
+
+/** With reminders off for whoever is signed in now, nobody who comes back turns them on. */
+async function syncPhone() {
+  await refreshPushState();
+  const isComingBack = getAccounts().some(({ user }) => leftPush(user.id));
+  if (!isComingBack && !(await nativeReminders.wanted())) forgetPaused();
 }
 
 export async function sendTestPush() {

@@ -3,9 +3,9 @@ import { useState } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { clearAuthToken, getSignedInUser, pagePath } from '@/lib/auth';
+import { signInAgain } from '@/lib/accounts';
+import { pagePath } from '@/lib/auth';
 import { useBackHandler } from '@/lib/backButton';
-import { nativeReminders } from '@/lib/nativeReminders';
 import type { BlockedChange, SyncStatus } from '@/lib/syncStatus';
 
 /** Whether the header needs the indicator: only when changes cannot reach the server. */
@@ -60,17 +60,6 @@ function describe({
         ? `${changes(pending)} saved on this device will sync when you are back online.`
         : 'Your notes are on this device. Changes sync when you are back online.',
   };
-}
-
-function signInAgain() {
-  // Keeps the device's notes and outbox: signing in as the same user picks them up again.
-  const userId = getSignedInUser()?.id;
-  clearAuthToken();
-  // The phone holds a copy of the ended session's token and rings its reminders.
-  void nativeReminders
-    .clear(userId)
-    .catch(() => undefined)
-    .finally(() => window.location.assign('/login'));
 }
 
 /** A header control that says why changes are not syncing, and how many are waiting. */
@@ -135,7 +124,8 @@ function BlockedDetails({ change, reason }: { change: BlockedChange; reason: str
     setDiscarding(true);
     try {
       const { discardBlocked } = await import('@/lib/discardBlocked');
-      await discardBlocked(change.id);
+      if ((await discardBlocked(change.id)) === 'saved')
+        toast('The change was saved', { description: 'It got through before it was discarded.' });
     } catch {
       toast.error('The change could not be discarded', {
         description: 'Reload Catch and try again.',

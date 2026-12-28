@@ -8,6 +8,7 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppEnv } from '../context';
 import type { Db } from '../db/client';
+import { connect } from '../db/connect';
 import { migrationsFolder } from '../db/migrations';
 import * as schema from '../db/schema';
 import { attachmentRoutes } from '../routes/attachments';
@@ -34,7 +35,7 @@ const TOKEN = 'a'.repeat(43);
 const paragraph = (text: string) => [{ type: 'paragraph', content: text }];
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
-describe.skipIf(!serverUrl)('shared note transaction ordering', () => {
+describe.skipIf(!serverUrl)('shared note transaction ordering', { timeout: 30_000 }, () => {
   const name = `catch_sharing_${randomBytes(6).toString('hex')}`;
   let admin: postgres.Sql;
   let connection: postgres.Sql;
@@ -46,7 +47,7 @@ describe.skipIf(!serverUrl)('shared note transaction ordering', () => {
     await admin.unsafe(`CREATE DATABASE "${name}"`);
     const url = new URL(serverUrl);
     url.pathname = `/${name}`;
-    connection = postgres(url.toString(), { max: 5, fetch_types: false, onnotice: () => {} });
+    connection = connect(url.toString(), { max: 5, onnotice: () => {} });
     database = drizzle(connection, { schema, casing: 'snake_case' });
     fixture.db = database;
     await migrate(database, { migrationsFolder });
@@ -64,14 +65,14 @@ describe.skipIf(!serverUrl)('shared note transaction ordering', () => {
       .route('/attachments', attachmentRoutes)
       .route('/columns', boardColumnRoutes)
       .route('/tags', tagRoutes);
-  }, 30_000);
+  }, 60_000);
 
   afterAll(async () => {
     fixture.db = null;
     await connection?.end();
     await admin?.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
     await admin?.end();
-  });
+  }, 60_000);
 
   beforeEach(async () => {
     await database.delete(schema.attachments);
@@ -98,7 +99,7 @@ describe.skipIf(!serverUrl)('shared note transaction ordering', () => {
       kind: 'file',
       status: 'ready',
     });
-  });
+  }, 60_000);
 
   const accept = () => app.request(`/shares/${TOKEN}/accept`, { method: 'POST' });
   const copy = async () => (await database.select().from(schema.sharedNotes))[0];

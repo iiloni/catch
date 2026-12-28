@@ -70,11 +70,21 @@ Electric's collection holds back what streams until the device's rows are loaded
 all of it with the last offset it read. `ShapeLogs.fetchFor` (`lib/shapeLog.ts`) therefore asks for
 nothing more, once a stream has caught up, until those rows are there.
 
-If the device's rows cannot be read, or are not there after ten seconds while the server answers,
-the collection starts over without the device: that page takes all rows from the server and saves
-none, and the next page tries the device again. Offline, or while sync is paused because the app and
-the server are too far apart or the session ended, it waits on, since the device's rows are all
-there is.
+If the device's rows cannot be read, or its database has answered nothing for ten seconds while the
+server answers, the collection starts over without the device: that page takes all rows from the server
+and saves none, and the next page tries the device again. Offline, or while sync is paused because the
+app and the server are too far apart or the session ended, it waits on, since the device's rows are all
+there is. Every statement counts as an answer, whichever collection it is for (`onSilence`). A database
+that is only slow is therefore waited for: with a dozen collections in line, each would otherwise give up
+on its own, and the page would download everything. A tab hears only its own
+statements, so one that waits ten seconds for another tab's save still takes the database for silent.
+
+**The notes are read first, and the tables set up once.** The database takes one statement at a time.
+Collections that start together would share it evenly, and the notes would come after most of the
+others. So the others wait until the notes' rows are there, or given up on (`readInTurn`). The package also sets up its tables again for each call that comes before it has done so
+once, which was half of all statements at the start, so calls wait for the first one. On a phone that
+needs 200 ms for a statement, the first makes up for not giving up: the notes come sooner than the
+download did.
 
 **In the Android app a page has one connection object, and clears up after the page before it.**
 Native connections outlive a page load. One left in the middle of a save keeps its transaction open,
@@ -96,6 +106,14 @@ then, the rows and the unmarked offset stay as they were and the next start trie
 goes on saving to such rows, without a mark. The outbox is another database and is not touched. Taken
 writes still find where the saved rows are in the log, as the reset names it (`savedAt`). The
 reset that Electric's collection saves when a log is given up on names it too.
+
+**A log that Electric's client reads from its start again by itself is a new snapshot too.** It does that
+when a few answers in a row get it no further, as with a proxy that repeats an old one, and it does not
+tell its collection. When the server says that the log is gone (409) the collection hears of it and drops
+its rows, but here the device's stayed among the server's, and a note deleted for good on another device
+came back until the next full snapshot. `fetchFor` therefore looks for a request from the start in a page
+that went on from saved rows, without a 409 before it. It has the collection take a full snapshot as above
+(`takeSnapshot` in `lib/shapeLog.ts`), so the saved rows show until all of the server's are there.
 
 The mark is one more field of Electric's resume state, which older builds and Electric ignore, so no
 `schemaVersion` changes and going back to an older build works. Coming back from one downloads again
@@ -167,7 +185,9 @@ once the page has heard that this worked, after every earlier transaction on the
 if the page goes away first. A page that is busy drawing hears late, so a reload, a closed tab or the
 end of the app just after a change could lose it. Every transaction on the outbox is therefore
 committed as it is made (`commitNow` in `lib/localStore.ts`). So are the reads, since changes wait
-behind them.
+behind them, also those of another tab. So none may write what depends on its own read: it would stay
+open until its page has heard the answer. What needs that (`revise`, below) uses two transactions and a
+Web Lock.
 
 The editor saves half a second after the last key, so what was typed since is stored only as the page
 goes. A write asked for as a reload hides the page can still be dropped, however it is committed: the
@@ -179,8 +199,6 @@ other sign. There are exceptions:
 - A tab without the outbox stores nothing, and one that is just reading or taking it over stores a
   change only once it has read what was left there.
 - A change made while the account signs out in another tab waits until that is settled.
-- `forget`, which may delete only what it finds unchanged, is committed in the answer to its read. It
-  runs as a page opens, and a change made in that moment waits for it.
 - If the browser has closed the outbox's connection, as under storage pressure, the next change waits
   until it is open again.
 - A webview from before 2019 has no `commit()`, and works as before.
@@ -198,12 +216,34 @@ It must not cover anything newer than itself. Electric's log is in the order of 
 the device had read of it before it sent the write is older. The record holds that place
 (`sentAt`), the further of what this tab had streamed and what any tab had saved, which moves along with the stream until the write's own transaction arrives. A page
 shows a write that an earlier one left only when its saved rows are in the same log and no further
-along than that. A device database that fails or is slow to answer leaves it for later. Electric does not stream a
+along than that. The app does not open before that is decided, however slow the device's database is, since an
+edit of the older text would replace the newer on the server. The place is read together with the rows,
+so that they show for a moment at most without the write. A database that has answered nothing for ten
+seconds ends the wait. The page then opens without rows, and the write shows as soon as they come. One
+that fails leaves it for the next page. Electric does not stream a
 transaction that changed nothing, so such a write never arrives: it ends when a later write to the same
 row does, and otherwise 30 seconds after the stream has caught up. Shown are the fields the request
 set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the
 record holds only what is sealed. A change the server makes along with another, such as a deleted
 tag leaving its notes, may not happen there, so it shows only until the stream goes on.
+
+Tabs that follow the same write share its record, and each reads the log at its own speed. So a tab
+that has read on compares its place with the one that is kept, change by change (`revise` in
+`lib/localStore.ts`), and a record that another tab has forgotten stays gone. The tabs take turns with a
+Web Lock for each record, which no change waits for. Every place a tab has is right, so the choice cannot
+put the write over something newer. It decides whether a page that opens offline can show the write.
+
+- In one log the later place wins, as the saved rows may be that far along.
+- Offsets of two logs cannot be compared. The place in the log of the saved rows wins, since a page can
+  use no other. The tab asks the device which log that is and compares once more, and asks again if
+  another tab has changed the record meanwhile. If it is neither, or the device does not say, what is
+  kept stays. The rows are in another database, so another log's can be saved in between. Any tab that
+  still reads the log then puts that right as it goes on.
+- Any place wins over none.
+
+A tab can lose track of a write without having seen it stream, as when it goes on from rows that another
+tab saved. It then leaves a record in which another tab has kept a later place, or one in another log
+(`isFurther`). That tab forgets it once the rows are saved, or else the next page that finds rows past it.
 
 The place is not known (`sentAt` is null) for a write sent before the device has read anything, as
 right after signing in. It is not held up for that. The first snapshot settles it: Electric says
@@ -252,7 +292,8 @@ someone else by then. That one streams too, and the row has the change from then
   The first snapshot of that has the transaction, and settles the change.
 - Should a transaction never stream all the same, the 30 seconds above end it.
 
-**Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried. A 401
+**Failures are sorted, not all retried.** Network errors, 5xx, 408 and 429 are retried, and so
+is a 401 of something in front of the server, which counts as being offline (ADR 0013). The server's own
 waits for the user to sign in again (the indicator offers it; the device keeps its data and
 queue, so signing in as the same user sends them). Any other refusal by Catch's own server, or a
 change that fails the shared schema, can never succeed: it is dropped, rolled back and reported
@@ -286,9 +327,34 @@ random, so devices do not all return at once. A server that is still away gets n
 - A device that is full, or whose storage fails, may be unable to store that a try failed. The change is
   tried again all the same, after the same wait (`keepTrying` in `lib/outboxLeader.ts`): the library
   would set no time for it, and it would hold up all that wait behind it. Nor does the outbox stop when a
-  change that is done cannot be removed. If that is still stored, the next page sends it once more.
+  change that is done cannot be removed (below).
 - Nothing is woken while the account is signing out, which deletes what waits. If that is cut short,
   the outbox tries again as the tab finds out (`resumeOutbox`).
+
+**Changes that are done leave the outbox in order.** A device that is full, or whose storage fails, may
+keep a change that the server has. Only this page knows that it is done, so the next one sends it again.
+If a newer change to the same row had left in the meantime, that would undo it on the server: a tag
+went back to its name before, or a deleted one came back. `FinishedWrites` (`lib/finishedWrites.ts`)
+therefore takes changes out in the order they were done, wherever that happens:
+
+- While an older one that is done is still stored, no newer one is taken out, kept as taken or stored in
+  part. The next page, or a tab that takes the outbox over, sends both in order, and the newer one
+  stands. All go on being sent meanwhile.
+- That includes a content save that a later one replaces (`mergeQueuedWrites`). It was never sent, so
+  the server could not tell that it is old.
+- A queued change that has changed itself, since the server took a part of it or refused an older one, is
+  stored as it is now once that works again, and not before the part that the server has is kept.
+- What is left is tried again before each later change to the outbox, and by a timer after 1 second, then
+  2 and so on, up to a minute. The timer sends nothing. It ends when nothing is left, and changes nothing
+  while the account is signing out. What could not be kept as taken is kept then, if possible.
+- What is done is not unsent. The page holds a Web Lock named after each one that is left, and
+  `queuedWriteIds` leaves those out, for a sign-out in any tab. The browser lets go of them with the page,
+  since the next one does send them. Without Web Locks another tab still counts them.
+- If storage fails until the page closes, the next page sends all of them again. This device's own later
+  changes follow in order, but they go over what another device, or a tab without the outbox, saved
+  since, and a new row that another device deleted comes back. Edits of a note's text and of a vault
+  note do not, as the server knows them again. Only a server that remembers every change could prevent
+  the rest.
 
 **A change that something in front of the server refuses is kept.** A proxy, firewall or tunnel can
 answer 403, 404 or 413 to a request the server never saw: while the server restarts, or for good, when
@@ -299,14 +365,48 @@ lost. Without that, one change that can never get through would hold up the outb
 signs out, which deletes all of it. A vault note's change is called just that: its text and its files'
 names stay in the vault. A tab without the outbox cannot keep the change: it undoes it and says why.
 
-Discarding (`lib/discardBlocked.ts`) drops that one write as a refusal does, and what was built on it
+It says “Blocked” only if the server is there (`isServerThere`). A hotel's sign-in page and a proxy whose
+server restarts refuse a change just the same, and there waiting helps. So right after each try that is
+refused this way, the device asks `/api/compatibility` once, and says “Offline” if the server does not
+answer. The change is kept in line either way. In the Android app the page cannot read an answer without
+CORS headers, which a proxy's own does not have, so there a proxy's refusal mostly reads as “Offline”,
+also when it is for good. It cannot be discarded then.
+
+Discarding (`discardBlockedWrite` in `lib/collections.ts`) first tries whether the device can take that
+one write out of the outbox, by removing it and putting it back at once, and then stores with it that it
+is discarded. If either fails, if an older one that is done is still stored, or if a note could not be
+stored without the file that goes, it stays blocked and the user is told: the next page would send it
+again. Otherwise the discard holds, whatever the last try met:
+
+- It is only for that one write, by its id. It waits for a try under way, which can still get the change
+  through. Then the change stays, the outbox no longer says that it is discarded, and a notice says so.
+- It needs no connection (`isDiscardNext`). The changes after it still do.
+- If the page closes first, the next page discards it as the outbox is read, or the tab that takes the
+  outbox over. The write says so in its `metadata.discarded`, with the rows the server had already taken,
+  by id: those stay. It waits for the device's rows, which tell what else the server has.
+- An app from before this ignores that field but keeps it. It sends the change again, and shows it as
+  blocked if it is still refused. The field is in the account's own outbox, so a sign-out deletes it and
+  another account never sees it.
+
+The write is dropped as by a refusal, after the writes behind it are corrected. Should the device fail
+just then, it is removed later like any change that is done. What was built on it
 goes too, as the server would refuse it change by change (`withoutGone` in `lib/blockedWrites.ts`):
 the later edits, reminder, tags, link, versions and files of a new note, and the copies of a file. A new
 tag only comes off notes and other tags, which keep their other changes, and notes whose color made
 way for it keep that. A later change to a note's first reminder, tags or version stands by itself,
 since the server makes those rows with any change (`madeAnew`). If the server turns out to
 have the row, nothing else goes. A file also leaves the text of its note, by a change queued after the
-others that tells the server to delete the file's row, which it can have without its bytes.
+others that tells the server to delete the file's row, which it can have without its bytes. That change
+is stored before the discarded one leaves.
+
+What can still go wrong with a discard:
+
+- If an earlier try did reach the server and only its answer was lost, the change shows again as it
+  streams. What was built on it is gone, unless it had streamed before the discard.
+- On a connection that hangs, it waits until the try under way ends.
+- If the page closes before the change has left, the next page cannot take a file out of a vault note, as
+  the vault is locked again, nor out of a note that the browser keeps no copy of. The file is gone, but its
+  block stays in the text.
 
 **Replays are safe.** A write can reach the server twice, when a response is lost or the
 stream is slow to confirm it. Creating a note or column whose id the user already has, and
@@ -326,7 +426,8 @@ clock.
 server did not answer), and whether the session was refused. Writes alone cannot tell that the
 server is gone: the outbox sends one at a time and holds the next until the last one streams
 back. So a shape request that fails makes the device ask `/api/compatibility`, and no answer
-there means offline (`lib/compatibility.ts`). `blocked` is the change that something in front of the
+there means offline (`lib/compatibility.ts`). So does a table that a proxy answers with a 401, until a
+change or every such table gets through. `blocked` is the change that something in front of the
 server refuses, known only to the tab with the outbox. The page headers show a cloud
 button while changes cannot reach the server, with the number waiting; the editor says
 "Saved on this device" instead of spinning. Pages that waited for collections to be ready
@@ -362,7 +463,11 @@ stop waiting once the device's copy has something to show, or when offline
   nothing says where in the log it is: a deletion, a share link, a file, a version for the history, and
   every change on a server up to v0.8.8. Nor is an edit that was queued by an app up to v0.8.8, or one
   whose log another tab has saved more of since: the saved rows may have it, and something newer. All of
-  them are right again once the device syncs. An older build neither sends nor loses taken writes,
+  them are right again once the device syncs. The same goes for a change that several tabs follow while
+  one runs a build from before places were compared, as that one still sets the place back. It also goes
+  for one that a page forgot between another tab's save of the rows and of its place, as it opened or
+  went on from those rows: that tab does not bring the record back, since it cannot tell why it is
+  gone. And it goes for one whose tab closes while another that is busy has its lock. An older build neither sends nor loses taken writes,
   but does not show them offline, and counts them as unsynced when signing out. A tab still open on
   an older build saves without regard to the order, and can leave the device's rows behind their
   offset. The next page to start repairs that with a full download, and while the older tab goes on

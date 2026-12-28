@@ -1,3 +1,4 @@
+import { API_PROTOCOL_HEADER } from '../packages/shared/src/protocol';
 import { expect, test } from './fixtures';
 import {
   APP_LOAD_TIMEOUT,
@@ -19,7 +20,12 @@ test('a refused session keeps cached notes editable and queued writes survive si
   await page.route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.startsWith('/api/shapes/') || path.startsWith('/api/notes')) {
-      return route.fulfill({ status: 401, json: { error: 'Unauthorized' } });
+      return route.fulfill({
+        status: 401,
+        // The server's own, which only its mark tells from a proxy's.
+        headers: { [API_PROTOCOL_HEADER]: '1' },
+        json: { error: 'Unauthorized' },
+      });
     }
     return route.continue();
   });
