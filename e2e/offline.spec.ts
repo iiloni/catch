@@ -181,9 +181,12 @@ test('a table that has waited long for the server syncs as soon as another gets 
   });
   expect(added.ok()).toBeTruthy();
   refused.tags = true;
+  // Watched from before the failed try: in a production build the next answer takes 20 seconds more.
+  const tagsAnswered = page.waitForResponse(
+    (response) => !refused.tags && response.url().includes('/api/shapes/tags'),
+  );
   await endOpenRequests(page);
-  await expect.poll(() => refused.tags).toBe(false);
-  await page.waitForResponse((response) => response.url().includes('/api/shapes/tags'));
+  await tagsAnswered;
   await expect(card(page, 'From another device')).toBeVisible();
 });
 

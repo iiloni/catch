@@ -452,6 +452,8 @@ test('history preview leaves the editor alone, restores online, and saves a cach
   await expect(history.getByRole('region', { name: 'Version preview' })).toContainText(
     'Changed title',
   );
+  // No code can load offline.
+  await page.evaluate(() => import('/src/lib/collections.ts'));
   await page.context().setOffline(true);
   await expect(historyDock(page).getByRole('button', { name: 'Restore original' })).toBeDisabled();
   await historyDock(page).getByRole('button', { name: 'Save as new note' }).click();

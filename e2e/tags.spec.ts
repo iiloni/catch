@@ -14,7 +14,7 @@ import {
   signUp,
   waitForSavedRows,
 } from './helpers';
-import { cutOffServer } from './serverConnection';
+import { cutOffServer, endOpenRequests } from './serverConnection';
 
 test.setTimeout(90_000);
 
@@ -1710,7 +1710,10 @@ test('offline subtree deletion preserves a sibling assigned by another device', 
       }, sibling),
     )
     .toBe(true);
+  // No code can load offline.
+  await page.evaluate(() => import('/src/lib/tags.ts'));
   await page.context().setOffline(true);
+  await endOpenRequests(page);
   expect(
     (
       await request.patch(`/api/note-tags/${noteId}`, {
@@ -1969,6 +1972,7 @@ test('creating a color-linked tag offline adopts notes and preserves other-devic
       });
   }
   await page.context().setOffline(true);
+  await endOpenRequests(page);
   // The request context represents another device while this browser is offline.
   expect(
     (
