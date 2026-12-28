@@ -55,7 +55,12 @@ type Metadata = {
   row: { whenHydrated?: () => Promise<void> };
   collection: { get: (key: string) => unknown; set: (key: string, value: unknown) => void };
 };
-type SyncParams = { commit: (...args: never[]) => true | Promise<void>; metadata?: Metadata };
+type SyncParams = {
+  begin?: (...args: never[]) => void;
+  commit: (...args: never[]) => true | Promise<void>;
+  truncate?: () => void;
+  metadata?: Metadata;
+};
 /** A persisted collection's sync, which returns how to stop it and to read more rows. */
 type Start = (params: Parameters<SyncConfig<object, string | number>['sync']>[0]) => SyncConfigRes;
 type Synced = { id?: string; sync: { sync: (params: SyncParams) => unknown } };
@@ -73,6 +78,12 @@ class Stream {
   hydrated: Promise<void>;
   /** Has the collection start again, for when the device's rows cannot be read. */
   startOver = () => {};
+  /** It went on from the device's rows, and the server has not sent all rows since. */
+  resumed = false;
+  private starts = 0;
+  private snapshotNext = false;
+  /** Drops the rows that its collection has begun to commit, if there are any. */
+  private dropUncommitted: (() => void) | null = null;
   private readonly started: Promise<void>;
   private setStarted = () => {};
   private waiting: Promise<void> | null = null;
@@ -84,10 +95,16 @@ class Stream {
     this.started = new Promise((resolve) => {
       this.setStarted = resolve;
     });
-    this.hydrated = new Promise((resolve, reject) => {
+    this.hydrated = this.nextHydrated();
+  }
+
+  /** Settles as the rows of the next start do. */
+  private nextHydrated() {
+    const next = new Promise<void>((resolve, reject) => {
       this.setHydrated = (hydrated) => void Promise.resolve(hydrated).then(resolve, reject);
     });
-    this.hydrated.catch(() => {});
+    next.catch(() => {});
+    return next;
   }
 
   /**
@@ -115,12 +132,44 @@ class Stream {
     return () => void this.listeners.delete(listener);
   }
 
+  /**
+   * Its collection stopped, and says only some time after it starts again when it has the device's rows.
+   * What is still being read is thrown away. Whoever waits for the rows waits for those of the next start.
+   */
+  noteStopped() {
+    this.starts += 1;
+    this.hydrated = this.nextHydrated();
+  }
+
+  /**
+   * Has the collection start again with all rows from the server. The device's stay on screen until
+   * those are there.
+   */
+  takeSnapshot() {
+    this.resumed = false;
+    this.snapshotNext = true;
+    this.noteStopped();
+    // Of an answer in several parts, those so far. They would count as syncing for good.
+    this.dropUncommitted?.();
+    this.startOver();
+  }
+
   watch(params: SyncParams): SyncParams {
     const { metadata, commit } = params;
-    this.position = logPosition(metadata?.collection.get(RESUME_KEY));
+    this.starts += 1;
+    const { starts } = this;
+    this.dropUncommitted = null;
+    const found = metadata?.collection.get(RESUME_KEY);
+    this.position = logPosition(found);
     this.from = this.position;
+    // Without a position the device has no rows, and Electric's collection takes all of them anyway.
+    const snapshotOver = this.snapshotNext ? this.position : null;
+    this.snapshotNext = false;
+    this.resumed = !snapshotOver && resumeSchema.safeParse(found).data?.kind === 'resume';
     this.setStarted();
-    const hydrated = Promise.resolve(metadata?.row.whenHydrated?.());
+    const hydrated = Promise.resolve(metadata?.row.whenHydrated?.()).then(() =>
+      this.starts === starts ? undefined : this.hydrated,
+    );
     this.setHydrated(hydrated);
     this.hydrated = hydrated;
     hydrated.catch(() => {});
@@ -132,6 +181,10 @@ class Stream {
           ...metadata,
           collection: {
             ...metadata.collection,
+            get: (key) =>
+              key === RESUME_KEY && snapshotOver
+                ? startOverFrom(snapshotOver)
+                : metadata.collection.get(key),
             set: (key, value) => {
               metadata.collection.set(key, value);
               const next = key === RESUME_KEY ? logPosition(value) : null;
@@ -142,7 +195,24 @@ class Stream {
           },
         },
       }),
+      ...(params.begin && {
+        begin: (...args) => {
+          params.begin?.(...args);
+          this.dropUncommitted = () => {
+            this.dropUncommitted = null;
+            // As Electric's collection does it. TypeScript cannot see that it takes a signal.
+            (commit as (signal: AbortSignal) => unknown)(AbortSignal.abort());
+          };
+        },
+      }),
+      ...(params.truncate && {
+        truncate: () => {
+          this.resumed = false;
+          params.truncate?.();
+        },
+      }),
       commit: (...args) => {
+        this.dropUncommitted = null;
         const committed = commit(...args);
         this.last = committed;
         if (advanced) {
@@ -176,9 +246,15 @@ export class ShapeLogs {
    * device's rows are in it, and then saves all of it under the last offset it has read. So once a
    * stream has caught up it asks for no more until those rows are there: otherwise the first of
    * two saves would claim the rows of the second.
+   *
+   * It also sees when Electric's client gives up on the place it had and reads the log from its start,
+   * as it does when the answers do not get it any further. It does not tell the collection, so the
+   * device's rows would stay among the server's, also those that the server has deleted.
    */
   fetchFor(collectionId: string, fetch: typeof globalThis.fetch): typeof globalThis.fetch {
     let caughtUp = false;
+    /** The server no longer has the log. Electric's collection hears of that, and drops its rows. */
+    let isGone = false;
     return async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input.toString(), location.href);
       caughtUp ||= url.searchParams.get('live') === 'true';
@@ -186,7 +262,16 @@ export class ShapeLogs {
         const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
         await settledOrAborted(this.of(collectionId).hydrated, signal);
       }
+      const stream = this.of(collectionId);
+      if (stream.resumed && url.searchParams.get('offset') === '-1') {
+        if (!isGone) {
+          stream.takeSnapshot();
+          throw new Error('The log is read from its start');
+        }
+        stream.resumed = false;
+      }
       const response = await fetch(input, init);
+      isGone = response.status === 409;
       caughtUp ||= response.headers.has('electric-up-to-date');
       return response;
     };
@@ -210,6 +295,7 @@ export class ShapeLogs {
         unloadSubset: (options) => running.unloadSubset?.(options),
         cleanup: () => {
           stream.startOver = () => {};
+          stream.noteStopped();
           running.cleanup?.();
         },
       };

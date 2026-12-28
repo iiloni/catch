@@ -189,6 +189,16 @@ export function checkCompatibility(force = false): Promise<void> {
 }
 
 /**
+ * Whether Catch's server answers now. To ask once something else has answered a change: a hotel's
+ * sign-in page, or a proxy whose server restarts, answers this one too.
+ */
+export const isServerThere = () =>
+  checkCompatibility(true).then(
+    () => true,
+    () => false,
+  );
+
+/**
  * Asks whether the server still answers after a shape request failed. Writes cannot tell while
  * the one ahead of them waits for this stream to bring it back (`pushWrites`), and the stream's
  * next request cannot either: a live one is only answered once something changes.
