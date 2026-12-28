@@ -18,12 +18,13 @@ import { type APIRequestContext, expect, type Locator, type Page, test } from '.
 import {
   bearerToken,
   card,
-  editorSelection,
   noteAction,
   openApp,
   openNote,
   reloadApp,
   seedNotes,
+  selectAll,
+  selectTextOf,
   settledBox,
   signUp,
 } from './helpers';
@@ -347,8 +348,9 @@ test('closing offline preserves history across an immediate reload', async ({ pa
   await seedNotes(page, ['Close history original']);
   const dialog = await openNote(page, 'Close history original');
   await page.route('**/api/**', (route) => route.abort());
-  await dialog.getByRole('textbox').click();
-  await page.keyboard.press('ControlOrMeta+A');
+  const editor = dialog.getByRole('textbox');
+  await editor.click();
+  await selectAll(editor);
   await page.keyboard.type('Close history changed');
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -376,8 +378,7 @@ test('the newest version is listed as the current note, and new formatting is ma
   const editor = dialog.getByRole('textbox').and(page.locator('[contenteditable]'));
   await editor.getByText('Words made bold').click();
   await expect(editor).toBeFocused();
-  await editor.getByText('Words made bold').selectText();
-  await expect.poll(() => editorSelection(editor)).toBe('Words made bold');
+  await selectTextOf(editor.getByText('Words made bold'));
   await page.keyboard.press('Control+b');
   await expect(dialog.locator('strong').filter({ hasText: 'Words made bold' })).toBeVisible();
   await page.keyboard.press('ArrowRight');
@@ -421,7 +422,7 @@ test('history preview leaves the editor alone, restores online, and saves a cach
   const editor = dialog.getByRole('textbox');
   await editor.click();
   await expect(editor).toBeFocused();
-  await page.keyboard.press('ControlOrMeta+A');
+  await selectAll(editor);
   await page.keyboard.type('Changed title');
   await expect(editor).toHaveText('Changed title');
   await page
@@ -483,7 +484,7 @@ test('history keeps the working editor and scroll position, and closes its picke
   const dialog = await openNote(page, 'History navigation');
   const editor = dialog.getByRole('textbox');
   await editor.click();
-  await page.keyboard.press('ControlOrMeta+A');
+  await selectAll(editor);
   await page.keyboard.type(
     [
       'Changed navigation',
@@ -566,7 +567,7 @@ test('a phone reads versions from the dock, leaves by a pull and after clearing'
   const dialog = await openNote(page, 'Dock history original');
   const editor = dialog.getByRole('textbox');
   await editor.click();
-  await page.keyboard.press('ControlOrMeta+A');
+  await selectAll(editor);
   await page.keyboard.type('Dock history changed');
   const entry = dialog.getByRole('button', { name: 'Version history', exact: true });
   await entry.click();
@@ -711,7 +712,7 @@ test('beside the reader, versions keep the note’s toolbar and card where they 
   const dialog = await openNote(page, 'Aligned history original');
   const editor = dialog.getByRole('textbox');
   await editor.click();
-  await page.keyboard.press('ControlOrMeta+A');
+  await selectAll(editor);
   await page.keyboard.type('Aligned history changed');
   const close = await settledBox(dialog.getByRole('button', { name: 'Close', exact: true }));
   const card = await settledBox(
@@ -773,8 +774,9 @@ test('vault history restores encrypted content and keeps cached history sealed a
     await made.transaction.isPersisted.promise;
   }, secret);
   const dialog = await openNote(page, secret);
-  await dialog.getByRole('textbox').click();
-  await page.keyboard.press('ControlOrMeta+A');
+  const editor = dialog.getByRole('textbox');
+  await editor.click();
+  await selectAll(editor);
   await page.keyboard.type(`${secret} edited`);
   await page
     .getByRole('dialog', { name: 'Edit note' })
@@ -876,8 +878,9 @@ test('the unsent vault text of a closed tab can be restored after another tab’
   // Only the first tab loses the server, so the two changes reach it one right after the other.
   await page.route('**/api/vault/notes/**', (route) => route.abort());
   const dialog = await openNote(page, 'Secret');
-  await dialog.getByRole('textbox').click();
-  await page.keyboard.press('ControlOrMeta+A');
+  const editor = dialog.getByRole('textbox');
+  await editor.click();
+  await selectAll(editor);
   await page.keyboard.type('Secret, longer');
   await expect(dialog.getByText('Saved on this device')).toBeVisible();
   await page.close();
@@ -963,8 +966,9 @@ for (const kind of ['ordinary', 'vault'] as const)
     await expect(card(tab, 'Something else')).toBeVisible({ timeout: 15_000 });
     const write = async (each: Page, from: string, text: string) => {
       const dialog = await openNote(each, from);
-      await dialog.getByRole('textbox').click();
-      await each.keyboard.press('ControlOrMeta+A');
+      const editor = dialog.getByRole('textbox');
+      await editor.click();
+      await selectAll(editor);
       await each.keyboard.type(text);
       return dialog;
     };

@@ -115,8 +115,6 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   private deleted = false;
   /** New writes wait here for a sign-out to settle. */
   private waiting: Promise<void> | null = null;
-  /** Settles as the transaction does, which `work` may still add to once it has an answer. */
-  private readonly waitForAll: (store: IDBObjectStore, work: () => void) => Promise<void>;
 
   constructor(
     dbName: string,
@@ -126,11 +124,11 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   ) {
     super(dbName, storeName);
     // biome-ignore lint/complexity/useLiteralKeys: private.
-    this.waitForAll = this['waitForWrite'].bind(this);
+    const waitForWrite = this['waitForWrite'].bind(this);
     // A change is on the screen by now, so a reload must not lose it.
     // biome-ignore lint/complexity/useLiteralKeys: private.
     this['waitForWrite'] = (asked: IDBObjectStore, write: () => void) =>
-      this.waitForAll(asked, () => {
+      waitForWrite(asked, () => {
         write();
         commitNow(asked);
       });
@@ -233,20 +231,35 @@ class IndexedDBOutbox extends IndexedDBAdapter {
       return kept.flatMap(({ id, value }) => (value === null ? [] : [{ id, value }]));
     },
     get: (id) => this.get(TAKEN + id),
-    forget: async (id, value) => {
-      this.refuseWhileSigningOut();
-      if (value === undefined) return this.delete(TAKEN + id);
-      // biome-ignore lint/complexity/useLiteralKeys: private.
-      const store = await this['getStore']('readwrite');
-      await this.waitForAll(store, () => {
-        const kept = store.get(TAKEN + id);
-        kept.onsuccess = () => {
-          if (kept.result === value) store.delete(TAKEN + id);
-          commitNow(store);
-        };
-      });
-    },
+    revise: (id, revise) => this.revise(TAKEN + id, revise),
+    forget: (id, value) =>
+      this.revise(TAKEN + id, (kept) => (value === undefined || kept === value ? null : kept)),
   };
+
+  /**
+   * Stores what `revise` makes of an entry, or deletes it for null. Not one that is not there.
+   * One transaction could do this too, but it would wait for this page to hear what it read. A change
+   * made meanwhile would wait behind it, in another tab as well, and be lost if its page went away.
+   * So the two parts are committed as they are made, and a lock keeps other tabs out in between. Each
+   * entry has its own, since a tab that is busy keeps it until it has heard both answers.
+   */
+  private async revise(key: string, revise: (value: string) => string | null) {
+    const run = async () => {
+      this.refuseWhileSigningOut();
+      const kept = await this.get(key);
+      if (kept === null) return;
+      const next = revise(kept);
+      if (next === kept) return;
+      // The account may have started to sign out since.
+      this.refuseWhileSigningOut();
+      await (next === null ? this.delete(key) : super.set(key, next));
+    };
+    // Without locks there is one page only, as in the app with live reload. A browser over plain HTTP
+    // has none either, but keeps no rows there, and so no taken writes.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const name = `${this['dbName']}:${key}`;
+    await (navigator.locks ? navigator.locks.request(name, run) : run());
+  }
 
   private waitForSignOut() {
     this.waiting ??= Promise.race([this.signOutSettled(), wait(SIGN_OUT_WAIT_MS)]).finally(() => {

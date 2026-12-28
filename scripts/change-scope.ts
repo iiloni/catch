@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 // Files outside the app build, production image and Playwright inputs. Markdown elsewhere
@@ -22,14 +22,44 @@ export function e2eExempt(paths: string[]) {
   return paths.length > 0 && paths.every((path) => exemptPaths.some((rule) => rule.test(path)));
 }
 
-type Scope = 'docs' | 'site' | 'specs' | 'web' | 'server' | 'full';
+/**
+ * Whether the full suite runs on `main` on a schedule instead of after each merge. The schedule
+ * in ci.yml is the only switch. CI and releases both read it here, from the commit they run on,
+ * so a merge never gets fewer tests than a release assumes.
+ */
+export function scheduledFullRuns() {
+  const path = '.github/workflows/ci.yml';
+  return existsSync(path) && hasSchedule(readFileSync(path, 'utf8'));
+}
+
+export function hasSchedule(workflow: string) {
+  const lines = workflow.split('\n').filter((line) => line.trim() && !line.trim().startsWith('#'));
+  const start = lines.indexOf('on:') + 1;
+  const length = lines.slice(start).findIndex((line) => !line.startsWith(' '));
+  const triggers = lines.slice(start, length < 0 ? undefined : start + length);
+  const schedule = triggers.indexOf('  schedule:');
+  return start > 0 && schedule >= 0 && /^ +- cron: \S/.test(triggers[schedule + 1] ?? '');
+}
+
+type Scope = 'docs' | 'site' | 'specs' | 'web' | 'server' | 'merged' | 'full';
 type Plan = { scope: Scope; specs: string[] };
 const full: Plan = { scope: 'full', specs: [] };
 
 // Only plain, existing spec names go to Playwright. A deletion, rename, type change,
 // helper or unknown input takes the full suite. Git supplies both sides of a rename.
-export function changeScope(diff: string, event: string, forceFull: boolean): Plan {
+export function changeScope(
+  diff: string,
+  event: string,
+  forceFull: boolean,
+  scheduled = false,
+): Plan {
   if (forceFull || !['pull_request', 'push'].includes(event)) return full;
+  if (scheduled && event === 'push') {
+    // `merged` runs all of `check` and leaves the rest to the scheduled run. It can't pass for
+    // a full run, because releases look for the jobs of one.
+    const plan = changeScope(diff, event, false);
+    return plan.scope === 'full' ? { scope: 'merged', specs: [] } : plan;
+  }
   const fields = diff.split('\0');
   if (fields.pop() !== '' || !fields.length || fields.length % 2) return full;
   let deleted = false;
@@ -65,9 +95,21 @@ export function changeScope(diff: string, event: string, forceFull: boolean): Pl
   return full;
 }
 
+const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' });
+
+// A tag has no push "before" value. Only a single-parent checkout of that exact commit, as a
+// squash has, names the base its PR was tested on.
+export function taggedSquash(commit: string) {
+  const [head, parent, other] = git('rev-list', '--parents', '-1', 'HEAD').trim().split(' ');
+  if (head !== commit || !parent || other) return null;
+  const tree = git('rev-parse', 'HEAD^{tree}').trim();
+  // A scoped PR left some tests out because its diff could not affect them. Nothing says they
+  // pass on its base, so a release accepts only a full run, with or without a schedule.
+  return { parent, tree, expected: 'full' as const };
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { GITHUB_EVENT_NAME: event = '', GITHUB_OUTPUT, BEFORE, FORCE_FULL } = process.env;
-  const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' });
   const tree = git('rev-parse', 'HEAD^{tree}').trim();
   let diff = '';
   let parent = '';
@@ -84,11 +126,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       diff = git('diff', '--name-status', '--no-renames', '-z', parent, 'HEAD', '--');
     }
   } catch {
-    console.log('Could not determine the change. Running full CI.');
+    console.log('Could not determine the change. Running everything this event can run.');
   }
-  const { scope, specs } = changeScope(diff, event, FORCE_FULL === 'true');
+  const { scope, specs } = changeScope(diff, event, FORCE_FULL === 'true', scheduledFullRuns());
   // A single squash can reuse the same plan its diff required on the PR.
-  // The fallback for a fresh run on main remains full.
+  // Without a scheduled full run, the fallback for a fresh run on main remains full.
   const expected = singlePush ? changeScope(diff, 'pull_request', false).scope : scope;
   console.log('CI scope:', scope, ...specs);
   appendFileSync(

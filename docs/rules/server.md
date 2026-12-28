@@ -9,6 +9,9 @@ paths:
 - A query cannot send or read a Postgres array: the pool does not know their types (`db/client.ts`).
   Pass a list as text, `${JSON.stringify(list)}::text::jsonb`, and give a test's own client
   `fetch_types: false` too.
+- The server stops within 8 seconds, as Docker kills it after 10. Work that runs outside a request is
+  started and stopped in `index.ts` (`stop`). It may be cut off at any moment all the same, so what is
+  left of it has to be found at the next start.
 - `./scripts/dev.sh generate` makes the migration for an edit to `src/db/schema.ts`. Commit the
   generated SQL and journal. Only one agent changes the schema at a time (Drizzle migrations are
   numbered; see `WORKTREES.md`). A migration must not need a superuser (`backups.md` here).
