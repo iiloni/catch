@@ -17,9 +17,14 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * Tells a share that Android delivers again from a new one, and one that was saved from one that
@@ -38,6 +43,7 @@ final class ShareJournal {
     static final String RECEIPT = "org.iloni.catchnotes.shareId";
     private static final String METADATA = "share.json";
     private static final String SOURCE = "source";
+    static final String CUT_OFF = "Catch closed before your share was saved. Share it from the other app again.";
     /** Android repeats only the last few. Forgetting one costs a second note, never a share. */
     static final int REMEMBERED = 200;
 
@@ -45,6 +51,8 @@ final class ShareJournal {
     private final File record;
     /** What this process is still saving. Any other share without share.json was cut off. */
     private final Set<String> saving = new HashSet<>();
+    /** Why shares could not be saved, until the page has said so. Without a reason, one was cut off. */
+    private final Map<String, String> failures = new TreeMap<>();
 
     ShareJournal(File shares, File record) {
         this.shares = shares;
@@ -101,24 +109,30 @@ final class ShareJournal {
         JSONArray content = new JSONArray();
         boolean empty = true;
         for (String key : new String[] {Intent.EXTRA_SUBJECT, Intent.EXTRA_TITLE, Intent.EXTRA_TEXT, Intent.EXTRA_HTML_TEXT}) {
-            String value = text(intent, key);
-            content.put(value);
-            empty &= value.isEmpty();
-        }
-        ClipData clip = intent.getClipData();
-        for (int i = 0; clip != null && i < clip.getItemCount(); i++) {
-            CharSequence value = clip.getItemAt(i).getText();
-            if (value == null) continue;
-            content.put(value.toString());
-            empty = false;
+            try {
+                String value = text(intent, key);
+                content.put(value);
+                empty &= value.isEmpty();
+            } catch (RuntimeException unreadable) {
+                // Another app can put anything there, such as a class that only it has. This runs
+                // on the main thread, so leave it to saving the share to report it.
+                content.put(new JSONArray());
+                empty = false;
+            }
         }
         try {
+            ClipData clip = intent.getClipData();
+            for (int i = 0; clip != null && i < clip.getItemCount(); i++) {
+                CharSequence value = clip.getItemAt(i).getText();
+                if (value == null) continue;
+                content.put(value.toString());
+                empty = false;
+            }
             for (Uri uri : files(intent)) {
                 content.put(new JSONArray().put(uri.toString()));
                 empty = false;
             }
         } catch (RuntimeException unreadable) {
-            // Another app can put anything there. Saving the share reports it.
             content.put(new JSONArray());
             empty = false;
         }
@@ -154,40 +168,60 @@ final class ShareJournal {
     }
 
     /**
-     * The id to save a repeated share under, or null if it needs no saving. One that was cut off
-     * keeps its id, and one that never got here at all is a new share.
+     * The id to save a repeated share under, or null if it needs no saving, as it was saved or is
+     * being saved now. One that was cut off keeps its id, and one that never got here at all is a
+     * new share.
      */
     synchronized String resume(String fingerprint) {
         // After a restart of the phone, Android has only the empty shell of an intent.
         if (fingerprint == null) return null;
-        boolean saved = false;
+        boolean known = false;
         for (String id : ids()) {
             if (!fingerprint.equals(source(id))) continue;
-            if (isSaved(id)) {
-                saved = true;
-            } else if (!saving.contains(id)) {
+            if (isSaved(id) || saving.contains(id)) {
+                known = true;
+            } else {
                 clear(id);
+                failures.remove(id);
                 saving.add(id);
                 return id;
             }
         }
-        return saved || remembered().contains(fingerprint) ? null : begin(fingerprint);
+        return known || remembered().contains(fingerprint) ? null : begin(fingerprint);
     }
 
-    /** The share is saved, or can't be. */
-    synchronized void end(String id) { saving.remove(id); }
+    /** The share can't be saved. The page gets the message, and until then this one is not saved. */
+    synchronized void fail(String id, String message) {
+        clear(id);
+        failures.put(id, message);
+        saving.remove(id);
+    }
 
-    /** The shares that were cut off and that nobody is saving. */
-    synchronized List<String> cutOff() {
-        List<String> found = new ArrayList<>();
-        for (String id : ids()) {
-            if (source(id) != null && !isSaved(id) && !saving.contains(id)) found.add(id);
+    /**
+     * What the page has to take, the oldest first: the saved shares, and in place of each one that
+     * is not saved and that nobody is saving, an error. Nothing is written for those, as a full
+     * phone can be the reason.
+     */
+    synchronized JSONArray pending() throws IOException, JSONException {
+        Set<String> all = new TreeSet<>(ids());
+        all.addAll(failures.keySet());
+        JSONArray pending = new JSONArray();
+        for (String id : all) {
+            if (isSaved(id)) {
+                pending.put(new JSONObject(read(new File(folder(id), METADATA))));
+            } else if (failures.containsKey(id) || (source(id) != null && !saving.contains(id))) {
+                String reason = failures.get(id);
+                pending.put(new JSONObject().put("id", id).put("title", "").put("text", "")
+                        .put("files", new JSONArray()).put("error", reason == null ? CUT_OFF : reason));
+            }
         }
-        return found;
+        return pending;
     }
 
-    /** The page has the share now, so only what tells a repeat stays. */
+    /** The page has the share now, or has said that it failed, so only what tells a repeat stays. */
     synchronized void remove(String id) {
+        // Android delivered it again since the page heard that it was cut off.
+        if (saving.contains(id)) return;
         String fingerprint = source(id);
         if (fingerprint != null) {
             try {
@@ -199,8 +233,10 @@ final class ShareJournal {
                 android.util.Log.w("CatchShares", "Could not remember a saved share", error);
             }
         }
-        clear(id);
+        failures.remove(id);
+        // First, or a share would look cut off if Android ended the app before the rest is gone.
         new File(folder(id), SOURCE).delete();
+        clear(id);
         folder(id).delete();
     }
 
@@ -220,10 +256,11 @@ final class ShareJournal {
             output.getFD().sync();
         }
         if (!temporary.renameTo(new File(folder(id), METADATA))) throw new IOException("Could not save the shared content.");
+        synchronized (this) { saving.remove(id); }
     }
 
     /** The oldest first. */
-    List<String> ids() {
+    private List<String> ids() {
         List<String> ids = new ArrayList<>();
         String[] names = shares.list();
         if (names != null) for (String name : names) if (isId(name)) ids.add(name);
@@ -231,9 +268,7 @@ final class ShareJournal {
         return ids;
     }
 
-    String metadata(String id) throws IOException { return read(new File(folder(id), METADATA)); }
-
-    boolean isSaved(String id) { return new File(folder(id), METADATA).isFile(); }
+    private boolean isSaved(String id) { return new File(folder(id), METADATA).isFile(); }
 
     static boolean isId(String id) {
         return id.matches("[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");

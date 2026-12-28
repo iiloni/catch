@@ -5,12 +5,16 @@ import static org.junit.Assert.*;
 import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.BadParcelableException;
 import android.os.Parcel;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -65,12 +69,22 @@ public class ShareJournalTest {
     private String resume(Intent intent) { return journal.resume(ShareJournal.fingerprint(intent)); }
 
     private void save(String id) throws Exception {
-        journal.save(id, "{}");
-        journal.end(id);
+        journal.save(id, new JSONObject().put("id", id).toString());
     }
 
     private void partOfAFile(String id) throws Exception {
         try (FileOutputStream output = new FileOutputStream(new File(journal.folder(id), "part"))) { output.write(1); }
+    }
+
+    /** Each pending share as its id, with a "!" and the message in place of one that was not saved. */
+    private List<String> pending() throws Exception {
+        JSONArray pending = journal.pending();
+        List<String> found = new ArrayList<>();
+        for (int i = 0; i < pending.length(); i++) {
+            JSONObject share = pending.getJSONObject(i);
+            found.add(share.getString("id") + (share.has("error") ? "!" + share.getString("error") : ""));
+        }
+        return found;
     }
 
     @Test
@@ -100,7 +114,7 @@ public class ShareJournalTest {
         assertEquals(id, resume(copy(share)));
         save(id);
         assertNull(resume(copy(share)));
-        assertEquals(Collections.singletonList(id), journal.ids());
+        assertEquals(Collections.singletonList(id), pending());
     }
 
     @Test
@@ -125,17 +139,20 @@ public class ShareJournalTest {
     }
 
     @Test
-    public void aRepeatDuringSavingWaitsForItsShare() throws Exception {
-        // The queue saves first and looks at the repeat after that.
+    public void ignoresARepeatOfAShareThatIsBeingSaved() throws Exception {
         Intent share = files("a");
         String id = begin(share);
-        assertTrue(journal.cutOff().isEmpty());
+        assertNull(resume(copy(share)));
+        assertTrue(pending().isEmpty());
+        // Such as the page's answer to an error from before it was delivered again.
+        journal.remove(id);
         save(id);
+        assertEquals(Collections.singletonList(id), pending());
         assertNull(resume(copy(share)));
     }
 
     @Test
-    public void findsTheSharesThatWereCutOff() throws Exception {
+    public void reportsTheSharesThatWereCutOff() throws Exception {
         String saved = begin(text("Saved"));
         save(saved);
         String cut = begin(files("a"));
@@ -143,15 +160,55 @@ public class ShareJournalTest {
         // From before there was a journal: nothing says what it was, or how old it is.
         assertTrue(new File(shares, "01a2b130-50cb-7cc3-a2f8-721c4b5b44e9").mkdirs());
         endProcess();
-        String saving = begin(text("Saving"));
-        assertEquals(Collections.singletonList(cut), journal.cutOff());
-        // Reported: Android may still deliver it once more.
-        journal.clear(cut);
-        save(cut);
+        begin(text("Saving"));
+        assertEquals(Arrays.asList(saved, cut + "!" + ShareJournal.CUT_OFF), pending());
+        // Until the page has said so.
+        endProcess();
+        assertTrue(pending().contains(cut + "!" + ShareJournal.CUT_OFF));
         journal.remove(cut);
-        assertTrue(journal.cutOff().isEmpty());
+        assertFalse(journal.folder(cut).exists());
         assertNull(resume(files("a")));
-        assertTrue(journal.folder(saving).exists());
+    }
+
+    @Test
+    public void reportsAShareThatCouldNotBeSaved() throws Exception {
+        String id = begin(files("a"));
+        partOfAFile(id);
+        journal.fail(id, "The phone is full.");
+        assertFalse(new File(journal.folder(id), "part").exists());
+        assertEquals(Collections.singletonList(id + "!The phone is full."), pending());
+        // Android ends the app before a page could say so.
+        endProcess();
+        assertEquals(Collections.singletonList(id + "!" + ShareJournal.CUT_OFF), pending());
+        assertEquals(id, resume(files("a")));
+        journal.fail(id, "The phone is full.");
+        journal.remove(id);
+        assertTrue(pending().isEmpty());
+    }
+
+    @Test
+    public void reportsAShareThatLeftNothingOnAFullPhone() throws Exception {
+        assertTrue(shares.delete());
+        assertTrue(shares.createNewFile());
+        String id = begin(text("Words"));
+        journal.fail(id, "The phone is full.");
+        assertEquals(Collections.singletonList(id + "!The phone is full."), pending());
+        journal.remove(id);
+        assertTrue(pending().isEmpty());
+    }
+
+    @Test
+    public void aSavedShareNeverLooksCutOffWhileItIsRemoved() throws Exception {
+        String id = begin(files("a"));
+        partOfAFile(id);
+        save(id);
+        // Android ends the app halfway: `source` goes first.
+        assertTrue(new File(journal.folder(id), "source").delete());
+        endProcess();
+        assertEquals(Collections.singletonList(id), pending());
+        assertTrue(new File(journal.folder(id), "share.json").delete());
+        endProcess();
+        assertTrue(pending().isEmpty());
     }
 
     @Test
@@ -207,6 +264,15 @@ public class ShareJournalTest {
         assertTrue(ShareJournal.files(wrong).isEmpty());
         assertNotNull(begin(wrong));
         assertNull(resume(wrong));
+        Intent foreign = new Intent(Intent.ACTION_SEND) {
+            @Override
+            public CharSequence getCharSequenceExtra(String name) {
+                if (Intent.EXTRA_TEXT.equals(name)) throw new BadParcelableException("a class only the other app has");
+                return super.getCharSequenceExtra(name);
+            }
+        };
+        assertNotNull(ShareJournal.fingerprint(foreign));
+        assertEquals(ShareJournal.fingerprint(foreign), ShareJournal.fingerprint(foreign));
         // The words beside it still count.
         assertEquals(ShareJournal.fingerprint(text("Words")),
                 ShareJournal.fingerprint(text("Words").putExtra(Intent.EXTRA_STREAM, 7)));
