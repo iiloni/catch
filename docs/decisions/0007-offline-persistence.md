@@ -378,7 +378,8 @@ therefore takes changes out in the order they were done, wherever that happens:
   while the account is signing out. What could not be kept as taken is kept then, if possible: with the
   place in the log it has by then, and not if its rows are saved already. With its first place, a page
   that opens offline would take newer rows of others for its own. Left behind, it could bring back a
-  deleted row once the log is made anew.
+  deleted row once the log is made anew. So one that is given up goes at once: it is not on the device
+  yet, so no other tab can have moved it along.
 - What is done is not unsent. The page holds a Web Lock named after each one that is left, and
   `queuedWriteIds` leaves those out, for a sign-out in any tab. The browser lets go of them with the page,
   since the next one does send them. Without Web Locks another tab still counts them.
