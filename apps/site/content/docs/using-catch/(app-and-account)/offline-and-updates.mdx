@@ -31,7 +31,11 @@ The cloud control in a page header explains why sync stopped and shows how many 
 
 Catch sends queued changes in order when it reconnects. Temporary network/server failures and rate limits retry. A change that your Catch server refuses, such as an invalid edit or a quota failure, can be rolled back and reported as unsaved; it is not guaranteed to retry forever. Read errors rather than treating every failure as offline work.
 
-If the control says **Blocked**, a proxy, firewall or tunnel between this device and your server refused a change before Catch saw it. The change stays on this device and Catch keeps trying it. The changes after it wait, so that they arrive in order. Open the control to see which change it is, and ask whoever runs the server to allow it: [Changes are blocked](/docs/running-a-server/troubleshooting#changes-are-blocked) lists the usual causes. If it cannot be allowed, choose **Discard change…**. Catch says what is lost before it discards anything, and then sends the rest. Discarding a new note that never reached the server deletes the note, along with everything you added to it since.
+If the control says **Blocked**, a proxy, firewall or tunnel between this device and your server refused a change before Catch saw it, although the server itself can be reached. The change stays on this device and Catch keeps trying it. The changes after it wait, so that they arrive in order. Open the control to see which change it is, and ask whoever runs the server to allow it: [Changes are blocked](/docs/running-a-server/troubleshooting#changes-are-blocked) lists the usual causes. If it cannot be allowed, choose **Discard change…**. Catch says what is lost before it discards anything, and then sends the rest. Discarding a new note that never reached the server deletes the note, along with everything you added to it since.
+
+A discard also holds without a connection, and if you close or reload Catch right after it. If the change got through just before, it stays, and Catch says **The change was saved**. It can also come back if it had reached your server earlier but the answer was lost.
+
+In the Android app, a change that a proxy refuses usually shows as **Offline** instead, because the app cannot read the proxy's answer. It waits there too, but cannot be discarded.
 
 If the control says **Signed out**, use its **Sign in** action and sign in as the same account. This recovery action keeps the local copy and queue. It differs from choosing **Sign out** in Account settings, which deletes them.
 

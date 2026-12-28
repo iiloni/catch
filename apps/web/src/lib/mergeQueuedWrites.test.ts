@@ -50,6 +50,15 @@ describe('mergeQueuedWrites', () => {
     expect(ids(merged)).toEqual(['1', '2']);
   });
 
+  it('has a discarded save neither replace another nor be replaced', () => {
+    const discarded = { ...queued('2', 2, save('a', 'two')), metadata: { discarded: [] } };
+    const merged = mergeQueuedWrites([queued('1', 1, save('a', 'one')), discarded], 'notes');
+    expect(ids(merged)).toEqual(['1', '2']);
+    expect(
+      ids(mergeQueuedWrites([discarded, queued('3', 3, save('a', 'three'))], 'notes')),
+    ).toEqual(['2', '3']);
+  });
+
   it('keeps everything that is not a lone content save', () => {
     const merged = mergeQueuedWrites(
       [

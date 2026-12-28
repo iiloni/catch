@@ -45,11 +45,13 @@ Offline, only one tab per account can queue writes. Work in that tab. With sever
 
 ## Changes are blocked
 
-**Blocked** in the cloud control means that something in front of Catch refused a change that Catch itself never saw. The change waits on that device, and so do the ones after it. Look at the proxy's or firewall's own log for what it answered to a request under `/api/`. The usual causes:
+**Blocked** in the cloud control means that something in front of Catch refused a change that Catch itself never saw, while Catch still answers other requests. The change waits on that device, and so do the ones after it. Look at the proxy's or firewall's own log for what it answered to a request under `/api/`. The usual causes:
 
 - An upload limit, answered with 413. Allow at least 100 MiB for attachments (`client_max_body_size` in nginx), or more if you upload backups through the browser.
 - A web application firewall rule that takes the text of a note for an attack, answered with 403. Exclude `/api/` from that rule.
 - A method that is not let through. Catch uses GET, POST, PUT, PATCH and DELETE.
+
+If Catch does not answer right after the refusal either, the control says **Offline**: a proxy whose server restarts, or a hotel's sign-in page, sorts itself out. The Android app cannot read a proxy's own answer, so there a refused change usually shows as **Offline** too. If a device stays **Offline** while others sync, look at the proxy's log as well.
 
 An access page in front of the whole domain is different. Once its own sign-in has ended, it stops every request, so Catch says **Offline**, although the Catch session is fine. Nothing is lost. Open `/api/health` on your domain in the same browser, sign in to the access page, and then reload Catch.
 
