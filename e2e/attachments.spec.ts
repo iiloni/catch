@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures';
+import { expect, type Page, test } from './fixtures';
 import {
   APP_LOAD_TIMEOUT,
   card,
@@ -23,7 +23,7 @@ const picture = {
   ),
 };
 
-async function upload(page: Parameters<typeof openNote>[0], file = picture) {
+async function upload(page: Page, file = picture) {
   await page.getByRole('button', { name: 'Attach files', exact: true }).click();
   const picker = page.getByRole('region', { name: 'Add attachment' });
   await expect(picker).toBeVisible();
@@ -32,6 +32,33 @@ async function upload(page: Parameters<typeof openNote>[0], file = picture) {
     picker.getByRole('button', { name: 'Files', exact: true }).click(),
   ]);
   await chooser.setFiles(file);
+}
+
+/**
+ * Waits until the server has the open note's files, and then for the note to say so.
+ *
+ * A file is sent after every change made before it, and each of those first waits for its row to
+ * stream back, which takes a dev server up to a second. So how long "Waiting to upload" shows
+ * depends on what else was waiting. Once the server has the file, only its own row is left.
+ */
+async function waitForUploads(page: Page) {
+  const files = page.getByRole('region', { name: 'Media' }).locator('[data-attachment]');
+  await expect(files).not.toHaveCount(0);
+  const ids = await files.evaluateAll((all) =>
+    all.map((file) => file.getAttribute('data-attachment')),
+  );
+  const headers = await page.evaluate(() => ({
+    Authorization: `Bearer ${localStorage.getItem('catch-auth-token')}`,
+  }));
+  for (const id of ids)
+    await expect
+      .poll(
+        async () =>
+          (await page.request.get(`/api/attachments/${id}/content`, { headers })).status(),
+        { message: 'The server does not have the file.', timeout: APP_LOAD_TIMEOUT },
+      )
+      .toBe(200);
+  await expect(files.getByText('Waiting to upload')).toHaveCount(0);
 }
 
 test('inline images keep their space when the opening preview becomes the editor', async ({
@@ -57,9 +84,7 @@ test('inline images keep their space when the opening preview becomes the editor
     buffer: Buffer.from(buffer, 'base64'),
   });
   await expect(page.locator('.note-editor [data-content-type="image"] img')).toBeVisible();
-  await expect(
-    page.getByRole('region', { name: 'Media' }).getByText('Waiting to upload'),
-  ).toBeHidden();
+  await waitForUploads(page);
   const attachmentId = await page
     .getByRole('region', { name: 'Media' })
     .locator('[data-attachment]')
@@ -235,7 +260,7 @@ test('video posters and playback work on the upload device and another device', 
   };
   await upload(page, video);
   const media = page.getByRole('region', { name: 'Media' });
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   await expect(media.getByRole('img', { name: 'clip.mp4' })).toBeVisible();
   await expect
     .poll(() => media.getByRole('img').evaluate((image: HTMLImageElement) => image.naturalWidth))
@@ -305,8 +330,7 @@ test('a card opens when its thumbnail arrives during the press', async ({
   await seedNotes(page, ['Pressed']);
   await openNote(page, 'Pressed');
   await upload(page);
-  const media = page.getByRole('region', { name: 'Media' });
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   await expect(page.getByRole('dialog').getByText('Synced', { exact: true })).toBeVisible();
 
   // Another device has to download the picture, and its card shows a placeholder until then.
@@ -350,7 +374,7 @@ test('attachments preview, retain their catalog without blocks, and remove priva
   const media = page.getByRole('region', { name: 'Media' });
   await expect(media.getByTitle('pixel.png', { exact: true })).toBeVisible();
   await expect(page.locator('.note-editor [data-content-type="image"] img')).toBeVisible();
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   const id = await media.locator('[data-attachment]').getAttribute('data-attachment');
   const headers = await page.evaluate(() => ({
     Authorization: `Bearer ${localStorage.getItem('catch-auth-token')}`,
@@ -497,7 +521,7 @@ test('copied notes keep independent attachments and files use download blocks', 
   await upload(page, file);
   await expect(page.locator('.note-editor [data-content-type="file"]')).toHaveCount(1);
   const media = page.getByRole('region', { name: 'Media' });
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   const originalId = await media.locator('[data-attachment]').getAttribute('data-attachment');
   const headers = await page.evaluate(() => ({
     Authorization: `Bearer ${localStorage.getItem('catch-auth-token')}`,
@@ -528,7 +552,7 @@ test('copied notes keep independent attachments and files use download blocks', 
   await expect(card(page, 'Copy with files')).toHaveCount(2);
   await card(page, 'Copy with files').first().getByRole('button', { name: 'Open note' }).click();
   await expect(media.getByTitle('details.txt')).toBeVisible();
-  await expect(media.getByText('Waiting to upload')).toBeHidden();
+  await waitForUploads(page);
   const copyId = await media.locator('[data-attachment]').getAttribute('data-attachment');
   expect(copyId).not.toBe(originalId);
   const copyUrl = `/api/attachments/${copyId}/content`;
@@ -606,7 +630,7 @@ test.describe('live capture', () => {
     await expect(page.locator('.note-editor [data-content-type="video"] video')).toBeVisible();
     const media = page.getByRole('region', { name: 'Media' });
     await expect(media.getByRole('listitem')).toHaveCount(3);
-    await expect(media.getByText('Waiting to upload')).toHaveCount(0);
+    await waitForUploads(page);
     // Upload completion does not mean the debounced note content has been saved.
     await expect(page.getByRole('dialog').getByText('Synced', { exact: true })).toBeVisible({
       timeout: 30000,
