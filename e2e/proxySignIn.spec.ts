@@ -1,5 +1,6 @@
 import { expect, type Page, test } from './fixtures';
 import { APP_LOAD_TIMEOUT, card, reloadApp, seedNotes, signUp, waitForSyncedRow } from './helpers';
+import { endOpenRequests } from './serverConnection';
 
 // Something in front of the server can answer 401, which says nothing about the session (ADR 0013).
 
@@ -139,6 +140,7 @@ test('the app is online again soon after a proxy lets its tables through, though
     if (isTags) tagsRefused += 1;
     return route.fulfill(signInPage);
   });
+  await endOpenRequests(page);
   await expect(offline(page)).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   await expect.poll(() => tagsRefused, { timeout: APP_LOAD_TIMEOUT }).toBeGreaterThan(0);
 

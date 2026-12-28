@@ -689,10 +689,13 @@ test('Docker runs server integrations once and includes API tests for mixed web 
   const api = workflow.match(/- if: (.+)\n +run: \.\/scripts\/dev\.sh e2e --project=api/);
   assert.ok(integrations && api);
   // The job that repeats failures runs the command that a failed step leaves behind.
-  assert.match(workflow, /echo '\.\/scripts\/dev\.sh test --integration' > .*\.failed"$/m);
+  assert.match(
+    workflow,
+    /echo 'CATCH_STACK=development \.\/scripts\/dev\.sh test --integration' > .*\.failed"$/m,
+  );
   for (const scope of ['web', 'server', 'site', 'full', 'specs']) {
     for (const specs of ['', 'e2e/notes.spec.ts']) {
-      for (const PROJECT of ['desktop', 'android', 'selected']) {
+      for (const PROJECT of ['desktop', 'android', 'development', 'selected']) {
         for (const shard of [1, 2, 3]) {
           const context = {
             env: { PROJECT },
@@ -702,7 +705,7 @@ test('Docker runs server integrations once and includes API tests for mixed web 
           const last = PROJECT === 'android' && shard === 3;
           assert.equal(
             runInNewContext(integrations[1].replace('strategy.job-total', '3'), context),
-            last && ['server', 'full'].includes(scope),
+            PROJECT === 'development' && ['server', 'full'].includes(scope),
           );
           assert.equal(
             runInNewContext(api[1].replace('strategy.job-total', '3'), context),

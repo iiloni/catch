@@ -1,6 +1,7 @@
 import { API_PROTOCOL_HEADER } from '../packages/shared/src/protocol';
 import { expect, type Page, type Request, type Route, test } from './fixtures';
 import { APP_LOAD_TIMEOUT, card, openApp, seedNotes, signUp, waitForSyncedRow } from './helpers';
+import { answerEverySecond, endOpenRequests } from './serverConnection';
 
 // The server goes away and comes back while the device keeps its connection, as when the server or
 // its proxy restarts: no `online` event ends the outbox's wait (ADR 0007).
@@ -111,6 +112,7 @@ for (const { name, away, back } of cases)
     await expect(card(second, 'Bake bread')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
     await page.bringToFront();
     isAway = true;
+    await endOpenRequests(context);
     await retitle(page, 'Bake bread', 'Bake rye');
     await retitle(page, 'Simmer stock', 'Simmer broth');
     await expect(waiting(page)).toHaveAccessibleName('Offline, 2 changes waiting');
@@ -150,6 +152,7 @@ test('changes are sent soon after the server is back, though it holds the tables
     sent.push(...titleSent(route.request()));
     return route.fallback();
   });
+  await endOpenRequests(page);
   await retitle(page, 'Bake bread', 'Bake rye');
   await expect.poll(() => tries(page), { timeout: 60_000 }).toBe(5);
   isAway = false;
@@ -166,6 +169,7 @@ test('a change that a proxy refuses is not sent over and over while a table fail
   await start(page);
   let asked = 0;
   // Every other time, so that it also gets through now and then.
+  await answerEverySecond(page, /\/api\/shapes\/tags\b/);
   await page.route(/\/api\/shapes\/tags\b/, (route) => {
     asked += 1;
     return asked % 2 === 1 ? route.abort('connectionrefused') : route.fallback();
@@ -175,6 +179,7 @@ test('a change that a proxy refuses is not sent over and over while a table fail
     sent += 1;
     return route.fulfill({ status: 403, contentType: 'text/html', body: '<h1>Forbidden</h1>' });
   });
+  await endOpenRequests(page);
   await retitle(page, 'Bake bread', 'Bake rye');
   await expect(waiting(page)).toHaveAccessibleName('Blocked, 1 change waiting');
   await expect.poll(() => asked, { timeout: 40_000 }).toBeGreaterThanOrEqual(12);
@@ -195,6 +200,7 @@ test('nothing is sent for an account that signed out while the server was away',
     sent.push(...titleSent(route.request()));
     return route.fallback();
   });
+  await endOpenRequests(page);
   await retitle(page, 'Bake bread', 'Bake rye');
   await expect.poll(() => tries(page), { timeout: 60_000 }).toBeGreaterThan(2);
   await page.evaluate(async () => {

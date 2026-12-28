@@ -9,6 +9,7 @@ import {
   settledBox,
   signUp,
 } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 const avatar = (page: Page, email: string) =>
   page.getByRole('button', { name: `Account: ${email}`, exact: true });
@@ -165,7 +166,7 @@ test('signing out asks first about changes another tab has queued', async ({ pag
   const tab = await page.context().newPage();
   await tab.goto('/settings/account');
   await expect(tab.getByText(email).first()).toBeVisible({ timeout: 30_000 });
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await createNote(page, 'Queued in the first tab');
   await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
 
@@ -177,8 +178,7 @@ test('signing out asks first about changes another tab has queued', async ({ pag
   await confirm.getByRole('button', { name: 'Cancel' }).click();
   await expect(confirm).toBeHidden();
   // Nothing was deleted: the change still reaches the server.
-  await page.unroute('**/api/**');
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await server.up({ online: true });
   await tab.goto('/');
   await expect(card(tab, 'Queued in the first tab')).toBeVisible({ timeout: 30_000 });
 });

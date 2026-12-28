@@ -1,6 +1,10 @@
 import { expect, type Page, test } from './fixtures';
 import { APP_LOAD_TIMEOUT, card, caretToEnd, reloadApp, seedNotes, signUp } from './helpers';
 
+// The tests that mock the native bridge are tagged @development. They replace its module by its
+// address, and a production build has it inside a larger file.
+const mocksBridge = { tag: '@development' };
+
 // Exercise the real routing, editor, autosave and outbox with the native bridge boundary mocked.
 async function widgetBridge(page: Page) {
   await page.route(/\/src\/lib\/nativeWidgets\.ts(?:\?|$)/, (route) =>
@@ -155,180 +159,204 @@ async function recordStartupFrames(page: Page, screenshotPath: string) {
   return { firstFrame };
 }
 
-test('cold widget taps do not paint the browsing page before the note', async ({ page }, info) => {
-  await widgetBridge(page);
-  await signUp(page);
-  await seedNotes(page, ['Direct widget note']);
-  const id = await noteId(page, 'Direct widget note');
-  await stageTap(page, 'note', id, false);
-  const { firstFrame } = await recordStartupFrames(page, info.outputPath('widget-first-frame.png'));
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await info.attach('direct-widget-first-frame', {
-    body: await firstFrame,
-    contentType: 'image/png',
-  });
-  const editor = page.getByRole('dialog', { name: 'Edit note' });
-  await expect(editor).toContainText('Direct widget note');
-  await expect(editor.getByRole('textbox')).toBeVisible();
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          (window as Window & { widgetStartupFrames: StartupFrames }).widgetStartupFrames.sawNote,
-      ),
-    )
-    .toBe(true);
-  const frames = await page.evaluate(() => {
-    const frames = (window as Window & { widgetStartupFrames: StartupFrames }).widgetStartupFrames;
-    frames.running = false;
-    return frames;
-  });
-  expect(frames.count).toBeGreaterThan(0);
-  expect(frames.browsing, 'Gallery/Deck must not appear before the first note frame').toEqual([]);
-  await expect(page).toHaveURL(new RegExp(`note=${id}`));
-
-  await info.attach('direct-widget-editor', {
-    body: await page.screenshot({ path: info.outputPath('widget-editor.png') }),
-    contentType: 'image/png',
-  });
-  await editor.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(editor).toBeHidden();
-  await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
-});
-
-test('a widget replaces an edited note and retains its last keystrokes', async ({ page }) => {
-  await widgetBridge(page);
-  await signUp(page);
-  await seedNotes(page, ['First widget note', 'Second widget note']);
-  const second = await noteId(page, 'Second widget note');
-  await card(page, 'First widget note').click();
-  const editor = page.getByRole('dialog', { name: 'Edit note' });
-  const text = editor.getByRole('textbox');
-  await expect(text).toBeVisible();
-  await caretToEnd(text.locator('h3'));
-  await page.keyboard.type(' with unsaved changes');
-  await stageTap(page, 'note', second);
-  await expect(editor.filter({ hasText: 'Second widget note' })).toBeVisible();
-  await expect(editor).toHaveCount(1);
-  await expect(page.getByText('Close the open note to use this widget.')).toHaveCount(0);
-  await editor.getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(editor).toBeHidden();
-  await stored(page);
-  await reloadApp(page);
-  await expect(card(page, 'First widget note with unsaved changes')).toBeVisible();
-});
-
-test('a widget saves the composer and capture can replace an open note', async ({ page }) => {
-  await widgetBridge(page);
-  await signUp(page);
-  await seedNotes(page, ['Destination widget note']);
-  const id = await noteId(page, 'Destination widget note');
-  await page.getByRole('button', { name: 'New note', exact: true }).click();
-  const popup = page.getByRole('region', { name: 'New note', exact: true });
-  await expect(popup.getByRole('textbox')).toBeFocused();
-  await page.keyboard.type('Draft saved by widget');
-  await stageTap(page, 'note', id);
-  await expect(popup).toBeHidden();
-  const editor = page.getByRole('dialog', { name: 'Edit note' });
-  await expect(editor).toContainText('Destination widget note');
-  await stageTap(page, 'compose');
-  await expect(editor).toBeHidden();
-  await expect(popup.getByRole('textbox')).toBeFocused();
-  await expect(popup.getByRole('textbox')).toHaveText('');
-  await page.keyboard.press('Escape');
-  await expect(popup).toBeHidden();
-  await stored(page);
-  await reloadApp(page);
-  await expect(card(page, 'Draft saved by widget')).toBeVisible();
-});
-
-for (const source of ['card', 'widget', 'card with a restored caret'] as const) {
-  test(`widget search saves and leaves a note opened from a ${source}`, async ({ page }, info) => {
+test(
+  'cold widget taps do not paint the browsing page before the note',
+  mocksBridge,
+  async ({ page }, info) => {
     await widgetBridge(page);
     await signUp(page);
-    await seedNotes(page, ['Search handoff note']);
-    const id = await noteId(page, 'Search handoff note');
-    if (source !== 'widget') {
-      await card(page, 'Search handoff note').click();
-    } else {
-      await stageTap(page, 'note', id, false);
-      await page.reload();
-    }
-    const editor = page.getByRole('dialog', { name: 'Edit note' });
-    await expect(editor.getByRole('textbox')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
-    if (source === 'card with a restored caret') {
-      await editor.getByRole('textbox').evaluate((element) => {
-        // Reproduce the focus selection restore undoing the first End, without a timer race.
-        const restore = (event: Event) => {
-          if (!(event instanceof KeyboardEvent) || event.key !== 'End') return;
-          element.removeEventListener('keyup', restore);
-          const text = element.querySelector('.bn-inline-content')?.firstChild;
-          if (!text) throw new Error('Missing note text');
-          window.getSelection()?.collapse(text, 'Search handoff n'.length);
-          document.dispatchEvent(new Event('selectionchange'));
-        };
-        element.addEventListener('keyup', restore);
-      });
-    }
-    await caretToEnd(editor.getByRole('textbox').locator('h3'));
-    await page.keyboard.type(' saved before search');
-    if (source !== 'widget') {
-      await page.evaluate(() => {
-        // Native WebViews can deliver the Back traversal after another bridge reply.
-        const back = history.back.bind(history);
-        history.back = () => setTimeout(back, 200);
-      });
-    }
-    // Android reads the retained tap from both the launch event and app resume.
-    await stageTap(page, 'search', undefined, true, 2);
-    await expect(page).toHaveURL(/\/search$/);
-    await expect(editor).toBeHidden();
-    const search = page.getByRole('textbox', { name: 'Search notes', exact: true });
-    await expect(search).toBeFocused();
-    await search.fill('saved before search');
-    await expect(
-      page.getByText('Search handoff note saved before search', { exact: true }),
-    ).toBeVisible();
-    await expect(page).toHaveURL(/\/search$/);
-    await info.attach('widget-search-handoff', {
-      body: await page.screenshot({ path: info.outputPath('widget-search.png') }),
+    await seedNotes(page, ['Direct widget note']);
+    const id = await noteId(page, 'Direct widget note');
+    await stageTap(page, 'note', id, false);
+    const { firstFrame } = await recordStartupFrames(
+      page,
+      info.outputPath('widget-first-frame.png'),
+    );
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await info.attach('direct-widget-first-frame', {
+      body: await firstFrame,
       contentType: 'image/png',
     });
+    const editor = page.getByRole('dialog', { name: 'Edit note' });
+    await expect(editor).toContainText('Direct widget note');
+    await expect(editor.getByRole('textbox')).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as Window & { widgetStartupFrames: StartupFrames }).widgetStartupFrames.sawNote,
+        ),
+      )
+      .toBe(true);
+    const frames = await page.evaluate(() => {
+      const frames = (window as Window & { widgetStartupFrames: StartupFrames })
+        .widgetStartupFrames;
+      frames.running = false;
+      return frames;
+    });
+    expect(frames.count).toBeGreaterThan(0);
+    expect(frames.browsing, 'Gallery/Deck must not appear before the first note frame').toEqual([]);
+    await expect(page).toHaveURL(new RegExp(`note=${id}`));
+
+    await info.attach('direct-widget-editor', {
+      body: await page.screenshot({ path: info.outputPath('widget-editor.png') }),
+      contentType: 'image/png',
+    });
+    await editor.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(editor).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
+  },
+);
+
+test(
+  'a widget replaces an edited note and retains its last keystrokes',
+  mocksBridge,
+  async ({ page }) => {
+    await widgetBridge(page);
+    await signUp(page);
+    await seedNotes(page, ['First widget note', 'Second widget note']);
+    const second = await noteId(page, 'Second widget note');
+    await card(page, 'First widget note').click();
+    const editor = page.getByRole('dialog', { name: 'Edit note' });
+    const text = editor.getByRole('textbox');
+    await expect(text).toBeVisible();
+    await caretToEnd(text.locator('h3'));
+    await page.keyboard.type(' with unsaved changes');
+    await stageTap(page, 'note', second);
+    await expect(editor.filter({ hasText: 'Second widget note' })).toBeVisible();
+    await expect(editor).toHaveCount(1);
+    await expect(page.getByText('Close the open note to use this widget.')).toHaveCount(0);
+    await editor.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(editor).toBeHidden();
     await stored(page);
     await reloadApp(page);
-    await expect(search).toBeVisible();
-    await search.fill('saved before search');
-    await expect(
-      page.getByText('Search handoff note saved before search', { exact: true }),
-    ).toBeVisible();
-  });
+    await expect(card(page, 'First widget note with unsaved changes')).toBeVisible();
+  },
+);
+
+test(
+  'a widget saves the composer and capture can replace an open note',
+  mocksBridge,
+  async ({ page }) => {
+    await widgetBridge(page);
+    await signUp(page);
+    await seedNotes(page, ['Destination widget note']);
+    const id = await noteId(page, 'Destination widget note');
+    await page.getByRole('button', { name: 'New note', exact: true }).click();
+    const popup = page.getByRole('region', { name: 'New note', exact: true });
+    await expect(popup.getByRole('textbox')).toBeFocused();
+    await page.keyboard.type('Draft saved by widget');
+    await stageTap(page, 'note', id);
+    await expect(popup).toBeHidden();
+    const editor = page.getByRole('dialog', { name: 'Edit note' });
+    await expect(editor).toContainText('Destination widget note');
+    await stageTap(page, 'compose');
+    await expect(editor).toBeHidden();
+    await expect(popup.getByRole('textbox')).toBeFocused();
+    await expect(popup.getByRole('textbox')).toHaveText('');
+    await page.keyboard.press('Escape');
+    await expect(popup).toBeHidden();
+    await stored(page);
+    await reloadApp(page);
+    await expect(card(page, 'Draft saved by widget')).toBeVisible();
+  },
+);
+
+for (const source of ['card', 'widget', 'card with a restored caret'] as const) {
+  test(
+    `widget search saves and leaves a note opened from a ${source}`,
+    mocksBridge,
+    async ({ page }, info) => {
+      await widgetBridge(page);
+      await signUp(page);
+      await seedNotes(page, ['Search handoff note']);
+      const id = await noteId(page, 'Search handoff note');
+      if (source !== 'widget') {
+        await card(page, 'Search handoff note').click();
+      } else {
+        await stageTap(page, 'note', id, false);
+        await page.reload();
+      }
+      const editor = page.getByRole('dialog', { name: 'Edit note' });
+      await expect(editor.getByRole('textbox')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
+      if (source === 'card with a restored caret') {
+        await editor.getByRole('textbox').evaluate((element) => {
+          // Reproduce the focus selection restore undoing the first End, without a timer race.
+          const restore = (event: Event) => {
+            if (!(event instanceof KeyboardEvent) || event.key !== 'End') return;
+            element.removeEventListener('keyup', restore);
+            const text = element.querySelector('.bn-inline-content')?.firstChild;
+            if (!text) throw new Error('Missing note text');
+            window.getSelection()?.collapse(text, 'Search handoff n'.length);
+            document.dispatchEvent(new Event('selectionchange'));
+          };
+          element.addEventListener('keyup', restore);
+        });
+      }
+      await caretToEnd(editor.getByRole('textbox').locator('h3'));
+      await page.keyboard.type(' saved before search');
+      if (source !== 'widget') {
+        await page.evaluate(() => {
+          // Native WebViews can deliver the Back traversal after another bridge reply.
+          const back = history.back.bind(history);
+          history.back = () => setTimeout(back, 200);
+        });
+      }
+      // Android reads the retained tap from both the launch event and app resume.
+      await stageTap(page, 'search', undefined, true, 2);
+      await expect(page).toHaveURL(/\/search$/);
+      await expect(editor).toBeHidden();
+      const search = page.getByRole('textbox', { name: 'Search notes', exact: true });
+      await expect(search).toBeFocused();
+      await search.fill('saved before search');
+      await expect(
+        page.getByText('Search handoff note saved before search', { exact: true }),
+      ).toBeVisible();
+      await expect(page).toHaveURL(/\/search$/);
+      await info.attach('widget-search-handoff', {
+        body: await page.screenshot({ path: info.outputPath('widget-search.png') }),
+        contentType: 'image/png',
+      });
+      await stored(page);
+      await reloadApp(page);
+      await expect(search).toBeVisible();
+      await search.fill('saved before search');
+      await expect(
+        page.getByText('Search handoff note saved before search', { exact: true }),
+      ).toBeVisible();
+    },
+  );
 }
 
 for (const action of ['compose', 'search'] as const) {
-  test(`a cold widget ${action} launch focuses its mounted input`, async ({ page }) => {
-    await widgetBridge(page);
-    await signUp(page);
-    await stageTap(page, action, undefined, false);
-    await reloadApp(page);
-    const input =
-      action === 'compose'
-        ? page.getByRole('region', { name: 'New note', exact: true }).getByRole('textbox')
-        : page.getByRole('textbox', { name: 'Search notes', exact: true });
-    await expect(input).toBeFocused();
-    await page.keyboard.type('Cold widget keyboard');
-    if (action === 'compose') await expect(input).toHaveText('Cold widget keyboard');
-    else await expect(input).toHaveValue('Cold widget keyboard');
-    await page.keyboard.press('Escape');
-    await expect(input).toBeHidden();
-    await page.evaluate(() => {
-      const active = document.activeElement;
-      if (active instanceof HTMLElement) active.blur();
-    });
-    // A completed request must not refocus a field or reopen the keyboard later.
-    await expect
-      .poll(() => page.evaluate(() => document.activeElement === document.body))
-      .toBe(true);
-  });
+  test(
+    `a cold widget ${action} launch focuses its mounted input`,
+    mocksBridge,
+    async ({ page }) => {
+      await widgetBridge(page);
+      await signUp(page);
+      await stageTap(page, action, undefined, false);
+      await reloadApp(page);
+      const input =
+        action === 'compose'
+          ? page.getByRole('region', { name: 'New note', exact: true }).getByRole('textbox')
+          : page.getByRole('textbox', { name: 'Search notes', exact: true });
+      await expect(input).toBeFocused();
+      await page.keyboard.type('Cold widget keyboard');
+      if (action === 'compose') await expect(input).toHaveText('Cold widget keyboard');
+      else await expect(input).toHaveValue('Cold widget keyboard');
+      await page.keyboard.press('Escape');
+      await expect(input).toBeHidden();
+      await page.evaluate(() => {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement) active.blur();
+      });
+      // A completed request must not refocus a field or reopen the keyboard later.
+      await expect
+        .poll(() => page.evaluate(() => document.activeElement === document.body))
+        .toBe(true);
+    },
+  );
 }
 
 test('widget images encode bounded attachment and link thumbnails and work from offline files', async ({
@@ -427,6 +455,8 @@ test('widget images encode bounded attachment and link thumbnails and work from 
   expect(linked.length).toBeLessThanOrEqual(64000);
   await reloadApp(page);
   await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
+  // The files are what has to be there offline, not this module.
+  await page.evaluate(() => import('/src/lib/widgetImages.ts'));
   await context.setOffline(true);
   try {
     const cached = await encode('attachment', attachment);

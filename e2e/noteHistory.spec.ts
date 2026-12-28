@@ -28,6 +28,7 @@ import {
   settledBox,
   signUp,
 } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 /** The dock's row while versions are reviewed: their list on a phone, and the actions. */
 const historyDock = (page: Page) => page.locator('[data-history-dock]');
@@ -347,7 +348,7 @@ test('closing offline preserves history across an immediate reload', async ({ pa
   await signUp(page);
   await seedNotes(page, ['Close history original']);
   const dialog = await openNote(page, 'Close history original');
-  await page.route('**/api/**', (route) => route.abort());
+  await cutOffServer(page);
   const editor = dialog.getByRole('textbox');
   await editor.click();
   await selectAll(editor);
@@ -978,7 +979,7 @@ for (const kind of ['ordinary', 'vault'] as const)
         return (await allHistoryRecords()).map((row) => `${row.capture?.reason} ${row.pending}`);
       });
 
-    await page.route('**/api/**', (route) => route.abort());
+    await cutOffServer(page);
     const left = await write(page, 'First words', 'Closed tab words');
     await expect(left.getByText('Saved on this device')).toBeVisible();
     // The first version is queued, and the last one stored just too late for that.

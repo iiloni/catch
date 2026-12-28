@@ -366,10 +366,12 @@ test('mobile settings scroll normally and keep short pulls open', async ({ page,
   await expect(page.getByRole('heading', { name: 'Gallery', exact: true })).toBeVisible();
 });
 
-test('settings pages load promptly while all ten collections keep syncing over HTTP', async ({
-  page,
-  isMobile,
-}) => {
+// Development only: over plain HTTP a browser allows six connections, so the app there asks for its
+// tables again and again instead of holding ten requests open (`shapeFetch.ts`). A production build
+// holds them, over HTTP/2.
+test('settings pages load promptly while all ten collections keep syncing over HTTP', {
+  tag: '@development',
+}, async ({ page, isMobile }) => {
   const polls = new Map<string, number>();
   page.on('request', (request) => {
     const url = new URL(request.url());

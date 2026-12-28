@@ -12,3 +12,4 @@ apps/web/android
 **/*.keystore
 test-results
 playwright-report
+.e2e

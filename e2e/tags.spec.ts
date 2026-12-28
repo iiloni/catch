@@ -14,6 +14,7 @@ import {
   signUp,
   waitForSavedRows,
 } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 test.setTimeout(90_000);
 
@@ -883,7 +884,7 @@ test('offline primary and secondary assignments survive reload and sync after re
   await noteToolbar(page).getByRole('button', { name: 'Background color' }).click();
   // Assignments only name their tags, so offline they show nothing without the tags themselves.
   await waitForSavedRows(page, 'tags', [work, ideas]);
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await noteToolbar(page).getByRole('button', { name: 'Background color' }).click();
   await page.getByRole('button', { name: 'Blue: Work', exact: true }).click();
   await noteToolbar(page).getByRole('button', { name: 'Background color' }).click();
@@ -897,8 +898,7 @@ test('offline primary and secondary assignments survive reload and sync after re
     timeout: 15_000,
   });
   await expect(dialog.locator('[data-note-scroll]')).toHaveAttribute('data-note-color', 'blue');
-  await page.unroute('**/api/**');
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await server.up({ online: true });
   // A fresh device consumes the complete shape log, including changes after its snapshot.
   const device = await browser.newContext();
   try {
@@ -1192,7 +1192,7 @@ test('search combines descendant tags, any and all matching, text, colors and un
   await filters.getByRole('button', { name: 'No color', exact: true }).click();
   await expect(notes).toHaveCount(1);
   // Filtering remains local while the API is unavailable.
-  await page.route('**/api/**', (route) => route.abort());
+  await cutOffServer(page);
   await page.getByRole('button', { name: 'Filter notes' }).click();
   await page.getByRole('button', { name: 'Remove Untagged filter' }).click();
   await expect(notes).toHaveCount(2);
@@ -2013,7 +2013,7 @@ test('creating a color-linked tag offline adopts notes and preserves other-devic
     });
   await expect.poll(() => linkedNoteState(page, changedId)).toMatchObject({ primaryTagId: root });
   // Disconnect existing shape polls first; Vite must remain reachable for the reload.
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await page.context().setOffline(false);
   await reloadApp(page);
   await expect
@@ -2034,9 +2034,8 @@ test('creating a color-linked tag offline adopts notes and preserves other-devic
       response.request().postDataJSON().id === root &&
       response.ok(),
   );
-  await page.unroute('**/api/**');
   // This phase blocks only the API, so notify the outbox after restoring those requests.
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await server.up({ online: true });
   await replayed;
   const device = await browser.newContext();
   try {

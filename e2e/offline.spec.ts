@@ -11,6 +11,7 @@ import {
   signUp,
   waitForSyncedRow,
 } from './helpers';
+import { cutOffServer, endOpenRequests } from './serverConnection';
 
 // The dev server has no service worker, so these tests keep the page's own code reachable
 // and cut off the API instead of the whole network. A full offline reload of a production
@@ -65,7 +66,7 @@ test('notes and queued changes survive a reload without the server, then sync', 
   await expect(card(page, 'First')).toBeVisible();
   await waitForSyncedRow(page, 'First');
 
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await createNote(page, 'Queued');
   await reloadApp(page);
   // Synced notes are kept on the device, and so is the write still waiting to go.
@@ -73,9 +74,8 @@ test('notes and queued changes survive a reload without the server, then sync', 
   await expect(card(page, 'Queued')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Offline, 1 change waiting' })).toBeVisible();
 
-  await page.unroute('**/api/**');
   // Coming back online retries straight away instead of after the backoff.
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await server.up({ online: true });
   await expect(offlineIndicator(page)).toBeHidden();
   await expectOnServer(browser, email, ['First', 'Queued']);
 });
@@ -90,7 +90,7 @@ test('shows queued changes on a page that opens after a sign-out was cut short',
   await seedNotes(page, ['Synced before']);
   await expect(card(page, 'Synced before')).toBeVisible();
   await waitForSyncedRow(page, 'Synced before');
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await createNote(page, 'Still queued');
   await expect(page.getByRole('button', { name: 'Offline, 1 change waiting' })).toBeVisible();
   // As a tab leaves it that closes between marking the account and forgetting it.
@@ -102,8 +102,7 @@ test('shows queued changes on a page that opens after a sign-out was cut short',
   await expect(card(page, 'Still queued')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Offline, 1 change waiting' })).toBeVisible();
 
-  await page.unroute('**/api/**');
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await server.up({ online: true });
   await expect(offlineIndicator(page)).toBeHidden();
   await expectOnServer(browser, email, ['Synced before', 'Still queued']);
 });
@@ -120,22 +119,21 @@ test('says it is offline while a change the server has waits to stream back', as
 
   // The server takes a change but its stream does not bring it back, so the outbox, which sends
   // one at a time, holds the next one and never finds out that the server has gone.
-  await page.route('**/api/shapes/**', (route) => route.abort());
+  const streams = await cutOffServer(page, '**/api/shapes/**');
   const taken = page.waitForResponse(
     (response) => response.request().method() === 'POST' && response.url().endsWith('/api/notes'),
   );
   await createNote(page, 'Reached the server');
   expect((await taken).ok()).toBe(true);
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await createNote(page, 'Still here');
   // Well before the 30 seconds that the first change waits for its stream.
   await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible({
     timeout: 12_000,
   });
 
-  await page.unroute('**/api/**');
-  await page.unroute('**/api/shapes/**');
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await streams.up();
+  await server.up({ online: true });
   await expect(offlineIndicator(page)).toBeHidden({ timeout: 15_000 });
   await expectOnServer(browser, email, ['Reached the server', 'Still here']);
 });
@@ -165,6 +163,8 @@ test('a table that has waited long for the server syncs as soon as another gets 
     await route.abort('connectionrefused');
   });
   refused.notes = true;
+  // A production build holds them open, and asks again only once they end.
+  await endOpenRequests(page);
   await expect.poll(() => failures, { timeout: 40_000 }).toBe(5);
   refused.notes = false;
   // As another device adds it.
@@ -181,6 +181,7 @@ test('a table that has waited long for the server syncs as soon as another gets 
   });
   expect(added.ok()).toBeTruthy();
   refused.tags = true;
+  await endOpenRequests(page);
   await expect.poll(() => refused.tags).toBe(false);
   await page.waitForResponse((response) => response.url().includes('/api/shapes/tags'));
   await expect(card(page, 'From another device')).toBeVisible();
@@ -199,7 +200,7 @@ test('closing the tab that keeps the queue hands it to another open tab', async 
   await expect(card(tab, 'Already synced')).toBeVisible({ timeout: 30_000 });
 
   // Only the first tab loses the server, so what it queues stays on the device.
-  await page.route('**/api/**', (route) => route.abort());
+  await cutOffServer(page);
   await createNote(page, 'Left by the closed tab');
   await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
   await expect(card(tab, 'Left by the closed tab')).toBeHidden();
@@ -209,11 +210,10 @@ test('closing the tab that keeps the queue hands it to another open tab', async 
   await expect(card(tab, 'Left by the closed tab')).toBeVisible({ timeout: 20_000 });
   await expectOnServer(browser, email, ['Left by the closed tab']);
   // The tab keeps the queue from here on: its own offline changes wait instead of failing.
-  await tab.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(tab);
   await createNote(tab, 'Queued after taking over');
   await expect(tab.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
-  await tab.unroute('**/api/**');
-  await tab.evaluate(() => window.dispatchEvent(new Event('online')));
+  await server.up({ online: true });
   await expect(offlineIndicator(tab)).toBeHidden({ timeout: 15_000 });
   await expectOnServer(browser, email, ['Queued after taking over']);
 });
@@ -278,7 +278,7 @@ test('the tab that keeps the queue still has it after a reload, with another tab
   await tab.goto('/');
   await expect(card(tab, 'Already synced')).toBeVisible({ timeout: 30_000 });
 
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await createNote(page, 'Queued before the reload');
   await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
   await page.reload();
@@ -286,8 +286,7 @@ test('the tab that keeps the queue still has it after a reload, with another tab
   await createNote(page, 'Queued after the reload');
   await expect(page.getByRole('button', { name: /^Offline, \d+ changes? waiting$/ })).toBeVisible();
 
-  await page.unroute('**/api/**');
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await server.up({ online: true });
   await expect(offlineIndicator(page)).toBeHidden({ timeout: 15_000 });
   // The later one follows once Electric, which waits longer after each failure, tries again.
   await expectOnServer(browser, email, ['Queued before the reload']);

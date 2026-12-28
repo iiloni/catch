@@ -1,4 +1,4 @@
-import { expect, type Page, test } from './fixtures';
+import { expect, test } from './fixtures';
 import {
   APP_LOAD_TIMEOUT,
   card,
@@ -9,6 +9,7 @@ import {
   signUp,
   waitForSyncedRow,
 } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 /**
  * Keeps the page busy from now on, as one that draws many notes on a slow phone. It then hears from
@@ -24,10 +25,6 @@ function keepBusy() {
   port2.postMessage(null);
 }
 
-/** Nothing reaches the server from here on, so what is shown after a reload was on the device. */
-const loseServer = (page: Page) =>
-  page.route('**/api/**', (route) => route.abort('connectionfailed'));
-
 test('changes made offline right before a reload are kept, however busy the page is', async ({
   page,
   isMobile,
@@ -36,9 +33,12 @@ test('changes made offline right before a reload are kept, however busy the page
   await signUp(page);
   await seedNotes(page, ['Bake bread']);
   await waitForSyncedRow(page, 'Bake bread');
-  await loseServer(page);
+  // What is shown after a reload was on the device.
+  await cutOffServer(page);
+  // The next step calls it at once. A production build runs no code from a string.
+  await page.evaluate(`window.keepBusy = ${keepBusy}`);
   await page.evaluate(
-    async ({ busy, titles }) => {
+    async ({ titles }) => {
       const { createNote, updateNote } = await import('/src/lib/notes.ts');
       const { notesCollection } = await import('/src/lib/collections.ts');
       const { getSignedInUser } = await import('/src/lib/auth.ts');
@@ -47,9 +47,9 @@ test('changes made offline right before a reload are kept, however busy the page
       for (const title of titles)
         createNote({ userId: getSignedInUser().id, content: content(title) });
       updateNote(bread.id, { content: content('Bake rye') });
-      new Function(`(${busy})()`)();
+      (window as unknown as { keepBusy: () => void }).keepBusy();
     },
-    { busy: keepBusy.toString(), titles: ['First of three', 'Second of three', 'Third of three'] },
+    { titles: ['First of three', 'Second of three', 'Third of three'] },
   );
   await reloadApp(page);
   for (const title of ['First of three', 'Second of three', 'Third of three', 'Bake rye'])
@@ -61,7 +61,8 @@ test('text typed in a note right before a reload is kept', async ({ page }) => {
   await signUp(page);
   await seedNotes(page, ['Shopping']);
   await waitForSyncedRow(page, 'Shopping');
-  await loseServer(page);
+  // What is shown after a reload was on the device.
+  await cutOffServer(page);
   const dialog = await openNote(page, 'Shopping');
   await caretToEnd(dialog.getByText('Shopping'));
   await page.keyboard.type(' for two');
@@ -90,7 +91,8 @@ test('text typed in a vault note right before a reload is kept', async ({ page, 
       content: [{ type: 'heading', props: { level: 3 }, content: 'Locker' }],
     }).transaction.isPersisted.promise;
   });
-  await loseServer(page);
+  // What is shown after a reload was on the device.
+  await cutOffServer(page);
   const dialog = await openNote(page, 'Locker');
   await caretToEnd(dialog.getByText('Locker'));
   await page.keyboard.type(' by the stairs');

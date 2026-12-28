@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { codeOf } from './builds';
 import { expect, type Locator, type Page, test } from './fixtures';
 import { card, settledBox, signUp } from './helpers';
 
@@ -440,10 +441,15 @@ test('attachments open while a slow editor is still loading', async ({ page }) =
   const editorReady = new Promise<void>((resolve) => {
     releaseEditor = resolve;
   });
-  await page.route('**/src/components/NoteEditor/NoteEditor.tsx*', async (route) => {
-    await editorReady;
-    await route.continue();
-  });
+  let asked = false;
+  await page.route(
+    codeOf('/src/components/NoteEditor/NoteEditor.tsx', 'NoteEditor'),
+    async (route) => {
+      asked = true;
+      await editorReady;
+      await route.continue();
+    },
+  );
   try {
     await signUp(page);
     await page.getByRole('button', { name: 'New note', exact: true }).click();
@@ -455,6 +461,7 @@ test('attachments open while a slow editor is still loading', async ({ page }) =
       page.waitForEvent('filechooser'),
       picker.getByRole('button', { name: 'Files', exact: true }).click(),
     ]);
+    expect(asked).toBe(true);
     releaseEditor();
     await expect(popup.locator('[contenteditable="true"]')).toBeVisible();
     await chooser.setFiles(picture);

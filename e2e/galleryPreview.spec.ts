@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { expect, test } from './fixtures';
 import { card, openNote, reloadApp, seedNotes, signUp } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 const first = 'https://example.com/first';
 const second = 'https://example.com/second';
@@ -126,7 +127,7 @@ test('an offline preview choice survives reload, and hiding it falls back to tex
   await seedNotes(page, [{ title: 'Offline choice', body: `${first}\n${second}` }]);
   const id = await card(page, 'Offline choice').getAttribute('data-note-card');
   const editor = await openNote(page, 'Offline choice');
-  await page.route('**/api/**', (route) => route.abort());
+  await cutOffServer(page);
   await editor
     .locator(`[data-link-card="${second}"]`)
     .getByRole('button', { name: 'Link options' })

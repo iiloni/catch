@@ -1,6 +1,7 @@
 import { makeZip } from '../apps/web/src/test/zip';
 import { expect, test } from './fixtures';
 import { card, openApp, openGalleryPage, reloadApp, signUp } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 // The first test opens this page and imports on both layouts. What the import then does
 // with a larger or richer export is the same code on either.
@@ -271,7 +272,7 @@ test('prepared Keep attachment uploads survive an offline reload', async ({ page
   await openApp(page, '/settings/data');
   await expect(page.getByRole('button', { name: 'Import from Google Keep' })).toBeEnabled();
   await page.getByLabel('Google Takeout export').setInputFiles(await mediaTakeout());
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await page.getByRole('dialog').getByRole('button', { name: 'Import' }).click();
   await expect(page.getByText('0 of 3 attachments saved on your server')).toBeVisible();
   await expect(page.getByText(/Preparing .* on this device/)).toHaveCount(0);
@@ -281,7 +282,7 @@ test('prepared Keep attachment uploads survive an offline reload', async ({ page
   await card(page, 'Keep media').getByRole('button', { name: 'Open note' }).click();
   await expect(page.getByRole('region', { name: 'Media' }).getByRole('img')).toBeVisible();
   await expect(page.locator('.note-editor [data-content-type="image"]')).toHaveCount(0);
-  await page.unroute('**/api/**');
+  await server.up();
   await page.goto('/settings/data');
   await expect(page.getByRole('status')).toContainText(
     '2 notes and 3 attachments imported from Google Keep',
