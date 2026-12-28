@@ -1031,7 +1031,8 @@ async function tryOnceMore() {
 
 /** Calls off the request that the outbox waits for, and has it sent again. */
 function giveUp(abort: () => void) {
-  if (isSigningOut()) return;
+  // One that is discarded would be dropped in place of its next try, though this one may get through.
+  if (isSigningOut() || isDiscardNext()) return;
   // First, since it waits for the try that this ends. The outbox's own wait can be a minute long.
   tryOnceMore().catch(() => {});
   abort();

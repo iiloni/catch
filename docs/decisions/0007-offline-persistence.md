@@ -337,23 +337,27 @@ behind it waits too. The outbox gives such a request up (`lib/unanswered.ts`), b
 still reach the server after its second try and a newer change. So this is only for a request that sets a
 note's content and nothing else, and for an edit of a vault note. The server knows those by their
 operation id, and ignores a copy that arrives late (`replays.integration.test.ts`). A late copy of any
-other would undo the newer change: unpin a note, name a tag as before or bring back a deleted note. Those
-are waited for, and hold up the changes behind them, until every request carries an id. Uploads are never
-cut off.
+request without one would undo the newer change: unpin a note, name a tag as before or bring back a
+deleted note. Those are waited for, and hold up the changes behind them, until every request carries an
+id. So is an edit that sets another field along with the content, and an upload is never cut off.
 
 - It takes a time limit and an answer. 40 seconds are enough if the server has been away since the request
-  left, and otherwise it takes two minutes. Then the server has to give a table's rows, and five seconds
-  later the request is given up. A server that is away therefore gets nothing extra.
+  left, or a table failed and got through again, and otherwise it takes two minutes. Then the server has
+  to give a table's rows, and five seconds later the request is given up. A server that is away therefore
+  gets nothing extra.
 - Neither would do alone. A return shows nothing about an outage that nobody noticed, and would cut off a
   large note that is still being sent. A limit alone would send to a server that is away.
 - Two minutes is past the one after which most proxies answer for a slow server themselves. A server that
-  gives rows but takes longer than that for an edit gets the edit again, each time after twice as long.
+  gives rows but takes longer than that for an edit gets the edit again.
 - On top of that comes the time to send the note at 8 KB a second: some two minutes for each megabyte. The
-  limit doubles each time the same change is given up, so one that is only slow gets through.
+  limit doubles each time the same change is given up, up to eight times as long, so one that is only slow
+  gets through. That is past the five minutes after which the server ends a request still arriving.
 - The check alone does not count as an answer, since it works while the database is away. A hidden tab asks
   for no tables, so it gives up only once it is seen again.
 - The next try follows at once. It says neither that the device is offline nor that the change was
   refused. A tab without the outbox waits on, as it would have to undo the change.
+- A change that the user discards meanwhile is waited for too. Its next try would drop it, and the first
+  copy could then bring it back.
 
 **Changes that are done leave the outbox in order.** A device that is full, or whose storage fails, may
 keep a change that the server has. Only this page knows that it is done, so the next one sends it again.

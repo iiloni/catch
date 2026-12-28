@@ -335,8 +335,8 @@ describe.skipIf(!serverUrl)('a change that is sent again', { timeout: 30_000 }, 
   });
 
   // The app gives up a request that gets no answer and sends it again, so the first copy can arrive
-  // after a newer change. It does so only with these two (`isSafeWhenLate` in the app's `api.ts`):
-  // the late copy of any other request would undo that newer change.
+  // after a newer change. It does so only with these two (`signalFor` in the app's `collections.ts`):
+  // the late copy of a request without an operation id would undo that newer change.
   describe('and whose first copy arrives after a newer one', () => {
     it('leaves the newer text of a note', async () => {
       const edit = (text: string, operationId: string) =>

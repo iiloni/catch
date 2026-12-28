@@ -11,6 +11,11 @@ const OTHERWISE_MS = 120_000;
 const BYTES_PER_MS = 8;
 /** How long an answer that is on its way too has to arrive once the server answers something else. */
 const LAST_CALL_MS = 5000;
+/**
+ * How many times the limit doubles. The shortest is then over five minutes, after which the server
+ * itself ends a request that is still arriving. More would only have the others wait.
+ */
+const MAX_DOUBLINGS = 3;
 
 /** The request got no answer. It may have reached the server, and may still do so. */
 export class UnansweredError extends Error {}
@@ -25,8 +30,8 @@ let last = { id: '', times: 0 };
  * Sends a request of the change `id`, and gives it up if the server leaves it unanswered while it
  * answers others: it would hold up every change behind it. Only one that asks for its signal can be
  * given up. While nothing else is answered it is left alone, since another try would get no further.
- * Each time takes twice as long as the last, so that one that is slow gets through in the end. Null
- * when there is nothing to send.
+ * It then has twice as long, up to eight times, so that one that is slow gets through. Null when there
+ * is nothing to send.
  */
 export function unlessUnanswered<T>(
   id: string,
@@ -42,7 +47,11 @@ export function unlessUnanswered<T>(
     let lastCall: ReturnType<typeof setTimeout> | undefined;
     const stopListening = onTableAnswer(() => {
       const limit = (wasAway() ? AFTER_AWAY_MS : OTHERWISE_MS) + size / BYTES_PER_MS;
-      if (lastCall !== undefined || performance.now() - leftAt < limit * 2 ** times) return;
+      if (
+        lastCall !== undefined ||
+        performance.now() - leftAt < limit * 2 ** Math.min(times, MAX_DOUBLINGS)
+      )
+        return;
       lastCall = setTimeout(() => {
         // Asked again after the next answer if it is not to be given up now.
         lastCall = undefined;

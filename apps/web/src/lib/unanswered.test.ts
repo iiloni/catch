@@ -315,6 +315,31 @@ describe('a text edit that the server never answers', { timeout: 20_000 }, () =>
     expect(mocks.toast).not.toHaveBeenCalled();
   });
 
+  it('holds up the ones behind it for some 16 minutes at most, however often it was lost', async () => {
+    answers = Array.from({ length: 6 }, () => silence);
+    await make(edit(NOTE, 'new'), edit(OTHER, 'other'));
+    // Two, four, eight and then sixteen minutes, and a little each time.
+    await syncFor(31 * MINUTE);
+    expect(names()).toHaveLength(5);
+    await syncFor(17 * MINUTE);
+    expect(names()).toHaveLength(6);
+  });
+
+  it('is waited for once it is discarded, or it could come back after that', async () => {
+    answers = [async () => new Response('<h1>Forbidden</h1>', { status: 403 }), silence];
+    await make(edit(NOTE, 'new'));
+    const { blocked } = status.getSyncStatus();
+    await pass(3 * SECOND);
+    expect(names()).toEqual([first, first]);
+    let result = '';
+    void collections.discardBlockedWrite(blocked?.id ?? '').then((is) => {
+      result = is;
+    });
+    await syncFor(10 * MINUTE);
+    expect(names()).toEqual([first, first]);
+    expect(result).toBe('');
+  });
+
   it('is left alone while the account is signing out, and sent again if that is cut short', async () => {
     answers = [silence];
     await make(edit(NOTE, 'new'));
