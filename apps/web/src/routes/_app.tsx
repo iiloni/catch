@@ -16,6 +16,7 @@ import { NoteEditorOverlay } from '@/components/NoteEditorOverlay/NoteEditorOver
 import { PageBottomBlur } from '@/components/PageBottomBlur/PageBottomBlur';
 import { QuickNote } from '@/components/QuickNote/QuickNote';
 import { SplitHandle } from '@/components/SplitHandle/SplitHandle';
+import { SyncingPill } from '@/components/SyncingPill/SyncingPill';
 import { VaultEntry } from '@/components/VaultEntry/VaultEntry';
 import { WebUpdatePrompt } from '@/components/WebUpdatePrompt/WebUpdatePrompt';
 import { arrivedBySwitching, followAccountChanges, openAccountNote } from '@/lib/accounts';
@@ -170,6 +171,7 @@ function AppLayout() {
       <QuickNote />
       <LinkCapture />
       <PageBottomBlur />
+      <SyncingPill noteOpen={Boolean(note)} />
       {!waitingForWidgetNote && <Dock />}
       {waitingForWidgetNote && (
         <div

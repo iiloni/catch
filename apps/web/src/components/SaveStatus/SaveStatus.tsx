@@ -1,30 +1,50 @@
 import { CloudAlert, CloudCheck, CloudOff, LoaderCircle } from 'lucide-react';
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { catchUp } from '@/lib/catchUp';
 import { springs } from '@/lib/motion';
 import { useSyncStatus } from '@/lib/syncStatus';
 import type { SaveState } from '@/lib/useNoteAutosave';
 import { cn } from '@/lib/utils';
 
+/**
+ * What becomes of the open note's changes, and whether newer ones may still arrive from other
+ * devices. "Synced" is said of a save, once nothing is on its way any more either.
+ */
 export function SaveStatus({ state, compact = false }: { state: SaveState; compact?: boolean }) {
   // Offline, or behind a blocked change, a save waits in the outbox.
   const { offline, signedOut, pending, incompatibility, blocked } = useSyncStatus();
-  const syncing = state === 'saving' || pending > 0;
-  const wasSyncing = useRef(syncing);
-  const [recentlySynced, setRecentlySynced] = useState(false);
+  const heldUp = offline || signedOut || Boolean(incompatibility || blocked);
+  const saving = state === 'saving' || pending > 0;
+  const missing = catchUp.useMissing();
+  const catchingUp = catchUp.useShown();
+  const wasSaving = useRef(saving);
+  /** A save has finished, and "Synced" has not been shown for long enough yet. */
+  const [unconfirmed, setUnconfirmed] = useState(false);
 
   useEffect(() => {
-    const finished = wasSyncing.current && !syncing && state === 'saved';
-    wasSyncing.current = syncing;
-    setRecentlySynced(finished);
-    if (!finished) return;
-    const timer = window.setTimeout(() => setRecentlySynced(false), 2000);
-    return () => window.clearTimeout(timer);
-  }, [syncing, state]);
+    const finished = wasSaving.current && !saving && state === 'saved';
+    wasSaving.current = saving;
+    setUnconfirmed(finished);
+  }, [saving, state]);
 
-  const local = syncing && (offline || signedOut || Boolean(incompatibility || blocked));
-  const visible = syncing || recentlySynced || state === 'error';
-  const mode = state === 'error' ? 'error' : local ? 'local' : syncing ? 'syncing' : 'synced';
+  const synced = unconfirmed && missing === 'nothing' && !catchingUp;
+  useEffect(() => {
+    if (!synced) return;
+    const timer = window.setTimeout(() => setUnconfirmed(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [synced]);
+
+  const arriving = !heldUp && (catchingUp || (unconfirmed && missing === 'arriving'));
+  const visible = saving || arriving || synced || state === 'error';
+  const mode =
+    state === 'error'
+      ? 'error'
+      : saving && heldUp
+        ? 'local'
+        : saving || arriving
+          ? 'syncing'
+          : 'synced';
   return (
     <div
       role="status"
@@ -49,7 +69,16 @@ const labels = {
 
 const icons = { error: CloudAlert, local: CloudOff, syncing: LoaderCircle, synced: CloudCheck };
 
-function StatusPill({ mode, compact }: { mode: Mode; compact: boolean }) {
+/** `from` is the side it slides in from: the top edge of the header, or a little below its place. */
+export function StatusPill({
+  mode,
+  compact = false,
+  from = 'top',
+}: {
+  mode: Mode;
+  compact?: boolean;
+  from?: 'top' | 'below';
+}) {
   const reducedMotion = useReducedMotion();
   const pillRef = useRef<HTMLDivElement>(null);
   const width = useMotionValue<number | 'auto'>('auto');
@@ -75,7 +104,11 @@ function StatusPill({ mode, compact }: { mode: Mode; compact: boolean }) {
   // a percentage/calc transform against Android's changing safe-area insets.
   const hidden = () => ({
     opacity: 0,
-    y: reducedMotion ? 0 : -(pillRef.current?.parentElement?.clientHeight ?? 64),
+    y: reducedMotion
+      ? 0
+      : from === 'below'
+        ? 16
+        : -(pillRef.current?.parentElement?.clientHeight ?? 64),
   });
 
   return (

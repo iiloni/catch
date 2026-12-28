@@ -1,4 +1,5 @@
 import { uuidv7 } from 'uuidv7';
+import { catchUp } from './catchUp';
 import { compatibleShapeFetch } from './compatibility';
 
 /**
@@ -7,7 +8,7 @@ import { compatibleShapeFetch } from './compatibility';
  *
  * It also keeps HTTP development sync from occupying every browser connection (ADR 0007).
  */
-export const shapeFetch: typeof fetch = async (input, options) => {
+export const shapeFetch: typeof fetch = catchUp.follow(async (input, options) => {
   const init: RequestInit = { ...options, cache: 'no-store' };
   if (!import.meta.env.DEV) return compatibleShapeFetch(input, init);
   const url = new URL(input instanceof Request ? input.url : input.toString(), location.href);
@@ -48,4 +49,4 @@ export const shapeFetch: typeof fetch = async (input, options) => {
     statusText: response.statusText,
     headers,
   });
-};
+});

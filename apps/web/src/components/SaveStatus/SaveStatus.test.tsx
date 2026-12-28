@@ -4,6 +4,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { updateSyncStatus } from '@/lib/syncStatus';
 import { SaveStatus } from './SaveStatus';
 
+const { shown, missing } = await vi.hoisted(async () => {
+  const { createStore } = await import('@/lib/store');
+  return {
+    shown: createStore(false),
+    missing: createStore<'nothing' | 'arriving' | 'unknown'>('nothing'),
+  };
+});
+vi.mock('@/lib/catchUp', () => ({ catchUp: { useShown: shown.use, useMissing: missing.use } }));
+
 // These checks cover status timing; browser tests cover the entrance, width and exit motion.
 vi.mock('motion/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('motion/react')>()),
@@ -11,9 +20,17 @@ vi.mock('motion/react', async (importOriginal) => ({
 }));
 
 afterEach(() => {
-  act(() =>
-    updateSyncStatus({ offline: false, signedOut: false, pending: 0, incompatibility: null }),
-  );
+  act(() => {
+    updateSyncStatus({
+      offline: false,
+      signedOut: false,
+      pending: 0,
+      incompatibility: null,
+      blocked: null,
+    });
+    shown.set(false);
+    missing.set('nothing');
+  });
   vi.useRealTimers();
 });
 
@@ -90,5 +107,57 @@ describe('SaveStatus', () => {
     act(() => vi.advanceTimersByTime(5000));
     expect(screen.getByText('Not saved')).toBeInTheDocument();
     expect(screen.queryByText('Synced')).not.toBeInTheDocument();
+  });
+
+  it('says that newer changes may arrive, and nothing once they have', () => {
+    render(<SaveStatus state="saved" />);
+    act(() => missing.set('arriving'));
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    act(() => shown.set(true));
+    expect(screen.getByText('Syncing…')).toBeInTheDocument();
+    act(() => missing.set('nothing'));
+    act(() => shown.set(false));
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it('does not say Synced while newer changes are still arriving, mentioned or not', () => {
+    vi.useFakeTimers();
+    act(() => missing.set('arriving'));
+    const { rerender } = render(<SaveStatus state="saving" />);
+    rerender(<SaveStatus state="saved" />);
+    act(() => vi.advanceTimersByTime(5000));
+    expect(screen.getByText('Syncing…')).toBeInTheDocument();
+    act(() => shown.set(true));
+    act(() => missing.set('nothing'));
+    expect(screen.getByText('Syncing…')).toBeInTheDocument();
+    act(() => shown.set(false));
+    expect(screen.getByText('Synced')).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(2000));
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it('claims nothing once it has given up on a table', () => {
+    act(() => missing.set('unknown'));
+    const { rerender } = render(<SaveStatus state="saving" />);
+    rerender(<SaveStatus state="saved" />);
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it.each([
+    ['being offline', { offline: true }],
+    ['being signed out', { signedOut: true }],
+    ['an update', { incompatibility: 'client-too-old' as const }],
+    ['a blocked change', { blocked: { id: 'write-1', label: 'Note', lost: '' } }],
+  ])('gives way to %s', (_, status) => {
+    act(() => shown.set(true));
+    act(() => missing.set('arriving'));
+    const { rerender } = render(<SaveStatus state="saved" />);
+    act(() => updateSyncStatus(status));
+    expect(screen.getByRole('status')).toBeEmptyDOMElement();
+    act(() => updateSyncStatus({ pending: 1 }));
+    expect(screen.getByText('Saved on this device')).toBeInTheDocument();
+    rerender(<SaveStatus state="error" />);
+    expect(screen.getByText('Not saved')).toBeInTheDocument();
+    expect(screen.queryByText('Syncing…')).not.toBeInTheDocument();
   });
 });

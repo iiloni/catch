@@ -126,7 +126,10 @@ On phones the note scrolls behind its floating back and trash controls, with the
 masked edge blurs at the top and above the keyboard at the bottom. The centered glass sync
 pill slides down from the top while writes are pending and stays for two seconds after they
 finish before sliding away; save failures remain visible. Its measured width follows the
-same spring as the header toolbars while its icon and text crossfade. The edited timestamp
+same spring as the header toolbars while its icon and text crossfade. It also says "Syncing…" while
+changes from other devices may still arrive after the app opens or comes back. On a page without an
+open note the same pill then floats centered above the dock, as a phone's header has no room for it:
+under the dock's menus, over the page, and transparent to touch. The edited timestamp
 follows the note content, centered in the scroll area.
 The pill's slide is clipped at the header's safe top edge, so it never draws over Android's
 status bar. The sides stay open and the clip extends below the header so the resting shadow

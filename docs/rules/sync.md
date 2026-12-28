@@ -94,6 +94,9 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
   collection to sync eagerly and to fetch through `shapeLogs.fetchFor`, which also sees when Electric's
   client reads a log from its start again by itself. An upgrade of `@electric-sql/client` or
   `@tanstack/electric-db-collection` must pass the tests for that in `lib/shapeLog.test.ts`.
+- "Syncing…" goes by what each stream asks (`lib/catchUp.ts`, `docs/code/shell.md`), so a shape's
+  requests must go through `shapeFetch`. A change to how a stream comes back after a pause or a lost
+  connection changes what it shows.
 - A request that sets other fields than the mutation's `changes` needs a case in `sentFields`
   (`collections.ts`).
 - Collections open the signed-in user's local database when the module loads (top-level
