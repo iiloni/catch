@@ -35,8 +35,9 @@ public class MainActivity extends BridgeActivity {
         new Handler(Looper.getMainLooper()).postDelayed(this::finishLaunch, LAUNCH_TIMEOUT_MS);
         initialIntent = getIntent();
         // Delivery ids are ours: another app must not choose the id of an existing note.
-        // Recreation retains our marker, while a fresh external launch always gets a new one.
-        if (savedInstanceState == null && initialIntent != null) initialIntent.removeExtra(IncomingSharesPlugin.RECEIPT);
+        // They are never read from an intent. Our marker on one says only that Android may be
+        // delivering it again, so another app's is taken off a fresh launch.
+        ShareJournal.mark(initialIntent, savedInstanceState != null);
         registerPlugin(HapticFeedbackPlugin.class);
         registerPlugin(AttachmentsPlugin.class);
         registerPlugin(AppUpdatesPlugin.class);
@@ -99,7 +100,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         // BridgeActivity also calls this with the initial intent during onCreate.
-        if (intent != null && intent != initialIntent) intent.removeExtra(IncomingSharesPlugin.RECEIPT);
+        if (intent != null && intent != initialIntent) intent.removeExtra(ShareJournal.RECEIPT);
         super.onNewIntent(intent);
     }
 }
