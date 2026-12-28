@@ -1,6 +1,7 @@
 # 0020: The vault
 
-Status: accepted (2026-10-06), revised 2026-10-07, 2026-11-10 and 2026-11-18
+Status: accepted (2026-10-06), revised 2026-10-07, 2026-11-10, 2026-11-18 and
+2026-12-27
 
 ## Context
 
@@ -45,6 +46,22 @@ the vault opens there without the password. Locking forgets it, as does signing 
 device that does not remember locks on reload, on leaving the vault and after five minutes in
 the background. A vault with no password at all was rejected: the key would have to live on
 the server, which is the party the vault excludes.
+
+**A lock holds from the moment it is asked for.** Deleting the remembered key takes a moment, and a
+page that reloaded or closed in it opened the vault again by itself. The deletion is committed as it is
+made, as for the outbox (ADR 0007), but the database has to be opened first, and a busy page that
+reloads in the same moment never gets that far. So `forgetVaultKey` first stores a mark in
+`localStorage`, which takes effect at once (`catch-vault-locked:<user>`, a random value that says nothing
+about the key). A key found beside a mark is deleted and not used. The mark goes with the key, or when
+the device is asked to remember the vault again, and it never stands in the way of the password, the
+PIN or the fingerprint. Deleting the key starts before a save under way has finished, and the page shows
+the vault as locked without waiting for it.
+
+A device can also fail to delete the key. The vault then stays locked in this app, but the key is still
+there for someone who goes looking, or for an older version of the app, which does not know the mark. So
+the app says so, and Settings > Vault offers to try again until it is gone. Turning Lock automatically
+on, or setting a PIN or a fingerprint, fails instead, and the vault stays remembered. What is left is a
+browser or phone that is killed before it has written either the mark or the deletion to disk.
 
 **A device can open the vault with a PIN instead.** A PIN of four to eight digits seals the
 key a second time (PBKDF2-SHA256, 100,000 rounds, its own salt) inside the device's own key,

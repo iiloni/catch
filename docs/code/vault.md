@@ -12,7 +12,9 @@ Decision: [ADR 0020, the vault](../decisions/0020-vault.md).
 - The header's lock button (`VaultToggle/`) switches the pages between the two kinds of notes.
   Pages list `useVaultView()` when it has something and their ordinary notes otherwise.
   `VaultGate/`, `VaultEntry/` and `VaultPull/` are the ways in, and `VaultSettings/` its settings.
-- `lib/vaultKeyStore.ts` is what a device keeps between visits: a remembered key or a PIN's copy.
+- `lib/vaultKeyStore.ts` is what a device keeps between visits: a remembered key or a PIN's copy, and
+  the mark that a lock leaves until the remembered key is deleted. `vaultKeyLeft` (`lib/vault.ts`) says
+  that it could not be.
   `lib/vaultBiometrics.ts` and `VaultKeyPlugin.java` do the fingerprint. `lib/appSwitcher.ts` keeps
   the vault out of Android's recent apps.
 - Files are `attachments` rows named "Vault file" holding ciphertext. `useNoteAttachments`
