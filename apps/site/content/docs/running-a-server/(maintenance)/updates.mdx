@@ -38,6 +38,20 @@ The helper makes a database-only `update` backup with the old app, pulls images,
 
 Afterwards, check `docker compose ps`, `/api/health`, sign-in, writing and cross-device sync. Update scripts do not automatically undo a failed deployment. [Restore and recovery](/docs/running-a-server/restore) covers the next steps.
 
+### What a stop does
+
+An update, `docker compose stop` and `docker compose restart` let the server stop by itself, usually in about a second:
+
+- Changes being sent get up to 2 seconds to be saved and answered. A device sends one that got no answer again, and it is not made twice.
+- An upload or download that takes longer is cut off. Devices upload an attachment again by themselves; start a download again yourself.
+- Open apps reconnect when the server is back.
+- A backup or restore gets up to 8 seconds. A longer one is cut off: a backup leaves no archive, and a restore leaves either your data as it was before or all of the backup's. Wait for it to finish before you update.
+- A reminder that comes due while the server is off rings when it is back, if that is within a day.
+
+Docker kills a container that takes longer than 10 seconds. In a Compose file of your own, leave `stop_grace_period` out or above that, and start the server with `exec` if you set a `command`.
+
+Do not stop the server while it starts, when it makes its update backup and migrates. That stop takes 10 seconds and cuts the work off; the next start does it again.
+
 ## Update the clients
 
 The browser app comes from the server. Open browser/PWA clients can still be running older cached code; ask users to close open notes and use **Reload to update** in **Settings > Update**.
