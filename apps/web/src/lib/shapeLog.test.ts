@@ -3,6 +3,7 @@ import { persistedCollectionOptions } from '@tanstack/db-sqlite-persistence-core
 import { electricCollectionOptions } from '@tanstack/electric-db-collection';
 import { createCollection, type PendingMutation } from '@tanstack/react-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createCatchUp } from './catchUp';
 import { openLocalDatabase } from './localStore';
 import { ShapeLogs } from './shapeLog';
 import { retryingShape, tryAgainSoon } from './shapeRetry';
@@ -109,12 +110,14 @@ const answer = (
   );
 
 /** Opens a page whose stream gets these answers, one after another. */
-async function openPage(answers: Response[], logs = new ShapeLogs()) {
+async function openPage(answers: Array<Response | Promise<Response>>, logs = new ShapeLogs()) {
   const asked: string[] = [];
-  const fetch: typeof globalThis.fetch = async (input) => {
+  const catchUp = createCatchUp();
+  catchUp.watch('notes', logs.of('notes'), true);
+  const fetch = catchUp.follow(async (input) => {
     asked.push(new URL(String(input)).searchParams.get('offset') ?? '');
     return answers.shift() ?? new Promise<Response>(() => {});
-  };
+  });
   const local = await openLocalDatabase('stream-test', (id) => logs.of(id).startOver());
   if (!local) throw new Error('Database failed to open');
   const options = persistedCollectionOptions<Row, string>({
@@ -136,7 +139,7 @@ async function openPage(answers: Response[], logs = new ShapeLogs()) {
   options.sync.sync = logs.startingOver('notes', sync as never) as never;
   const collection = createCollection(options);
   collection.subscribeChanges(() => {});
-  return { collection, local, asked, logs };
+  return { collection, local, asked, logs, catchUp };
 }
 
 /** The note's text in the device's database, and the offset it claims to be from. */
@@ -175,6 +178,63 @@ it('claims no rows it has not saved, when more streams while the device is still
   await vi.waitFor(() => expect(page.collection.get('a')?.text).toBe('new'));
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(saved()).toEqual({ text: 'old', offset: '10_0' });
+});
+
+it('says when rows are on screen, without waiting for them to be saved', async () => {
+  const first = await openPage([answer('0_0', [{ id: 'a', text: 'old' }], 'insert')]);
+  await vi.waitFor(() => expect(saved()).toEqual({ text: 'old', offset: '0_0' }));
+  await first.collection.cleanup();
+
+  let read = () => {};
+  reading = new Promise((resolve) => {
+    read = resolve;
+  });
+  const logs = new ShapeLogs();
+  const seen: (string | undefined)[] = [];
+  let page: Awaited<ReturnType<typeof openPage>> | undefined;
+  logs.of('notes').onCaughtUp(async () => {
+    await logs.of('notes').shown();
+    seen.push(page?.collection.get('a')?.text);
+  });
+  page = await openPage(
+    [answer('10_0', [], 'update'), answer('20_0', [{ id: 'a', text: 'new' }], 'update')],
+    logs,
+  );
+  await vi.waitFor(() => expect(page?.asked.length).toBeGreaterThan(0));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(seen).toEqual([]);
+  // The second save never ends.
+  savesLeft = 1;
+  read();
+  await vi.waitFor(() => expect(seen.at(-1)).toBe('new'));
+  expect(saved()).toEqual({ text: 'old', offset: '10_0' });
+});
+
+it.each([
+  ['nothing has changed', [], 'old'],
+  ['a row has changed', [{ id: 'a', text: 'new' }], 'new'],
+])('is behind until the answer is on screen when %s', async (_, changed, text) => {
+  const first = await openPage([answer('0_0', [{ id: 'a', text: 'old' }], 'insert')]);
+  await vi.waitFor(() => expect(saved()).toEqual({ text: 'old', offset: '0_0' }));
+  await first.collection.cleanup();
+  const held = Promise.withResolvers<Response>();
+  const page = await openPage([held.promise]);
+  await vi.waitFor(() => expect(page.catchUp.isShown()).toBe(true), { timeout: 3000 });
+  held.resolve(answer('10_0', changed, 'update'));
+  await vi.waitFor(() => expect(page.catchUp.getMissing()).toBe('nothing'), { interval: 5 });
+  expect(page.collection.get('a')?.text).toBe(text);
+});
+
+it('is not waited for once its collection is cleaned up, until that starts again', async () => {
+  const held = Promise.withResolvers<Response>();
+  const answers = [held.promise];
+  const page = await openPage(answers);
+  await vi.waitFor(() => expect(page.asked).toHaveLength(1));
+  expect(page.catchUp.getMissing()).toBe('arriving');
+  await page.collection.cleanup();
+  expect(page.catchUp.getMissing()).toBe('nothing');
+  page.collection.startSyncImmediate();
+  await vi.waitFor(() => expect(page.catchUp.getMissing()).toBe('arriving'));
 });
 
 it('saves all that streamed while the device was still read', async () => {

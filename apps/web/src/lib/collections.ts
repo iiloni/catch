@@ -88,6 +88,7 @@ import {
   ownAnswer,
   withoutGone,
 } from './blockedWrites';
+import { catchUp } from './catchUp';
 import {
   CompatibilityError,
   isServerThere,
@@ -209,14 +210,18 @@ function persisted<TOptions extends object>(options: TOptions, schemaVersion: nu
 }
 
 /** How a collection's shape is read from the server. */
-const streamOf = (id: string) => ({
-  url: `${getServerUrl()}/api/shapes/${id}`,
-  fetchClient: shapeLogs.fetchFor(id, retryingShape(shapeFetch)),
-  // For the answers its client still retries by itself, which say when to come back.
-  backoffOptions: { ...BackoffDefaults, maxDelay: MAX_WAIT_MS },
-  headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-  columnMapper: snakeCamelMapper(),
-});
+const streamOf = (id: string) => {
+  // Only the notes are read on every page, the others once something needs them.
+  if (user) catchUp.watch(id, shapeLogs.of(id), id === 'notes');
+  return {
+    url: `${getServerUrl()}/api/shapes/${id}`,
+    fetchClient: shapeLogs.fetchFor(id, retryingShape(shapeFetch)),
+    // For the answers its client still retries by itself, which say when to come back.
+    backoffOptions: { ...BackoffDefaults, maxDelay: MAX_WAIT_MS },
+    headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
+    columnMapper: snakeCamelMapper(),
+  };
+};
 
 /**
  * All of the signed-in user's notes, synced from Postgres through Electric. Change them

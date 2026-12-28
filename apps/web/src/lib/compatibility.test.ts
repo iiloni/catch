@@ -43,6 +43,21 @@ describe('client compatibility transport', () => {
     expect(String(fetcher.mock.lastCall?.[0])).toMatch(/\/compatibility$/);
   });
 
+  it('says that a table’s request leaves only once the server has been checked', async () => {
+    const check = Promise.withResolvers<Response>();
+    fetcher.mockReturnValueOnce(check.promise).mockResolvedValueOnce(rows());
+    const { catchUp } = await import('./catchUp');
+    const sent = vi.spyOn(catchUp, 'sent');
+    const { compatibleShapeFetch } = await import('./compatibility');
+    const url = 'https://catch.example/api/shapes/notes';
+    const pending = compatibleShapeFetch(url);
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+    expect(sent).not.toHaveBeenCalled();
+    check.resolve(json(compatible));
+    await pending;
+    expect(sent).toHaveBeenCalledWith(url);
+  });
+
   it('does not take another account’s ended session for this page’s', async () => {
     fetcher.mockResolvedValueOnce(json(compatible)).mockResolvedValue(json({}, 401));
     const { compatibleFetch, compatibleFetchAsOther } = await import('./compatibility');
