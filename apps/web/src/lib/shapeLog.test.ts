@@ -430,7 +430,9 @@ describe('when the device’s rows cannot be read', () => {
   describe('for a long time', () => {
     beforeEach(async () => {
       await visited();
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      });
       reading = new Promise(() => {});
     });
     afterEach(() => {

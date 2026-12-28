@@ -72,6 +72,9 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
 - Tabs take turns with the database's files, a burst of statements at a time (ADR 0007). An upgrade of
   `@tanstack/browser-db-sqlite-persistence` must keep what `patches/` changes in its worker:
   `e2e/shared-database.spec.ts` checks it. Run that in Firefox too.
+- A page waits for the device's database for as long as that answers anything (`onSilence` in
+  `localStore.ts`). Never limit the time of one read: on a slow device it is mostly spent in line, and a
+  page that opens early shows text from before a change the server has. `slowDevice.test.ts` checks it.
 - A new collection takes its shape's options from `streamOf`, which has a stream that failed try again
   (`shapeRetry.ts`, ADR 0007). Only a connection, the compatibility check or a stream that was away
   itself may call `tryAgainSoon`: a table that syncs must not hurry one that keeps failing.

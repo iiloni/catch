@@ -123,6 +123,48 @@ it('resyncs an upgraded collection without resetting other collections during le
   }
 });
 
+it('reads the notes and another collection of the same version that start together', async () => {
+  useSqlite();
+  const local = await openLocalDatabase('same-version-test');
+  const options = { mode: 'sync-present', schemaVersion: 1 } as const;
+  const start = async (collectionId: string) => {
+    const adapter = local?.persistence.resolvePersistenceForCollection?.({
+      collectionId,
+      ...options,
+    }).adapter;
+    await adapter?.getStreamPosition?.(collectionId);
+    return adapter?.loadSubset(collectionId, {});
+  };
+  try {
+    expect(await Promise.all([start('tags'), start('notes')])).toEqual([[], []]);
+  } finally {
+    await local?.destroy();
+  }
+});
+
+it('says where the rows are to all who ask as a collection starts', async () => {
+  useSqlite();
+  const local = await openLocalDatabase('two-askers-test');
+  const adapter = local?.persistence.resolvePersistenceForCollection?.({
+    collectionId: 'notes',
+    mode: 'sync-present',
+    schemaVersion: 1,
+  }).adapter;
+  try {
+    let hydrate = () => {};
+    const hydrated = new Promise<void>((resolve) => {
+      hydrate = resolve;
+    });
+    const asked = [1, 2].map(() => local?.rows.startingPosition('notes', hydrated));
+    await adapter?.loadSubset('notes', {});
+    const late = local?.rows.startingPosition('notes', hydrated);
+    hydrate();
+    expect(await Promise.all([...asked, late])).toEqual([null, null, null]);
+  } finally {
+    await local?.destroy();
+  }
+});
+
 describe('saving rows from several tabs', () => {
   const resume = (handle: string, offset: string, requiresTagState = false) => ({
     kind: 'resume' as const,

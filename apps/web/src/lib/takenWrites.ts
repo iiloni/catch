@@ -64,8 +64,15 @@ export interface SavedRows {
    * when the device does not say, or did not give this page the rows.
    */
   savedPosition: (collectionId: string) => Promise<LogPosition | null>;
+  /**
+   * As `savedPosition`, but of the rows that a collection starts with, as soon as they show: the device reads both
+   * together if this is asked for as the collection starts, and otherwise once it is `hydrated`.
+   */
+  startingPosition: (collectionId: string, hydrated: Promise<void>) => Promise<LogPosition | null>;
   /** Whether this page has streamed rows of a collection that it could not save. */
   isBehind: (collectionId: string) => boolean;
+  /** Settles as `work` on the rows does, or once the device's database has long answered nothing. */
+  whileAnswering: (work: Promise<void>) => Promise<void>;
 }
 
 type Streamed = { utils: { awaitTxId: (txid: number, timeout: number) => Promise<boolean> } };
@@ -85,9 +92,7 @@ type Overlay = { transaction: Transaction; row: object | undefined; from: Held[]
 const FOREVER = 2 ** 31 - 1;
 /** How long a stream that has caught up may go on without the write before it is given up. */
 export const GIVE_UP_MS = 30_000;
-/** How long a page that opens waits to learn how far its saved rows are. */
-export const LOOK_MS = 5000;
-/** How long a write waits to be sent for the same. */
+/** How long a write waits to be sent for the device to say how far its saved rows are. */
 export const PLACE_MS = 1000;
 
 const keptSchema = z.object({
@@ -196,30 +201,32 @@ export class TakenWrites {
 
   /**
    * Shows the writes that earlier pages or other tabs left, and forgets those that the saved rows
-   * may already have (`isNewer`). Rejects when they cannot be read. Where the device is slow to say
-   * how far its rows are, a write is decided on later, and if it cannot say, by the next page.
-   * `onShown` is called each time one may have come to show under writes that are not sent yet.
+   * may already have (`isNewer`). Rejects when they cannot be read. It takes as long as the device
+   * needs to say how far its rows are, since an edit of a row from before a write would undo that. If
+   * the device stops answering, a write is decided on once it does, and if it cannot say, by the next
+   * page. `onShown` is called each time one may have come to show under writes that are not sent yet.
    */
   async restore(onShown = () => {}) {
     const { device } = this;
     if (!device) return;
     const left = (await device.store.all()).filter(({ id }) => !this.entries.has(id));
     const positions = new Map<string, Promise<LogPosition | null>>();
-    const savedPosition = (id: string) => {
-      // Read after the rows are in the collection. Other tabs save too: read before, it could
-      // fall short of the rows on screen.
-      const position =
-        positions.get(id) ?? this.logs.of(id).hydrated.then(() => device.rows.savedPosition(id));
-      positions.set(id, position);
+    const savedPosition = ({ mutation: { collection } }: TakenMutation) => {
+      const { id } = collection;
+      let position = positions.get(id);
+      if (!position) {
+        // One that nothing uses yet has not read the device's rows.
+        collection.startSyncImmediate();
+        position = device.rows.startingPosition(id, this.logs.of(id).hydrated);
+        positions.set(id, position);
+      }
       return position;
     };
     const deciding = left.map(async ({ id, value: found }) => {
       const read = this.parse(found);
       // The start does not wait for this, as another tab can be at the same.
       if (!read) return void device.store.forget(id).catch(() => {});
-      // One that nothing uses yet has not read the device's rows.
-      for (const { mutation } of read) mutation.collection.startSyncImmediate();
-      const saved = await Promise.all(read.map((each) => savedPosition(collectionId(each))));
+      const saved = await Promise.all(read.map(savedPosition));
       // Another tab that follows it may have moved it along with the rows since it was read. One it
       // has forgotten since is shown as it was found: this page's rows may be from before that.
       const value = (await device.store.get(id)) ?? found;
@@ -241,7 +248,7 @@ export class TakenWrites {
         if (result.status === 'rejected')
           console.warn('A change the server has waits for the next page.', result.reason);
     });
-    await Promise.race([decided, new Promise((resolve) => setTimeout(resolve, LOOK_MS))]);
+    await device.rows.whileAnswering(decided);
   }
 
   /**
