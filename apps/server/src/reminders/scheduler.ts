@@ -24,17 +24,18 @@ const MAX_BATCHES = 500;
 /**
  * Rings every reminder that has come due and moves each on to what it waits for next. A
  * reminder is moved on before its notification is sent, so a crash in between loses that
- * one ring rather than repeating it on every start.
+ * one ring rather than repeating it on every start. Once `stopped`, it moves on no more of
+ * them: they ring at the next start.
  */
-export async function fireDueReminders(now = new Date()) {
+export async function fireDueReminders(now = new Date(), stopped = () => false) {
   // Everything due is worked through in this pass: left for later ticks, the end of a long
   // backlog would cross the day after which a reminder no longer rings.
   for (let batch = 0; batch < MAX_BATCHES; batch++) {
-    if ((await fireBatch(now)) < BATCH) return;
+    if ((await fireBatch(now, stopped)) < BATCH || stopped()) return;
   }
 }
 
-async function fireBatch(now: Date) {
+async function fireBatch(now: Date, stopped: () => boolean) {
   const due = await db
     .select({
       reminder: reminders,
@@ -62,6 +63,7 @@ async function fireBatch(now: Date) {
     .limit(BATCH);
 
   for (const { reminder: read, text, sealed, userTimeZone } of due) {
+    if (stopped()) break;
     const rings = await db.transaction(async (tx) => {
       // Read again under a lock, and moved on from what is there now: a save since the
       // batch was read may have changed the schedule and left its time as it was, and
@@ -96,19 +98,25 @@ async function fireBatch(now: Date) {
 
 /** Checks for due reminders every few seconds while the server runs. */
 export function startReminderSchedule() {
-  let running = false;
-  const tick = async () => {
+  let stopped = false;
+  let running: Promise<void> | undefined;
+  const tick = () => {
     // A restore replaces the table under a half-finished pass.
-    if (running || isRestoring()) return;
-    running = true;
-    try {
-      await fireDueReminders();
-    } catch (error) {
-      console.error('Could not check reminders', error);
-    } finally {
-      running = false;
-    }
+    if (stopped || running || isRestoring()) return;
+    running = fireDueReminders(new Date(), () => stopped)
+      .catch((error: unknown) => console.error('Could not check reminders', error))
+      .finally(() => {
+        running = undefined;
+      });
   };
-  setInterval(tick, TICK_MS).unref();
-  void tick();
+  const timer = setInterval(tick, TICK_MS).unref();
+  tick();
+  return {
+    /** Waits for a reminder that is moved on already: only its notification can still ring it. */
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      await running;
+    },
+  };
 }

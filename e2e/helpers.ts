@@ -6,10 +6,13 @@ import { type APIResponse, expect, type Locator, type Page, test } from './fixtu
 // app unbundled, so on a busy machine that load far outlasts the default five seconds.
 export const APP_LOAD_TIMEOUT = 30_000;
 
-/** Waits until the app has drawn a page: its heading, or the note it opens straight into. */
+/**
+ * Waits until the app has drawn a page: its heading, or the note it opens straight into. That one is
+ * outside `#root`, and can cover the heading at once.
+ */
 async function appDrawn(page: Page) {
   await expect(
-    page.locator('#root').locator('main, h1, [role="dialog"]').filter({ visible: true }).first(),
+    page.locator('#root :is(main, h1), [role="dialog"]').filter({ visible: true }).first(),
   ).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
 }
 
@@ -179,6 +182,45 @@ export async function waitForSyncedRow(page: Page, title: string) {
     .toBe(true);
 }
 
+/**
+ * Waits until the device's database has these rows, which the server or another device made. They are
+ * on screen before that, and a page that loses the server and reloads in between is without them until
+ * it is back. A change that went through the outbox needs no wait: the device keeps it there.
+ */
+export async function waitForSavedRows(
+  page: Page,
+  collectionId: 'tags' | 'board-columns' | 'vault',
+  ids: readonly string[],
+) {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async (collectionId) => {
+          const { boardColumnsCollection, tagsCollection, vaultCollection } = await import(
+            '/src/lib/collections.ts'
+          );
+          const { adapter } = {
+            tags: tagsCollection,
+            'board-columns': boardColumnsCollection,
+            vault: vaultCollection,
+          }[collectionId].config.persistence;
+          const rows = (await adapter.scanRows?.(collectionId)) ?? [];
+          return rows.map((row) => String(row.key));
+        }, collectionId),
+      { message: `The device has not saved its ${collectionId}.`, timeout: APP_LOAD_TIMEOUT },
+    )
+    .toEqual(expect.arrayContaining([...ids]));
+}
+
+/** As `waitForSavedRows`, for the vault itself: without it a page offline has nothing to unlock. */
+export async function waitForSavedVault(page: Page) {
+  const userId = await page.evaluate(async () => {
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    return String(getSignedInUser().id);
+  });
+  await waitForSavedRows(page, 'vault', [userId]);
+}
+
 /** Opens Reminders, Archive or Trash from the switcher floating above the dock. */
 export async function openGalleryPage(page: Page, name: 'Reminders' | 'Archive' | 'Trash') {
   await page.getByRole('link', { name: 'Gallery' }).click();
@@ -298,22 +340,53 @@ export async function caretToEnd(text: Locator, key: 'End' | 'Control+End' = 'En
   }).toPass();
 }
 
-/**
- * The text ProseMirror holds as selected in the editor around `element`. A selection made on the
- * page reaches it a moment later, and a shortcut pressed before then acts on the old one.
- */
-export function editorSelection(element: Locator) {
+/** The text ProseMirror holds as selected in the editor around `element`, and all of its text. */
+function editorText(element: Locator) {
   return element.evaluate((node) => {
     type View = {
       state: {
         selection: { from: number; to: number };
-        doc: { textBetween(from: number, to: number): string };
+        doc: { content: { size: number }; textBetween(from: number, to: number): string };
       };
     };
     const root = node.closest<HTMLElement & { editor?: { view: View } }>('.ProseMirror');
     const state = root?.editor?.view.state;
-    return state ? state.doc.textBetween(state.selection.from, state.selection.to) : null;
+    if (!state) return null;
+    const { doc, selection } = state;
+    return {
+      selected: doc.textBetween(selection.from, selection.to),
+      all: doc.textBetween(0, doc.content.size),
+    };
   });
+}
+
+/**
+ * Selects the whole note in a focused editor, returning once the editor has taken that selection.
+ * The browser makes the selection, and ProseMirror reads it a moment later.
+ *
+ * Until then it can be lost. Two timers run 20 ms after a click focuses the editor: the app's
+ * has ProseMirror read the clicked caret (see `clickFocus.ts`), then ProseMirror's own puts back
+ * the last selection it read if the page shows another. A Select All that lands between the two,
+ * as a test's can on a busy machine, is undone, and typing adds to the note instead of
+ * replacing it. It happens once per focus, so this selects again until ProseMirror has it all.
+ */
+export async function selectAll(editor: Locator) {
+  await expect(async () => {
+    await editor.page().keyboard.press('ControlOrMeta+A');
+    const text = await editorText(editor);
+    expect(text?.all).toBeTruthy();
+    expect(text?.selected).toBe(text?.all);
+  }).toPass();
+}
+
+/** Selects an element's text in a focused editor, as `selectAll` does the whole note's. */
+export async function selectTextOf(element: Locator) {
+  await expect(async () => {
+    await element.selectText();
+    const text = await element.textContent();
+    expect(text).toBeTruthy();
+    expect((await editorText(element))?.selected).toBe(text);
+  }).toPass();
 }
 
 /**

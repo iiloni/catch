@@ -87,6 +87,14 @@ public class RemindersPlugin extends Plugin {
         call.resolve(state());
     }
 
+    /** On again for an account that is back, whether or not the phone allows them now. Never asks. */
+    @PluginMethod
+    public void resume(PluginCall call) {
+        ReminderAlarms.preferences(getContext()).edit().putBoolean("enabled", true).apply();
+        ReminderAlarms.schedule(getContext());
+        call.resolve();
+    }
+
     /** Everything the phone needs to ring without the app: the alarms, and where to ask for more. */
     @PluginMethod
     public void sync(PluginCall call) {
@@ -145,8 +153,20 @@ public class RemindersPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void hold(PluginCall call) {
+        ReminderAlarms.hold(getContext(), call.getString("account"), true);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void release(PluginCall call) {
+        ReminderAlarms.hold(getContext(), call.getString("account"), false);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void clear(PluginCall call) {
-        ReminderAlarms.clear(getContext(), call.getString("account"));
+        ReminderAlarms.clear(getContext(), call.getString("account"), Boolean.TRUE.equals(call.getBoolean("returning", false)));
         call.resolve();
     }
 }

@@ -7,6 +7,7 @@ import {
   OfflineTransactionAPI,
 } from '@tanstack/offline-transactions';
 import type { PendingMutation, Transaction } from '@tanstack/react-db';
+import type { FinishedWrites } from './finishedWrites';
 import { overlayId } from './takenWrites';
 
 /** How long a tab that kept the outbox has to come back to it, as it does after a reload. */
@@ -207,7 +208,8 @@ export function readOutboxFirst(
     await taken.restore();
     // Not twice: it is being sent by then, and a write that leaves meanwhile would go again.
     if (!queueRead) await loadQueued();
-    // The library could not remove them all. Left there, the next page would send them.
+    // The library could not remove them all. Left there, the next page would send them. With
+    // `keepTrying` that does not fail, and `finished` has them.
     else await Promise.all(replaced.map((id) => executor.removeFromOutbox(id)));
     await keepTaken(executor, taken.shown());
   };
@@ -263,8 +265,15 @@ export function readOutboxFirst(
  * wait until something else has the outbox send. A page that opens then finds the write as it was stored
  * before, and sends that. Call it as soon as the executor is made: a write that an earlier page left is
  * sent while the app still starts.
+ *
+ * What is done but still stored is `finished`, which takes it out later, and before any newer write.
  */
-export function keepTrying(executor: OfflineExecutor, isSigningOut: () => boolean) {
+export function keepTrying(
+  executor: OfflineExecutor,
+  finished: FinishedWrites,
+  isSigningOut: () => boolean,
+) {
+  finishedOf.set(executor, finished);
   // biome-ignore lint/complexity/useLiteralKeys: private.
   const load = executor['loadAndReplayTransactions'].bind(executor);
   let isWrapped = false;
@@ -279,7 +288,7 @@ export function keepTrying(executor: OfflineExecutor, isSigningOut: () => boolea
       isWrapped = true;
       // Only as the sender sees it: others that remove a write need to know if that failed.
       // biome-ignore lint/complexity/useLiteralKeys: private.
-      sender['outbox'] = goingOn(outbox, isSigningOut);
+      sender['outbox'] = goingOn(outbox, finished, isSigningOut);
     }
     return load();
   };
@@ -288,34 +297,43 @@ export function keepTrying(executor: OfflineExecutor, isSigningOut: () => boolea
 type Outbox = NonNullable<OfflineExecutor['outbox']>;
 
 /** The outbox's store for the part of the library that sends, which stops at any error of it. */
-function goingOn(outbox: Outbox, isSigningOut: () => boolean): Outbox {
+function goingOn(outbox: Outbox, finished: FinishedWrites, isSigningOut: () => boolean): Outbox {
   return Object.assign(Object.create(outbox), {
-    removeMany: outbox.removeMany.bind(outbox),
+    /** Takes out those that a newer one replaces (`mergeQueuedWrites`). They are never sent. */
+    removeMany: async (ids: string[]) =>
+      void (await finished.finishTogether(ids, () => outbox.removeMany(ids))),
     /** Notes that a try failed. */
     update: async (id: string, changes: Partial<OfflineTransaction>) => {
-      try {
-        await outbox.update(id, changes);
-      } catch (error) {
-        // One that is gone was deleted by a sign-out, and is not sent on (`resumeOutbox`).
-        const isGone = await outbox.get(id).then(
-          (kept: OfflineTransaction | null) => !kept,
-          () => false,
-        );
-        if (isGone || isSigningOut()) throw error;
-        console.warn('The device could not store that a change was not sent.', error);
+      // Stored without what the server has of it, it would no longer undo an older one sent again.
+      // While the account signs out the outbox leaves it as it is.
+      if (isSigningOut() || ((await finished.clear()) && !finished.isOutdated(id))) {
+        try {
+          await outbox.update(id, changes);
+          finished.noteStored(id);
+          return;
+        } catch (error) {
+          // One that is gone was deleted by a sign-out, and is not sent on (`resumeOutbox`).
+          const isGone = await outbox.get(id).then(
+            (kept: OfflineTransaction | null) => !kept,
+            () => false,
+          );
+          if (isGone || isSigningOut()) throw error;
+          finished.noteTrouble('The device could not store that a change was not sent.', error);
+        }
       }
+      finished.storeLater(id);
     },
     /** Takes out a write that is done, also one that `pushWrites` has taken out already. */
     remove: async (id: string) => {
-      try {
-        await outbox.remove(id);
-      } catch (error) {
-        if (isSigningOut()) throw error;
-        console.warn('The device could not remove a change that is done.', error);
-      }
+      const isOut = await finished.finish(id);
+      // Nothing more is sent then (`resumeOutbox`).
+      if (!isOut && isSigningOut()) throw new Error('This account is signing out.');
     },
   });
 }
+
+/** What takes the writes that are done out of an outbox, and stores others again in turn. */
+const finishedOf = new WeakMap<OfflineExecutor, FinishedWrites>();
 
 /**
  * The writes on their way to the outbox, which the library does not know as queued until they are
@@ -384,7 +402,25 @@ export async function keepTaken(executor: OfflineExecutor, taken: readonly Trans
 export const storeQueue = (executor: OfflineExecutor) =>
   storeAgain(executor, queuedWrites(executor));
 
-const storeAgain = (executor: OfflineExecutor, queued: Iterable<OfflineTransaction>) =>
+/**
+ * Stores writes as they are now, but not before the older ones that are done have left: one that the
+ * server has a part of would no longer undo those if they were sent again. If the device cannot, it is
+ * done later.
+ */
+async function storeAgain(executor: OfflineExecutor, queued: Iterable<OfflineTransaction>) {
+  const finished = finishedOf.get(executor);
+  if (finished) await finished.store([...queued].map(({ id }) => id));
+  else await storeNow(executor, queued);
+}
+
+/** Stores those of these writes that are still queued. Rejects if the device cannot. */
+export const storeQueued = (executor: OfflineExecutor, ids: ReadonlySet<string>) =>
+  storeNow(
+    executor,
+    queuedWrites(executor).filter(({ id }) => ids.has(id)),
+  );
+
+const storeNow = (executor: OfflineExecutor, queued: Iterable<OfflineTransaction>) =>
   Promise.all(
     [...queued].map(async (transaction) => {
       const storing = unqueuedWrites(executor).get(transaction);

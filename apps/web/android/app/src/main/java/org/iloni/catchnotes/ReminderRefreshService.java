@@ -16,6 +16,7 @@ import org.json.JSONObject;
  */
 public class ReminderRefreshService extends JobService {
     private static final int TIMEOUT_MS = 20_000;
+    private static final String PROTOCOL_HEADER = "X-Catch-Protocol";
 
     @Override
     public boolean onStartJob(JobParameters parameters) {
@@ -33,13 +34,13 @@ public class ReminderRefreshService extends JobService {
     }
 
     /** Each account signed in on the phone is asked for with its own token. */
-    private void refresh() {
+    void refresh() {
         if (!ReminderAlarms.enabled(this)) return;
         JSONObject accounts = ReminderAlarms.accounts(this);
         for (java.util.Iterator<String> ids = accounts.keys(); ids.hasNext(); ) {
             String account = ids.next();
             JSONObject entry = accounts.optJSONObject(account);
-            if (entry != null) refresh(account, entry);
+            if (entry != null && !entry.optBoolean(ReminderAlarms.HELD)) refresh(account, entry);
         }
     }
 
@@ -52,6 +53,40 @@ public class ReminderRefreshService extends JobService {
         return entry == null || entry.isNull("token") ? "" : entry.optString("token");
     }
 
+    private static HttpURLConnection open(String address, JSONObject entry) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        connection.setConnectTimeout(TIMEOUT_MS);
+        connection.setReadTimeout(TIMEOUT_MS);
+        connection.setRequestProperty("Authorization", "Bearer " + token(entry));
+        connection.setRequestProperty(PROTOCOL_HEADER, entry.optString("protocol"));
+        return connection;
+    }
+
+    private static String read(HttpURLConnection connection) throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        try (InputStream stream = connection.getInputStream()) {
+            byte[] buffer = new byte[8192];
+            for (int read; (read = stream.read(buffer)) > 0; ) body.write(buffer, 0, read);
+        }
+        return new String(body.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Whether a 401 means that the session has ended. The server marks its own (ADR 0013). One
+     * without the mark can be a proxy's or an older server's, so the server is asked: it answers
+     * null for a session that has ended.
+     */
+    private static boolean hasEnded(String server, JSONObject entry, HttpURLConnection refused)
+            throws Exception {
+        if (refused.getHeaderField(PROTOCOL_HEADER) != null) return true;
+        HttpURLConnection connection = open(server + "/api/auth/get-session", entry);
+        try {
+            return connection.getResponseCode() == 200 && read(connection).trim().equals("null");
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     private void refresh(String account, JSONObject entry) {
         String server = entry.isNull("server") ? "" : entry.optString("server");
         String token = token(entry);
@@ -61,13 +96,9 @@ public class ReminderRefreshService extends JobService {
         if (entry.optBoolean("unsent")) return;
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(server + "/api/reminders/alarms").openConnection();
-            connection.setConnectTimeout(TIMEOUT_MS);
-            connection.setReadTimeout(TIMEOUT_MS);
-            connection.setRequestProperty("Authorization", "Bearer " + token);
-            connection.setRequestProperty("X-Catch-Protocol", entry.optString("protocol"));
+            connection = open(server + "/api/reminders/alarms", entry);
             int status = connection.getResponseCode();
-            if (status == 401) {
+            if (status == 401 && hasEnded(server, entry, connection)) {
                 // The session has ended. The token is of no more use, here or to anyone else.
                 synchronized (ReminderAlarms.class) {
                     JSONObject accounts = ReminderAlarms.accounts(this);
@@ -80,14 +111,9 @@ public class ReminderRefreshService extends JobService {
                 ReminderAlarms.schedule(this);
                 return;
             }
-            // An older server, a server being restored: what the phone has stands.
+            // An older server, one being restored, a proxy's sign-in: what the phone has stands.
             if (status != 200) return;
-            ByteArrayOutputStream body = new ByteArrayOutputStream();
-            try (InputStream stream = connection.getInputStream()) {
-                byte[] buffer = new byte[8192];
-                for (int read; (read = stream.read(buffer)) > 0; ) body.write(buffer, 0, read);
-            }
-            JSONObject answer = new JSONObject(new String(body.toByteArray(), StandardCharsets.UTF_8));
+            JSONObject answer = new JSONObject(read(connection));
             // The account may have been signed out of while the request was in the air, or the
             // web app may have handed over a newer list. Checked and stored as one step.
             synchronized (ReminderAlarms.class) {

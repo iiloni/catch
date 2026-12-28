@@ -82,6 +82,7 @@ import {
 import { getAuthToken, resolveSignedInUser } from './auth';
 import { BlockedError, describeWrite, madeAnew, ownAnswer, withoutGone } from './blockedWrites';
 import { CompatibilityError, noteWriteDone, onServerBack, watchWritesSent } from './compatibility';
+import { FinishedWrites } from './finishedWrites';
 import {
   historyOriginId,
   historyUploaded,
@@ -101,6 +102,7 @@ import {
   createOutboxStorage,
   deleteOutbox,
   openLocalDatabase,
+  outboxName,
   SIGN_OUT_WAIT_MS,
 } from './localStore';
 import { mergeQueuedWrites } from './mergeQueuedWrites';
@@ -115,6 +117,7 @@ import {
   readOutboxFirst,
   serverHas,
   storeQueue,
+  storeQueued,
   takeOut,
 } from './outboxLeader';
 import { getServerUrl } from './serverUrl';
@@ -133,7 +136,7 @@ import {
   updateSyncStatus,
   useAwaitingSync,
 } from './syncStatus';
-import { type TakenMutation, TakenWrites } from './takenWrites';
+import { type TakenMutation, type TakenStore, TakenWrites } from './takenWrites';
 import { forgetVault } from './vaultKeyStore';
 import { type WidgetImageSource, widgetImageSources } from './widgetImages';
 import { widgetSnapshot } from './widgetSnapshot';
@@ -398,9 +401,6 @@ export const noteHistoryCollection = createCollection(
   ),
 );
 
-// Controls must stay hydrated even before the viewer opens: queued captures await this shape.
-if (user) noteHistoryCollection.subscribeChanges(() => {}, { includeInitialState: true });
-
 /** Settles once a change the vault's own requests made has synced back, or after a wait. */
 export const awaitVaultSync = (txid: number | null) =>
   txid === null
@@ -429,11 +429,62 @@ const outboxStorage = createOutboxStorage(user?.id ?? null, isSigningOut, async 
   if (user) await signOutSettled(user.id);
 });
 
+/**
+ * What is to be kept of the writes that the device could not keep as taken, and of the parts of others
+ * (`splitTaken`). It is tried once more before they leave the outbox: a page that then opens offline
+ * would otherwise show the rows from before them.
+ */
+const unkept = new Map<string, string>();
+const partsOf = (id: string) => [...unkept.keys()].filter((part) => part.startsWith(`${id}:`));
+
+async function keepParts(id: string) {
+  for (const part of partsOf(id)) {
+    await outboxStorage.taken?.take(part, unkept.get(part) ?? '');
+    unkept.delete(part);
+  }
+}
+
+/** Takes the writes that are done out of the outbox, in order also when the device's storage fails. */
+const finished = new FinishedWrites(outboxName(user?.id ?? ''), {
+  remove: async (id) => {
+    await keepParts(id).catch(() => {});
+    const value = unkept.get(id);
+    const isKept =
+      value !== undefined &&
+      (await outboxStorage.taken?.take(id, value).then(
+        () => true,
+        () => false,
+      ));
+    if (!isKept) await executor.removeFromOutbox(id);
+    for (const each of [id, ...partsOf(id)]) unkept.delete(each);
+  },
+  rehearse: (id) => outboxStorage.rehearseRemoval(id),
+  store: async (ids) => {
+    for (const id of ids) await keepParts(id);
+    await storeQueued(executor, ids);
+  },
+  isSigningOut,
+});
+
+/** Moves writes out of the outbox too, so not before the older ones that are done. */
+const takenInOrder: TakenStore | null = outboxStorage.taken && {
+  ...outboxStorage.taken,
+  take: async (id, value) => {
+    try {
+      if (!(await finished.clear())) throw new Error('An older change is still in the outbox.');
+      await outboxStorage.taken?.take(id, value);
+    } catch (error) {
+      unkept.set(id, value);
+      throw error;
+    }
+  },
+};
+
 /** Writes the server has taken, which stay on the device until their rows are. */
 const takenWrites = new TakenWrites(
   shapeLogs,
   writableCollections,
-  database && outboxStorage.taken && { store: outboxStorage.taken, rows: database.rows },
+  database && takenInOrder && { store: takenInOrder, rows: database.rows },
   (collectionId, row) => {
     if (collectionId !== noteTagsCollection.id) return row;
     // Of two changes to a note's tags, the server fits what one left to the other.
@@ -591,7 +642,7 @@ async function pushWrites({
   // send it again at its next start, over anything newer. That page shows it instead. What cannot
   // be kept leaves all the same, and the outbox removes it once more after this.
   const kept = !isSigningOut() && taken.length > 0 && takenWrites.take(transaction.id, taken);
-  if (!(await kept)) await executor.removeFromOutbox(transaction.id).catch(() => {});
+  if (!(await kept) && isQueued) await finished.finish(transaction.id);
   await Promise.all(
     waits.map(({ collection, txid }) =>
       // The server has the write; a slow stream only delays the hand-over.
@@ -616,7 +667,8 @@ async function splitTaken(
   // Shown under the write before it is taken out of it, so that it never leaves the screen.
   takenWrites.show(part);
   takeOut(executor, transaction, new Set(taken.map(({ mutation }) => mutation.globalKey)));
-  await kept;
+  // Not stored without that part before it is kept.
+  if (!(await kept)) await finished.store([transaction.id]);
 }
 
 function writableOf(collectionId: string | undefined): WritableCollection {
@@ -1007,12 +1059,18 @@ async function discardDependants(
  * Drops a change that something in front of the server keeps refusing, and undoes it here, so that
  * the ones after it are sent. One that gets through after all before then stays. Files go with
  * their blocks: use `discardBlocked` from `lib/discardBlocked.ts`. `prepare` is called once it is
- * sure to go, and before it does.
+ * sure to go, and before it does. Rejects when the device could not take it out of the outbox, where
+ * the next page would find it: then it stays blocked.
  */
 export async function discardBlockedWrite(id: string, prepare = () => {}) {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to send before the wait is over.
   const sender = executor['executor'];
   // It may be on its way now.
+  await sender?.executeAll();
+  if (heldUp?.id !== id) return;
+  // Only tried: it leaves once those after it are corrected, in case the page closes in between.
+  await finished.rehearse(id);
+  // Its next try can have begun meanwhile.
   await sender?.executeAll();
   if (heldUp?.id !== id) return;
   prepare();
@@ -1103,8 +1161,10 @@ const executor = startOfflineExecutor({
   onLeadershipChange: (isLeader) => {
     updateSyncStatus({ sharedTab: !isLeader });
     // The tab that has the outbox now finds out for itself.
-    if (!isLeader) noteHeldUp(null);
-    else for (const listener of outboxTakenOver) listener();
+    if (!isLeader) {
+      noteHeldUp(null);
+      finished.forget();
+    } else for (const listener of outboxTakenOver) listener();
   },
 });
 /** A write that was slow to be decided on may show under ones that were queued since. */
@@ -1117,7 +1177,7 @@ readOutboxFirst(executor, () => outboxStorage.open(), {
   restore: restoreTaken,
   shown: () => takenWrites.shown(),
 });
-keepTrying(executor, isSigningOut);
+keepTrying(executor, finished, isSigningOut);
 
 const updateConnection = () => updateSyncStatus({ offline: !onlineDetector.isConnected() });
 updateConnection();
@@ -1134,6 +1194,14 @@ await executor.waitForInit();
 // A tab without the outbox shows what the server has taken too, before anyone can edit the rows
 // from before that.
 if (!executor.isOfflineEnabled) await restoreTaken();
+
+if (user) {
+  // The device reads one thing at a time, and nearly every page needs these first.
+  notesCollection.startSyncImmediate();
+  // Controls must stay hydrated even before the viewer opens: queued captures await this shape. Not
+  // before the page has what it waited for above.
+  noteHistoryCollection.subscribeChanges(() => {}, { includeInitialState: true });
+}
 
 /**
  * Applies the changes `mutate` makes to the collections optimistically and queues them for
@@ -1280,6 +1348,7 @@ export async function resumeOutbox() {
  * copy of the user's data. The page must reload afterwards.
  */
 export async function clearLocalData() {
+  finished.forget();
   // One that cannot be read is still deleted below.
   await executor.clearOutbox().catch(() => {});
   executor.dispose();
@@ -1754,8 +1823,9 @@ export async function waitForNoteWritesSynced(noteId: string) {
   const deadline = Date.now() + 15_000;
   while (
     takenWrites.isWaiting(noteId) ||
-    (await executor.peekOutbox()).some((tx) =>
-      tx.mutations.some((mutation) => String(mutation.key) === noteId),
+    (await executor.peekOutbox()).some(
+      (tx) =>
+        !finished.has(tx.id) && tx.mutations.some((mutation) => String(mutation.key) === noteId),
     )
   ) {
     if (!onlineDetector.isConnected()) throw new Error('Connect to restore the original note.');
