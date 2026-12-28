@@ -29,6 +29,9 @@ paths:
    `lib/localStore.ts`), or a reload just after a change could lose it (ADR 0007), in another tab too.
    So none may write what depends on its own read. Tabs share the record of a taken write: once it is
    stored, change it only through `revise`, which reads and writes apart, under a Web Lock.
+   Take a change that is done out of the outbox only through `finished` (`lib/finishedWrites.ts`), and ask
+   its `clear()` before changing a stored one. On a device whose storage fails, an older one could
+   otherwise stay behind alone, and the next page would send it over the newer one.
 4. IDs are UUIDv7 and are generated **on the client** so notes can be created offline.
 5. Note content is BlockNote JSON (`blocks`). The server derives `searchText` from it on
    write; Markdown only appears at import and export boundaries.

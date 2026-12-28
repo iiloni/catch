@@ -99,7 +99,11 @@ copy of one signs nobody in, and a restore leaves people to sign in again.
 6. Every device syncs again on its own. The admin who started the restore stays signed in
    (if their account is in the backup); everyone else signs in again.
 
-If the server is stopped halfway, the data is as it was before, or all of the backup's. The next
+A server that is stopped, as by an update, waits up to 8 seconds for a backup or restore. After that, or
+when it is killed, a backup leaves no archive, only files in `.tmp/`, and a scheduled one is not made
+again before the next day. One that was only about to start is made at the next start.
+
+If the server is stopped halfway through a restore, the data is as it was before, or all of the backup's. The next
 start or restore removes the temporary database, and the files in `.tmp/` go within hours. After a
 kill, or when the connection to a Postgres on another machine is lost, Postgres can take a minute to
 let go of the tables, and Catch waits for that when it starts. Until then the temporary database counts

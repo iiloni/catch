@@ -276,6 +276,91 @@ test('native image builds use separate runners and caches and merge only after b
   assert.match(workflow, /publish:\n +needs: \[version, android, image\]/);
 });
 
+test('Release repeats downloads from Docker Hub, and never a step that publishes', (t) => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/release.yml', import.meta.url),
+    'utf8',
+  );
+  const repeated = workflow.split('\n').filter((line) => line.includes('retry-docker-hub.sh'));
+  const inspect = './scripts/retry-docker-hub.sh docker buildx inspect --bootstrap release';
+  assert.deepEqual(
+    repeated.map((line) => line.trim()),
+    [
+      inspect,
+      './scripts/retry-docker-hub.sh docker buildx build --platform "$PLATFORM" \\',
+      inspect,
+      inspect,
+    ],
+  );
+  // Each builder is there before the action looks for it, and before the job signs in to push.
+  const order =
+    /Fetch the builder|setup-buildx-action@.*\n(?: +if: .*\n)? +with:\n +name: release\n|login-action@/g;
+  assert.deepEqual(
+    [...workflow.matchAll(order)].map(([match]) => match.split('@')[0]),
+    Array(3).fill(['Fetch the builder', 'setup-buildx-action', 'login-action']).flat(),
+  );
+
+  const root = join(import.meta.dirname, '..');
+  const directory = mkdtempSync(join(tmpdir(), 'catch-base-images-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(
+    join(directory, 'docker'),
+    '#!/bin/sh\necho "$*" >> "$RUNNER_TEMP/calls"\n[ "$2" != "$FAILS" ]\n',
+    {
+      mode: 0o755,
+    },
+  );
+  const step = 'Fetch the builder and the base images';
+  const body = stepBody('release.yml', step, 'run');
+  // Without `--norc`, bash can load a profile that puts the real `docker` first.
+  const run = (FAILS: string) => {
+    rmSync(join(directory, 'base-images'), { recursive: true, force: true });
+    rmSync(join(directory, 'calls'), { force: true });
+    return spawnSync('bash', ['--norc', '-e', '-c', body], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: `${directory}:${process.env.PATH}`,
+        RUNNER_TEMP: directory,
+        PLATFORM: 'linux/arm64',
+        FAILS,
+      },
+      encoding: 'utf8',
+    });
+  };
+  // Without a builder there is no release. Without the base images, the build still gets its turn.
+  assert.equal(run('inspect').status, 1);
+  const unfetched = run('build');
+  assert.equal(unfetched.status, 0, unfetched.stderr);
+  assert.match(unfetched.stdout, /^::warning::The base images are not here yet/m);
+  const result = run('');
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /::warning::/);
+  const calls = readFileSync(join(directory, 'calls'), 'utf8').trim().split('\n');
+  assert.equal(calls.length, 3);
+  assert.match(calls[2], /--platform linux\/arm64 --output type=cacheonly \S+\/base-images$/);
+  assert.doesNotMatch(calls.join('\n'), /push|--tag|cache-to/);
+
+  // Whatever the Dockerfile builds on and doesn't build itself has to be fetched.
+  const stages = new Set<string>();
+  const images: string[] = [];
+  const dockerfile = readFileSync(join(root, 'Dockerfile'), 'utf8');
+  for (const [, image, name] of dockerfile.matchAll(
+    /^(?:FROM (?:--\S+ )*|COPY .*--from=)(\S+)(?: AS (\S+))?/gm,
+  )) {
+    if (!stages.has(image)) images.push(image);
+    if (name) stages.add(name);
+  }
+  assert.ok(images.length >= 2);
+  assert.deepEqual(readFileSync(join(directory, 'base-images/Dockerfile'), 'utf8').split('\n'), [
+    dockerfile.split('\n')[0],
+    'FROM scratch',
+    ...images.map((image) => `COPY --from=${image} /etc/os-release /${image}/`),
+    '',
+  ]);
+  assert.match(dockerfile, /^# syntax=docker\/dockerfile:/);
+});
+
 test('image manifest combines both digests, returns its digest and refuses incomplete builds', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'catch-image-merge-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
