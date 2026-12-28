@@ -245,6 +245,9 @@ function EditorSurface({
   const color = useNoteColor(note);
   const hasTags = useResolvedNoteTags(note.id).length > 0;
   const [isPresent, safeToRemove] = usePresence();
+  // A new function each time the page is drawn while the note closes, which must not start it over.
+  const finishExit = useRef(safeToRemove);
+  finishExit.current = safeToRemove;
   const [, rerender] = useState(0);
   const { state, save, flush, cancel } = useNoteAutosave(note.id);
   // The back button, Escape and an outside click can all fire for one close.
@@ -620,7 +623,7 @@ function EditorSurface({
         cancelStart();
         leavingPanes.delete(finish);
         progress.set(0);
-        safeToRemove();
+        finishExit.current?.();
       };
       // Replaced by another note: its text fades out while the new note fades in on top.
       if (leadSurface !== self) {
@@ -695,7 +698,7 @@ function EditorSurface({
           showCard(note.id);
           // A pane folded away into full screen leaves no pane behind.
           if (leadSurface === self) paneReveal.jump(0);
-          safeToRemove();
+          finishExit.current?.();
         });
       });
     });
@@ -705,7 +708,7 @@ function EditorSurface({
       window.clearTimeout(landing);
       document.removeEventListener('scroll', follow, SCROLL_OPTIONS);
     };
-  }, [isPresent, flush, note.id, progress, dragY, fade, textFade, layoutTick, self, safeToRemove]);
+  }, [isPresent, flush, note.id, progress, dragY, fade, textFade, layoutTick, self]);
 
   // A pane is part of the layout, not a sheet over it, so it does not swipe away.
   const scrollRef = useSwipeToDismiss({

@@ -151,3 +151,50 @@ test('a closing note follows its card when the page scrolls under it', async ({ 
   expect(Math.abs(landed.top - landed.cardTop)).toBeLessThan(4);
   await expect(note).toBeVisible();
 });
+
+test('a closing note lands in one go when the page is drawn again meanwhile', async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 600 });
+  await signUp(page);
+  await seedNotes(page, [{ title: 'Landed once', body: 'Text' }]);
+  const note = card(page, 'Landed once');
+  await note.getByRole('button', { name: 'Open note' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Edit note' });
+  await expect(dialog.getByRole('textbox')).toBeVisible();
+
+  // The time the surface spends shrinking, as its animation counts it: a frame that a slow
+  // machine holds up moves it on by 40 ms at most.
+  const landing = dialog.evaluate(
+    (surface) =>
+      new Promise<{ drawnAgainAt: number; total: number }>((resolve, reject) => {
+        const full = surface.getBoundingClientRect().height;
+        let total = 0;
+        let drawnAgainAt = 0;
+        let last: number | undefined;
+        const timeout = setTimeout(
+          () => reject(new Error('The editor did not finish closing')),
+          10_000,
+        );
+        function capture(now: number) {
+          if (!surface.isConnected) {
+            clearTimeout(timeout);
+            return resolve({ drawnAgainAt, total });
+          }
+          if (last !== undefined) total += Math.min(now - last, 40);
+          if (last !== undefined || surface.getBoundingClientRect().height < full - 1) last = now;
+          // Opening the quick note draws the whole page again, as a change that syncs can.
+          if (!drawnAgainAt && total > 200) {
+            drawnAgainAt = total;
+            document.querySelector<HTMLElement>('[aria-label="New note"]')?.click();
+          }
+          requestAnimationFrame(capture);
+        }
+        requestAnimationFrame(capture);
+      }),
+  );
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  const { drawnAgainAt, total } = await landing;
+  await expect(page.getByRole('region', { name: 'New note', exact: true })).toBeVisible();
+  // It takes 500 ms, and as long again from where it was if it starts over.
+  expect(drawnAgainAt).toBeGreaterThan(200);
+  expect(total).toBeLessThan(620);
+});

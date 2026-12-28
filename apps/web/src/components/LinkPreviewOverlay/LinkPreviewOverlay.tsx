@@ -74,6 +74,9 @@ function hiddenOffset(panel: HTMLElement, y: number) {
 
 function OverlayPanel({ note, fromEditor }: { note: Note; fromEditor: boolean }) {
   const [isPresent, safeToRemove] = usePresence();
+  // A new function each time the page is drawn while this closes, which must not start it over.
+  const finishExit = useRef(safeToRemove);
+  finishExit.current = safeToRemove;
   const links = useNoteLinks(note);
   const files = useNoteAttachments(note.id);
   const pane = useNotePane();
@@ -119,8 +122,10 @@ function OverlayPanel({ note, fromEditor }: { note: Note; fromEditor: boolean })
       hiddenAbove.current = panel.getBoundingClientRect().bottom - y.get() + 8;
     }
     const target = exitDirection.current < 0 ? -hiddenAbove.current : hidden.current;
-    void animate(y, target, { ...springs.pane, visualDuration: 0.35 }).then(safeToRemove);
-  }, [isPresent, y, safeToRemove]);
+    void animate(y, target, { ...springs.pane, visualDuration: 0.35 }).then(() =>
+      finishExit.current?.(),
+    );
+  }, [isPresent, y]);
 
   useEffect(() => {
     if (!panel || !isPresent) return;
