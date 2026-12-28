@@ -44,6 +44,7 @@ A failed download from Docker Hub is tried again up to three times, after 10, 20
 in both `ci.yml` and `e2e.yml`. [The script](../scripts/retry-docker-hub.sh) goes by the error the
 command ended with, so a broken `Dockerfile`, a failed install or a server that doesn't start
 still fails at once, and no test is ever repeated. Each repeat leaves a warning on the run.
+`release.yml` does the same, but only for the steps that fetch images ahead of its builds.
 
 See [What gets merged](#what-gets-merged) for reuse after approval and squash
 merges. [Releases](releases.md) require full CI on the exact tagged commit, or a full PR run

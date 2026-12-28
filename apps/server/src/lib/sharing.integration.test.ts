@@ -8,6 +8,7 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppEnv } from '../context';
 import type { Db } from '../db/client';
+import { connect } from '../db/connect';
 import { migrationsFolder } from '../db/migrations';
 import * as schema from '../db/schema';
 import { attachmentRoutes } from '../routes/attachments';
@@ -46,7 +47,7 @@ describe.skipIf(!serverUrl)('shared note transaction ordering', () => {
     await admin.unsafe(`CREATE DATABASE "${name}"`);
     const url = new URL(serverUrl);
     url.pathname = `/${name}`;
-    connection = postgres(url.toString(), { max: 5, fetch_types: false, onnotice: () => {} });
+    connection = connect(url.toString(), { max: 5, onnotice: () => {} });
     database = drizzle(connection, { schema, casing: 'snake_case' });
     fixture.db = database;
     await migrate(database, { migrationsFolder });

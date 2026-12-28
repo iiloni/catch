@@ -13,6 +13,7 @@ import {
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
 import { checkCompatibility, onServerBack } from './compatibility';
+import { finishedWrites } from './finishedWrites';
 import {
   isPast,
   type LogPosition,
@@ -37,7 +38,7 @@ export type LocalDatabase = {
 };
 
 const databaseName = (userId: string) => `catch-${userId}`;
-const outboxName = (userId: string) => `catch-outbox-${userId}`;
+export const outboxName = (userId: string) => `catch-outbox-${userId}`;
 
 /**
  * Opens the user's database, or returns null when this device cannot keep one. `onUnread` is called
@@ -80,6 +81,11 @@ export function createOutboxStorage(
 type OutboxStorage = StorageAdapter & {
   /** Rejects when the store cannot be opened. */
   open: () => Promise<void>;
+  /**
+   * Takes a queued write out and puts it back, both or neither, so it is never missing. Rejects when
+   * the device can do neither.
+   */
+  rehearseRemoval: (id: string) => Promise<void>;
   /** The writes the server has taken, kept in the same store. Null where nothing is. */
   taken: TakenStore | null;
 };
@@ -208,7 +214,26 @@ class IndexedDBOutbox extends IndexedDBAdapter {
 
   override async delete(key: string) {
     if (key.startsWith(QUEUED)) this.gone.add(key);
-    await super.delete(key);
+    // The library's own would say that it went well when the store cannot be opened.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const store = await this['getStore']('readwrite');
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    await this['waitForWrite'](store, () => store.delete(key));
+  }
+
+  async rehearseRemoval(id: string) {
+    this.refuseWhileSigningOut();
+    const key = QUEUED + id;
+    const value = await this.get(key);
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    const store = await this['getStore']('readwrite');
+    // One that has left meanwhile must not come back.
+    if (value === null || this.gone.has(key)) return commitNow(store);
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    await this['waitForWrite'](store, () => {
+      store.delete(key);
+      store.put(value, key);
+    });
   }
 
   readonly taken: TakenStore = {
@@ -296,11 +321,13 @@ export function deleteOutbox(userId: string) {
 }
 
 /**
- * The ids of the writes in an account's outbox, read from its store without starting it: for
- * an account this page has not opened, or whose outbox another tab keeps. Rejects when the
- * store cannot be read, which is not the same as having nothing in it.
+ * The ids of the writes in an account's outbox that are not sent, read from its store without
+ * starting it: for an account this page has not opened, or whose outbox another tab keeps. Rejects
+ * when the store cannot be read, which is not the same as having nothing in it.
  */
-export function queuedWriteIds(userId: string): Promise<string[]> {
+export async function queuedWriteIds(userId: string): Promise<string[]> {
+  // Before the outbox is read, or one that leaves it in between would count.
+  const finished = await finishedWrites(outboxName(userId));
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(outboxName(userId));
     let missing = false;
@@ -323,7 +350,8 @@ export function queuedWriteIds(userId: string): Promise<string[]> {
               .map(String)
               // Not those the server has taken.
               .filter((key) => key.startsWith(QUEUED))
-              .map((key) => key.slice(QUEUED.length)),
+              .map((key) => key.slice(QUEUED.length))
+              .filter((id) => !finished.has(id)),
           );
         keys.onerror = () => reject(keys.error);
       } catch (error) {
@@ -355,6 +383,7 @@ async function removeBrowserDatabase(name: string) {
 
 class MemoryStorage implements OutboxStorage {
   open = async () => {};
+  rehearseRemoval = async () => {};
   readonly taken = null;
   private readonly entries = new Map<string, string>();
   get = async (key: string) => this.entries.get(key) ?? null;
