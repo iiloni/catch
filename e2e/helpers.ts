@@ -302,6 +302,44 @@ export async function settledBox(locator: Locator) {
 }
 
 /**
+ * Records every fade that starts on elements matching `selector` from now on, and returns a
+ * function that reads them. A fade is over in a fraction of a second, so on a busy machine a test
+ * that samples opacity can look too late, or no frame may be drawn halfway. What was started, and
+ * whether it ran to its end, can be asked at any time.
+ */
+export async function recordFades(page: Page, selector: string) {
+  const recorded = await page.evaluateHandle((selector) => {
+    const fades: { from: number; to: number; duration: number; finished: boolean }[] = [];
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args);
+      const { effect } = animation;
+      if (this.matches(selector) && effect instanceof KeyframeEffect) {
+        const steps = effect.getKeyframes().flatMap(({ opacity }) => opacity ?? []);
+        if (steps.length) {
+          const fade = {
+            from: Number(steps[0]),
+            to: Number(steps.at(-1)),
+            duration: Number(effect.getTiming().duration),
+            finished: false,
+          };
+          fades.push(fade);
+          animation.finished.then(
+            () => {
+              fade.finished = true;
+            },
+            () => {},
+          );
+        }
+      }
+      return animation;
+    };
+    return fades;
+  }, selector);
+  return () => recorded.jsonValue();
+}
+
+/**
  * Clicks an editor block's text and moves the caret to its end, returning once the editor has
  * taken that caret. When a click focuses the editor, ProseMirror settles its selection about
  * 20 ms later (see `clickFocus.ts`), and on a busy machine it can still hold the clicked
