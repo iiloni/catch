@@ -428,6 +428,18 @@ export async function selectTextOf(element: Locator) {
 }
 
 /**
+ * Drops the selection in a focused editor, as undo can bring one back, leaving the caret where it
+ * started. Returns once the editor has taken that caret: an ArrowLeft that lands between the two
+ * timers `selectAll` describes is undone too, and the selection and its toolbar would stay.
+ */
+export async function dropSelection(editor: Locator) {
+  await expect(async () => {
+    await editor.page().keyboard.press('ArrowLeft');
+    expect((await editorText(editor))?.selected).toBe('');
+  }).toPass();
+}
+
+/**
  * Holds a touch on a card until it is selected (and picked up), then lifts it. Returns once
  * the page takes clicks again. Lifting sends a click of its own a moment later, which the app
  * swallows, and dnd-kit stops every click until a timer at least 50 ms after the lift, later
