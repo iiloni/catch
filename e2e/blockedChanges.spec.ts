@@ -48,6 +48,19 @@ const allSent = (page: Page) =>
 /** Has the outbox try again now, as returning to the app does, rather than after its wait. */
 const retry = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('online')));
 
+/**
+ * How many tries of the change first in line have failed. One that is asked for while another is under
+ * way comes to nothing, and a refused one ends only once the device has asked whether the server is there.
+ */
+const failedTries = (page: Page) =>
+  page.evaluate(async () => {
+    const { createOutboxStorage } = await import('/src/lib/localStore.ts');
+    const { getSignedInUser } = await import('/src/lib/auth.ts');
+    const outbox = createOutboxStorage(getSignedInUser().id);
+    const writes = await Promise.all((await outbox.keys()).map((key) => outbox.get(key)));
+    return Math.max(0, ...writes.map((write) => JSON.parse(write ?? '{}').retryCount ?? 0));
+  });
+
 const unsaved = (page: Page) => page.getByText('A change could not be saved');
 const blocked = (page: Page) => page.getByRole('button', { name: /^Blocked/ });
 const details = (page: Page) => page.getByRole('dialog', { name: 'Blocked change' });
@@ -138,6 +151,7 @@ test('a change that a proxy refuses is kept, and sent once it lets it through', 
   await retitle(page, 'Bake bread', 'Bake rye');
   for (let count = 1; count <= proxyAnswers.length; count += 1) {
     await expect.poll(() => answered).toBeGreaterThanOrEqual(count);
+    await expect.poll(() => failedTries(page)).toBeGreaterThanOrEqual(count);
     await expect(card(page, 'Bake rye')).toBeVisible();
     expect(await pending(page)).toBe(1);
     await retry(page);
