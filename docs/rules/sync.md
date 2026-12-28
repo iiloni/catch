@@ -88,12 +88,18 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
   next change, which it also does when the device cannot store how a try went (`keepTrying`). A return
   must not lead to `tryAgainSoon` or to `offline: false`: listen with `onConnection`
   (`lib/localStore.ts`) for those. `e2e/serverReturn.spec.ts` checks it.
+- Only a request that the server recognises by its operation id may be given up while it waits for an
+  answer (`lib/unanswered.ts`, ADR 0007): the late copy of any other undoes a newer change. Before you
+  pass `signalFor` to one more, show in `replays.integration.test.ts` that its late copy changes nothing.
 - Every tab streams and saves rows by itself. `saveInOrder` (`localStore.ts`) keeps the saved rows
   those of the offset saved with them, which the taken writes rely on (ADR 0007). It marks that offset
   (`gapless`); one without a valid mark is not resumed from but downloaded anew. It needs every
   collection to sync eagerly and to fetch through `shapeLogs.fetchFor`, which also sees when Electric's
   client reads a log from its start again by itself. An upgrade of `@electric-sql/client` or
   `@tanstack/electric-db-collection` must pass the tests for that in `lib/shapeLog.test.ts`.
+- "Syncing…" goes by what each stream asks (`lib/catchUp.ts`, `docs/code/shell.md`), so a shape's
+  requests must go through `shapeFetch`. A change to how a stream comes back after a pause or a lost
+  connection changes what it shows.
 - A request that sets other fields than the mutation's `changes` needs a case in `sentFields`
   (`collections.ts`).
 - Collections open the signed-in user's local database when the module loads (top-level

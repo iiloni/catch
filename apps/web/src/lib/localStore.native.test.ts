@@ -251,7 +251,7 @@ describe('the Android app’s database', () => {
   it('is deleted when its account signs out, and is new after signing in again', async () => {
     const page = await openNotes('ada');
     await page.save('0_inf', { a: 'A' }, true);
-    await page.local.destroy();
+    await page.local.destroy(async () => true);
     expect(device.files.size).toBe(0);
     device.opened = 0;
     await store.deleteLocalDatabase('ada');

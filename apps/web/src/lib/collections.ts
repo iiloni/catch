@@ -11,6 +11,7 @@ import {
   createTagSchema,
   createVaultNoteSchema,
   type HistoryCapture,
+  type HistoryVersion,
   historyArchiveSchema,
   historyCaptureResultSchema,
   historyListSchema,
@@ -88,6 +89,7 @@ import {
   ownAnswer,
   withoutGone,
 } from './blockedWrites';
+import { catchUp } from './catchUp';
 import {
   CompatibilityError,
   isServerThere,
@@ -106,8 +108,10 @@ import {
   cacheHistoryVersion,
   deleteHistoryStorage,
   getHistoryRecord,
+  historyRecordsForNote,
   markHistoryRejected,
   markHistoryUploaded,
+  type StoredHistory,
   storeHistoryRecord,
 } from './historyStorage';
 import {
@@ -139,7 +143,12 @@ import { type LogPosition, logPositionSchema, ShapeLogs } from './shapeLog';
 import { MAX_WAIT_MS, retryingShape, tryAgainSoon } from './shapeRetry';
 import { createSharedNotesView } from './sharedNotesView';
 import { clearIncomingShares } from './shareInbox';
-import { isLeaving, isSigningOut as isSigningOutNow, signOutSettled } from './signOutLock';
+import {
+  type GoesOn,
+  isLeaving,
+  isSigningOut as isSigningOutNow,
+  signOutSettled,
+} from './signOutLock';
 import { watchPreferences } from './storage';
 import {
   addPendingWrite,
@@ -152,6 +161,7 @@ import {
   useAwaitingSync,
 } from './syncStatus';
 import { type TakenMutation, type TakenStore, TakenWrites } from './takenWrites';
+import { type SignalFor, UnansweredError, unlessUnanswered } from './unanswered';
 import { forgetVault } from './vaultKeyStore';
 import { type WidgetImageSource, widgetImageSources } from './widgetImages';
 import { widgetSnapshot } from './widgetSnapshot';
@@ -208,14 +218,18 @@ function persisted<TOptions extends object>(options: TOptions, schemaVersion: nu
 }
 
 /** How a collection's shape is read from the server. */
-const streamOf = (id: string) => ({
-  url: `${getServerUrl()}/api/shapes/${id}`,
-  fetchClient: shapeLogs.fetchFor(id, retryingShape(shapeFetch)),
-  // For the answers its client still retries by itself, which say when to come back.
-  backoffOptions: { ...BackoffDefaults, maxDelay: MAX_WAIT_MS },
-  headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
-  columnMapper: snakeCamelMapper(),
-});
+const streamOf = (id: string) => {
+  // Only the notes are read on every page, the others once something needs them.
+  if (user) catchUp.watch(id, shapeLogs.of(id), id === 'notes');
+  return {
+    url: `${getServerUrl()}/api/shapes/${id}`,
+    fetchClient: shapeLogs.fetchFor(id, retryingShape(shapeFetch)),
+    // For the answers its client still retries by itself, which say when to come back.
+    backoffOptions: { ...BackoffDefaults, maxDelay: MAX_WAIT_MS },
+    headers: { Authorization: () => `Bearer ${getAuthToken() ?? ''}` },
+    columnMapper: snakeCamelMapper(),
+  };
+};
 
 /**
  * All of the signed-in user's notes, synced from Postgres through Electric. Change them
@@ -597,10 +611,14 @@ async function pushWrites({
     // also during a retry after only the first requests reached the server.
     for (const [index, { mutations, request }] of requests.entries()) {
       left = requests.slice(index).flatMap((each) => each.mutations);
-      if (isQueued) hasSent = watchWritesSent();
+      const wasAway = watchWritesSent();
+      if (isQueued) hasSent = wasAway;
       const collection = writableOf(mutations[0]?.collection.id);
       const sentAt = await placeOf(collection);
-      const sending = request();
+      // What was sent directly is undone when it fails, so it is waited for.
+      const sending = isQueued
+        ? unlessUnanswered(transaction.id, wasAway, giveUp, request)
+        : request();
       const answer = sending && ownAnswer(await sending);
       for (const { globalKey } of mutations) accepted.add(globalKey);
       const applied = appliedSchema.safeParse(answer).data;
@@ -798,13 +816,13 @@ function requestsFor(
     .filter((mutation) => !batched.has(mutation) && !implied.includes(mutation))
     .map((mutation) => ({
       mutations: [mutation],
-      request: () => send(mutation, transaction),
+      request: (signalFor?: SignalFor) => send(mutation, transaction, signalFor),
     }));
   for (let start = 0; start < batched.size; start += MAX_NOTES_PER_REQUEST) {
     const chunk = newNotes.slice(start, start + MAX_NOTES_PER_REQUEST);
     requests.splice(start / MAX_NOTES_PER_REQUEST, 0, {
       mutations: chunk,
-      request: () =>
+      request: (_?: SignalFor) =>
         api.createNotes({
           notes: chunk.map((mutation) => createNoteSchema.parse(mutation.modified)),
         }),
@@ -833,6 +851,7 @@ function noteTagsRequest(mutation: PendingMutation) {
 function send(
   mutation: PendingMutation,
   transaction: { idempotencyKey: string; metadata: unknown },
+  signalFor?: SignalFor,
 ): Promise<TxidResponse> | null {
   const key = String(mutation.key);
   const metadata = z
@@ -858,8 +877,12 @@ function send(
         const changes = updateNoteSchema.parse(mutation.changes);
         // Saving unchanged content leaves only `updatedAt`, which the server owns. Such a
         // write changes no synced column, so Electric would never stream its txid back.
-        if (Object.keys(changes).length === 0) return null;
-        return api.updateNote(key, { ...changes, history });
+        const fields = Object.keys(changes);
+        if (fields.length === 0) return null;
+        const body = { ...changes, history };
+        // With anything else beside it, it is waited for like every other change.
+        const isText = fields.every((field) => field === 'content');
+        return isText ? api.updateNote(key, body, signalFor) : api.updateNote(key, body);
       }
       case 'delete':
         return api.deleteNote(key);
@@ -930,10 +953,11 @@ function send(
         });
       case 'update':
         // A note is sealed whole, so the latest `data` is the whole change.
-        return api.updateVaultNote(key, {
-          ...updateVaultNoteSchema.parse(mutation.modified),
-          history,
-        });
+        return api.updateVaultNote(
+          key,
+          { ...updateVaultNoteSchema.parse(mutation.modified), history },
+          signalFor,
+        );
       case 'delete':
         return api.deleteVaultNote(key);
     }
@@ -959,6 +983,8 @@ async function sendAttachment(body: ReturnType<typeof createAttachmentSchema.par
 function classifyWriteError(error: unknown, quiet: boolean): Error {
   // A protocol mismatch must never become a permanent rejection that discards local edits.
   if (error instanceof CompatibilityError) return new Error(error.message);
+  // The server answers other requests, so this says neither that it is away nor that it refused.
+  if (error instanceof UnansweredError) return new Error('No answer');
   if (error instanceof NonRetriableError) return reject(error.message, quiet);
   if (error instanceof z.ZodError) return reject('Invalid change', quiet);
   // A page in place of the answer, such as a firewall's or a sign-in's, though it says it went well.
@@ -1014,6 +1040,15 @@ async function tryOnceMore() {
   if (isSigningOut() || queuedWrites(executor)[0]?.id !== trying?.id) return;
   sender?.resetRetryDelays();
   await sender?.executeAll();
+}
+
+/** Calls off the request that the outbox waits for, and has it sent again. */
+function giveUp(abort: () => void) {
+  // One that is discarded would be dropped in place of its next try, though this one may get through.
+  if (isSigningOut() || isDiscardNext()) return;
+  // First, since it waits for the try that this ends. The outbox's own wait can be a minute long.
+  tryOnceMore().catch(() => {});
+  abort();
 }
 
 type QueuedWrite = { id: string; mutations: PendingMutation[]; metadata?: Record<string, unknown> };
@@ -1490,21 +1525,30 @@ export async function resumeOutbox() {
 
 /**
  * Signs out of this device: forgets writes that have not synced and deletes the device's
- * copy of the user's data. The page must reload afterwards.
+ * copy of the user's data. Stops once the sign-out no longer `goesOn`. The page must reload
+ * afterwards.
  */
-export async function clearLocalData() {
-  finished.forget();
-  // One that cannot be read is still deleted below.
-  await executor.clearOutbox().catch(() => {});
-  executor.dispose();
-  await clearAttachmentFiles();
-  if (user) await clearIncomingShares(user.id);
-  if (user) await forgetVault(user.id);
-  if (user) await deleteHistoryStorage(user.id);
+export async function clearLocalData(goesOn: GoesOn) {
+  const steps = [
+    () => finished.forget(),
+    // One that cannot be read is still deleted below.
+    () => executor.clearOutbox().catch(() => {}),
+    () => executor.dispose(),
+    clearAttachmentFiles,
+    () => user && clearIncomingShares(user.id),
+    () => user && forgetVault(user.id),
+    () => user && deleteHistoryStorage(user.id),
+  ];
+  for (const step of steps) {
+    if (!(await goesOn())) return;
+    await step();
+  }
+  if (!(await goesOn())) return;
   try {
-    await database?.destroy();
+    await database?.destroy(goesOn);
   } finally {
-    if (user) deleteOutbox(user.id);
+    // Closing the database can take a while. The outbox by now may be the one of a new session.
+    if (user && (await goesOn())) deleteOutbox(user.id);
   }
 }
 
@@ -1897,16 +1941,20 @@ function historyErrorCode(error: unknown) {
 }
 /**
  * The version the server has with this one's content. One it kept from a sealed note is known by
- * its ciphertext instead, so there how it reads has to do.
+ * its ciphertext instead, so there how it reads has to do. Without one, whether the server can have
+ * had it and let it go since: it keeps the newest versions only.
  */
-async function versionWithContentOf(capture: HistoryCapture) {
+async function lookUpContentOf(
+  capture: HistoryCapture,
+): Promise<{ known: HistoryVersion | null; mayHaveExpired: boolean }> {
   let cursor: number | undefined;
+  let oldest: HistoryVersion | undefined;
   do {
     const answer = historyListSchema.safeParse(await api.history(capture.noteId, cursor));
     // A sign-in page or a gateway answered in the server's place.
     if (!answer.success) throw new BlockedError();
     const list = answer.data;
-    if (list.summary.epoch !== capture.epoch) return null;
+    if (list.summary.epoch !== capture.epoch) return { known: null, mayHaveExpired: false };
     const same = list.versions.find(
       (version) =>
         version.contentKey === capture.contentKey ||
@@ -1914,39 +1962,81 @@ async function versionWithContentOf(capture: HistoryCapture) {
           version.readingKey !== null &&
           version.readingKey === capture.readingKey),
     );
-    if (same) return same;
+    if (same) return { known: same, mayHaveExpired: false };
+    oldest = list.versions.at(-1) ?? oldest;
     cursor = list.nextCursor ?? undefined;
   } while (cursor);
-  return null;
+  const mayHaveExpired = !!oldest && oldest.sequence > 1 && capture.capturedAt < oldest.receivedAt;
+  return { known: null, mayHaveExpired };
 }
+/**
+ * Sends a version after the ones its tab made of the note before it. The server passes over one that
+ * comes after a newer one of the same tab, and a tab without the outbox leaves those that it could
+ * not send to the tab that has it. One that the server, or something in front of it, turns down does
+ * not hold up the others: it stays on the device, and is still saved if it gets through later.
+ */
 async function sendHistoryCapture(id: string): Promise<TxidResponse> {
-  let record = await getHistoryRecord(id);
-  if (!record?.capture || record.rejected) return { txid: null };
-  try {
-    let result: Awaited<ReturnType<typeof api.captureHistory>>;
-    // Sent this late, a text the server already has would be listed again, as the newest.
-    const known = record.recovered ? await versionWithContentOf(record.capture) : null;
+  const record = await getHistoryRecord(id);
+  if (!isUnsent(record)) return { txid: null };
+  const { originId } = record.capture;
+  const earlier = (await historyRecordsForNote(record.noteId))
+    .filter(isUnsent)
+    .filter((other) => other.capture.originId === originId && other.id < id)
+    .sort((a, b) => (a.id < b.id ? -1 : 1));
+  for (const other of earlier)
     try {
-      result = known
-        ? { txid: null, versionId: known.id, version: known }
-        : await api.captureHistory(record.noteId, record.capture);
+      await uploadHistoryCapture(other, true);
     } catch (error) {
-      if (historyErrorCode(error) !== 'HISTORY_PARENT_MISSING' || !record.fallback) throw error;
-      record = { ...record, capture: record.fallback };
-      await storeHistoryRecord(record);
-      result = await api.captureHistory(record.noteId, record.capture!);
+      const classified = classifyWriteError(error, true);
+      // Behind a hotel's sign-in page none gets through, and they are to go in order after it.
+      const isTurnedDown =
+        classified instanceof NonRetriableError ||
+        (classified instanceof BlockedError && (await isServerThere()));
+      if (!isTurnedDown) throw error;
     }
-    const parsed = historyCaptureResultSchema.parse(ownAnswer(result));
-    if (parsed.version && parsed.version.id !== id) {
-      const archive = historyArchiveSchema.parse(
-        await api.historyVersion(record.noteId, parsed.version.id),
-      );
-      for (const version of archive.versions) await cacheHistoryVersion(version);
+  return uploadHistoryCapture(record, record.recovered);
+}
+type UnsentHistory = StoredHistory & { capture: HistoryCapture };
+const isUnsent = (record: StoredHistory | null): record is UnsentHistory =>
+  !!record?.capture && record.pending && !record.rejected;
+
+/** `isLate` for one that is sent well after it was made. */
+async function uploadHistoryCapture(record: UnsentHistory, isLate = false): Promise<TxidResponse> {
+  const { id, noteId, fallback } = record;
+  let { capture } = record;
+  const post = async (originId: string) => {
+    try {
+      return ownAnswer(await api.captureHistory(noteId, { ...capture, originId }));
+    } catch (error) {
+      if (historyErrorCode(error) !== 'HISTORY_PARENT_MISSING' || !fallback) throw error;
+      capture = fallback;
+      await storeHistoryRecord({ ...record, capture });
+      return ownAnswer(await api.captureHistory(noteId, { ...capture, originId }));
     }
-    if (parsed.version)
-      for (const listener of historyUploaded) listener(record.noteId, id, parsed.version);
-    await markHistoryUploaded(id, parsed.version);
-    return { txid: parsed.txid };
+  };
+  const asKnown = (known: HistoryVersion) => ({ txid: null, versionId: known.id, version: known });
+  try {
+    // Sent this late, a text the server already has would be listed again, as the newest.
+    const known = isLate ? (await lookUpContentOf(capture)).known : null;
+    let result = historyCaptureResultSchema.parse(
+      known ? asKnown(known) : await post(capture.originId),
+    );
+    if (!result.version) {
+      // The server has it from an earlier try, or passed over it for a newer one of the same tab. It
+      // does not say which. Under an origin of its own, there is no newer one, and it is saved once.
+      const { known: saved, mayHaveExpired } = await lookUpContentOf(capture);
+      if (saved) result = asKnown(saved);
+      // One that expired must not come back as the newest. The list still shows this device's own.
+      else if (!mayHaveExpired) result = historyCaptureResultSchema.parse(await post(id));
+    }
+    const { version } = result;
+    if (version && version.id !== id) {
+      const archive = historyArchiveSchema.parse(await api.historyVersion(noteId, version.id));
+      for (const each of archive.versions) await cacheHistoryVersion(each);
+    }
+    if (version) for (const listener of historyUploaded) listener(noteId, id, version);
+    await markHistoryUploaded(id, version);
+    return { txid: result.txid };
   } catch (error) {
     if (
       error instanceof ApiError &&

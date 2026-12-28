@@ -3,6 +3,7 @@ import { API_PROTOCOL_HEADER } from '@catch/shared';
 import { createAuthClient } from 'better-auth/react';
 import { z } from 'zod';
 import { getServerUrl } from './serverUrl';
+import { afterSignOut } from './signOutLock';
 
 // The session in use, kept under the keys it had before a device could hold several.
 const TOKEN_KEY = 'catch-auth-token';
@@ -414,7 +415,7 @@ export const authClient = createAuthClient({
       /\/get-session(\?|$)/.test(String(request.url))
         ? new Response(null, { status: PROXY_SIGN_IN })
         : response,
-    onSuccess: (context) => {
+    onSuccess: async (context) => {
       const token = context.response.headers.get('set-auth-token');
       const url = String(context.request.url);
       if (/\/(sign-in|sign-up)\//.test(url)) {
@@ -424,12 +425,14 @@ export const authClient = createAuthClient({
         // outbox are still that account's, and must not send with the new one's token.
         const user = userOf(context.data);
         if (user) {
-          // Signed out here before: from now on the answers of its new session count.
-          localStorage.removeItem(removedKey(user.id));
-          saveAccount({ user, token }, true);
-          // The load that follows is this tab's, as the account that just signed in.
-          sessionStorage.setItem(sessionKey(TAB_KEY), user.id);
-          pageUserId ??= user.id;
+          await afterSignOut(user.id, () => {
+            // Signed out here before: from now on the answers of its new session count.
+            localStorage.removeItem(removedKey(user.id));
+            saveAccount({ user, token }, true);
+            // The load that follows is this tab's, as the account that just signed in.
+            sessionStorage.setItem(sessionKey(TAB_KEY), user.id);
+            pageUserId ??= user.id;
+          });
         } else {
           // Kept in the list first, since the keys below are about to name someone else.
           writeAccounts(getAccounts());

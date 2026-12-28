@@ -3,6 +3,7 @@ import {
   type HistoryCapture,
   type HistoryState,
   historyArchiveSchema,
+  historyCaptureResultSchema,
   historyListSchema,
   historyRestoreContextSchema,
   historyRestoreResultSchema,
@@ -342,6 +343,52 @@ test('retained deltas reconstruct exactly, expired captures cannot return, and c
       await (await request.get(`/api/note-history/${noteId}/restore-context`, { headers })).json(),
     ).note?.content,
   ).toEqual(context.note?.content);
+});
+
+test('a version that comes after a newer one of its tab is saved under an origin of its own, once', {
+  tag: '@api',
+}, async ({ request }) => {
+  const headers = await account(request);
+  const noteId = await newNote(request, headers, state('First words').content);
+  const { summary } = await list(request, headers, noteId);
+  const originId = id();
+  const capture = (text: string) => {
+    const encoded = encodeHistory(state(text));
+    return {
+      id: id(),
+      noteId,
+      epoch: summary.epoch,
+      kind: 'note',
+      originId,
+      capturedAt: new Date(),
+      reason: 'edit',
+      representation: 'snapshot',
+      parentId: null,
+      depth: 0,
+      contentKey: digest(canonicalHistory(state(text))),
+      payloadKey: digest(encoded.data),
+      sourceKey: null,
+      format: 1,
+      data: Buffer.from(encoded.data).toString('base64'),
+    };
+  };
+  const send = async (data: object) => {
+    const response = await request.post(`/api/note-history/${noteId}/captures`, { headers, data });
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return historyCaptureResultSchema.parse(await response.json()).version?.id ?? null;
+  };
+  const late = capture('Late words');
+  const newer = capture('Newer words');
+  expect(await send(newer)).toBe(newer.id);
+  expect(await send(late)).toBeNull();
+  const own = { ...late, originId: late.id };
+  expect(await send(own)).toBe(late.id);
+  expect(await send(own)).toBeNull();
+  expect((await list(request, headers, noteId)).versions.map((version) => version.id)).toEqual([
+    late.id,
+    newer.id,
+    expect.any(String),
+  ]);
 });
 
 test('closing offline preserves history across an immediate reload', async ({ page }) => {
@@ -707,6 +754,64 @@ test('a phone reads versions from the dock, leaves by a pull and after clearing'
   await expect(history).toContainText('0 saved versions');
 });
 
+for (const motion of ['full', 'reduced'] as const) {
+  test(`history takes taps when reopened at any moment of its closing (${motion} motion)`, async ({
+    page,
+  }) => {
+    if (motion === 'reduced') await page.emulateMedia({ reducedMotion: 'reduce' });
+    await signUp(page);
+    await seedNotes(page, ['Reopened history']);
+    const dialog = await openNote(page, 'Reopened history');
+    const entry = dialog.getByRole('button', { name: 'Version history', exact: true });
+    await entry.click();
+    const history = page.getByRole('region', { name: 'Version history' });
+    // Reduced motion ends at once, so it has no moments on the way.
+    const moments = motion === 'full' ? [0.9, 0.5, 0.05, 'ended'] : ['ended'];
+    for (const moment of moments) {
+      await expect(history.getByRole('status')).toHaveCount(0);
+      await settledBox(history);
+      // Reopened from inside the page: between the end of the animation and the removal of
+      // the reader there is less than a frame, which a click from out here would miss.
+      const noteTakesTaps = await history.evaluate(async (region, moment) => {
+        const layer = region.parentElement as HTMLElement;
+        const entry = document.querySelector<HTMLElement>('[data-note-history-entry]')!;
+        const arrived = new Promise<void>((resolve) => {
+          if (moment === 'ended') {
+            const observer = new MutationObserver(() => {
+              if (layer.isConnected && layer.style.opacity !== '0') return;
+              observer.disconnect();
+              resolve();
+            });
+            observer.observe(layer, { attributeFilter: ['style'] });
+            observer.observe(layer.parentElement!, { childList: true });
+            return;
+          }
+          const look = () => {
+            if (Number(getComputedStyle(layer).opacity) <= Number(moment)) resolve();
+            else requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        });
+        region.querySelector<HTMLElement>('button[aria-label="Back to note"]')!.click();
+        await arrived;
+        // The animation library reports the end in promises; React removes the reader in a task.
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+        const { x, y, width, height } = entry.getBoundingClientRect();
+        const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+        entry.click();
+        return entry.contains(hit);
+      }, moment);
+      expect(noteTakesTaps, `the note takes taps while history closes (${moment})`).toBe(true);
+      // A trial click checks that the button itself would receive the tap.
+      await history
+        .getByRole('button', { name: 'Refresh history' })
+        .click({ trial: true, timeout: 5_000 });
+    }
+    await history.getByRole('button', { name: 'Back to note' }).click();
+    await entry.click({ trial: true });
+  });
+}
+
 test('beside the reader, versions keep the note’s toolbar and card where they were', async ({
   page,
   isMobile,
@@ -1058,5 +1163,118 @@ for (const kind of ['ordinary', 'vault'] as const)
     await reloadApp(tab);
     await unlock(tab);
     await openNote(tab, 'Other tab words');
+    await expectEachOnce();
+  });
+
+// Only the tab with the outbox keeps what it cannot send. Another one leaves its versions on the
+// device, and has a newer one to send by the time it is back online.
+for (const kind of ['ordinary', 'vault'] as const)
+  test(`a version made offline in a second tab is listed after a newer one was sent (${kind} note)`, async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(isMobile, 'The outbox and its tabs do not depend on the layout.');
+    test.setTimeout(120_000);
+    const password = 'history vault password';
+    const unlock = async (each: Page) => {
+      if (kind === 'ordinary') return;
+      await each.getByRole('button', { name: 'Open the vault' }).click();
+      const gate = each.getByRole('dialog', { name: 'Vault' });
+      await gate.getByLabel('Vault password').fill(password);
+      await gate.getByRole('button', { name: 'Unlock', exact: true }).click();
+    };
+    await signUp(page);
+    if (kind === 'ordinary') await seedNotes(page, ['First words']);
+    else {
+      await page.getByRole('button', { name: 'Open the vault' }).click();
+      const gate = page.getByRole('dialog', { name: 'Vault' });
+      await gate.getByLabel('Vault password').fill(password);
+      await gate.getByLabel('Repeat it').fill(password);
+      await gate.getByRole('button', { name: 'Create vault' }).click();
+      await gate.getByRole('button', { name: 'I have saved it' }).click();
+      await page.evaluate(async () => {
+        const { createNote } = await import('/src/lib/notes.ts');
+        const { getSignedInUser } = await import('/src/lib/auth.ts');
+        await createNote({
+          userId: getSignedInUser().id,
+          vault: true,
+          content: [{ type: 'heading', props: { level: 3 }, content: 'First words' }],
+        }).transaction.isPersisted.promise;
+      });
+    }
+    const tab = await page.context().newPage();
+    await hideChanges(tab);
+    await openApp(tab, '/');
+    await unlock(tab);
+    await expect(card(tab, 'First words')).toBeVisible({ timeout: 15_000 });
+
+    const versionsOnDevice = () =>
+      tab.evaluate(async () => {
+        const { allHistoryRecords } = await import('/src/lib/historyStorage.ts');
+        return (await allHistoryRecords())
+          .filter((row) => row.capture)
+          .map((row) => `${row.capture?.reason} ${row.pending ? 'waiting' : 'sent'}`);
+      });
+    const dialog = await openNote(tab, 'First words');
+    const write = async (text: string, tried: () => Promise<unknown>) => {
+      const editor = dialog.getByRole('textbox');
+      await editor.click();
+      await selectAll(editor);
+      await tab.keyboard.type(text);
+      await tried();
+      // A tab saves a version as it goes to the background.
+      await tab.evaluate(() => {
+        const state = (value: string) =>
+          Object.defineProperty(document, 'visibilityState', {
+            configurable: true,
+            get: () => value,
+          });
+        state('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+        state('visible');
+      });
+    };
+    await tab.route('**/api/**', (route) => route.abort());
+    await write('Offline words', () => expect(dialog.getByText('Not saved')).toBeVisible());
+    await expect.poll(versionsOnDevice).toEqual(['baseline waiting', 'edit waiting']);
+    // Each is tried once. Back online before that, it would be sent before the note's next change.
+    await expect
+      .poll(() =>
+        tab.evaluate(async () => {
+          const { getPendingWriteIds } = await import('/src/lib/syncStatus.ts');
+          return getPendingWriteIds().length;
+        }),
+      )
+      .toBe(0);
+    await tab.unroute('**/api/**');
+    const saved = tab.waitForResponse(
+      (response) => response.request().method() === 'PATCH' && response.ok(),
+    );
+    await write('Online words', () => saved);
+    await expect.poll(versionsOnDevice).toEqual(['baseline sent', 'edit sent', 'edit sent']);
+
+    const history = tab.getByRole('region', { name: 'Version history' });
+    const rows = history
+      .getByRole('navigation', { name: 'Saved versions' })
+      .locator('button[aria-pressed]');
+    const expectEachOnce = async () => {
+      await tab
+        .getByRole('dialog', { name: 'Edit note' })
+        .getByRole('button', { name: 'Version history', exact: true })
+        .click();
+      await expect(rows).toHaveCount(3);
+      await expect(history.getByText('On this device')).toHaveCount(0);
+      const preview = history.getByRole('region', { name: 'Version preview' });
+      for (const [index, text] of ['Offline words', 'First words'].entries()) {
+        await rows.nth(index + 1).click();
+        await expect(preview).toHaveText(text);
+      }
+      await history.getByRole('button', { name: 'Back to note' }).click();
+      await expect(history).toBeHidden();
+    };
+    await expectEachOnce();
+    // The tab with the outbox looks for versions that are not queued as it starts.
+    await reloadApp(page);
+    await expect(page.getByRole('heading', { name: 'Gallery' })).toBeVisible();
     await expectEachOnce();
   });

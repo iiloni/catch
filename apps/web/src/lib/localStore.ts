@@ -22,6 +22,7 @@ import {
   resumeState,
   startOverFrom,
 } from './shapeLog';
+import type { GoesOn } from './signOutLock';
 import { getSyncStatus, subscribeToSyncStatus } from './syncStatus';
 import type { SavedRows, TakenStore } from './takenWrites';
 
@@ -33,8 +34,8 @@ import type { SavedRows, TakenStore } from './takenWrites';
 export type LocalDatabase = {
   persistence: PersistedCollectionPersistence;
   rows: SavedRows;
-  /** Closes and deletes the database. The page must reload afterwards. */
-  destroy: () => Promise<void>;
+  /** Closes the database, and deletes it if the sign-out `goesOn`. The page must reload afterwards. */
+  destroy: (goesOn: GoesOn) => Promise<void>;
 };
 
 const databaseName = (userId: string) => `catch-${userId}`;
@@ -902,12 +903,12 @@ async function openBrowserDatabase(
         return { ...resolved, coordinator };
       },
     },
-    destroy: async () => {
+    destroy: async (goesOn) => {
       coordinator.dispose();
       // One that does not answer would keep the account from ever leaving. Its files cannot be
       // deleted then, which a later page does (`finishSignOuts`).
       await Promise.race([database.close?.(), wait(CLOSE_MS)]);
-      await removeBrowserDatabase(name);
+      if (await goesOn()) await removeBrowserDatabase(name);
     },
   };
 }

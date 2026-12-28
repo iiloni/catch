@@ -6,6 +6,7 @@ import {
   protocolErrorSchema,
   protocolRangeSchema,
 } from '@catch/shared';
+import { catchUp } from './catchUp';
 import { getServerUrl } from './serverUrl';
 import { tryAgainSoon } from './shapeRetry';
 import { getSyncStatus, subscribeToSyncStatus, updateSyncStatus } from './syncStatus';
@@ -118,6 +119,17 @@ function tableIsBack(table: string) {
   sentBeforeBack = Math.max(sentBeforeBack, sentBefore);
   awayTables.clear();
   serverIsBack();
+}
+
+const answerListeners = new Set<() => void>();
+
+/**
+ * Calls `listener` each time the server gives a table's rows, or says that there are none. Unlike the
+ * check, that takes its database, as a change does.
+ */
+export function onTableAnswer(listener: () => void) {
+  answerListeners.add(listener);
+  return () => void answerListeners.delete(listener);
 }
 
 /** The check works after it had not. It may never fail again, so one too soon is told of later. */
@@ -382,6 +394,7 @@ function noteLetThrough(table: string) {
 /** Sends a table's request, which is let through if it is held after the last was refused. */
 const tableFetch = (table: string, input: RequestInfo | URL, init?: RequestInit) =>
   gatedFetch(input, init, true, async (...request) => {
+    catchUp.sent(input);
     if (!refusedTables.has(table)) return fetch(...request);
     // For the request alone: once it is refused, the server can be slow to say whether the session
     // stands.
@@ -420,7 +433,10 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
       }
       // The server's own, also one that says that Electric is down.
       if (mayBeOwnAnswer(response)) noteLetThrough(table);
-      if (response.ok) tableIsBack(table);
+      if (response.ok) {
+        tableIsBack(table);
+        for (const listener of answerListeners) listener();
+      }
       return response;
     } catch (error) {
       if (!(error instanceof CompatibilityError)) {
