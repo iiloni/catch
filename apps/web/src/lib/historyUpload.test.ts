@@ -1,4 +1,4 @@
-import type { HistoryCapture, HistoryVersion } from '@catch/shared';
+import { type HistoryCapture, type HistoryVersion, SUPPORTED_API_PROTOCOLS } from '@catch/shared';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -69,6 +69,8 @@ const capture = (last: number, text: string, changes: Partial<HistoryCapture> = 
 let saved: HistoryVersion[];
 let last: Map<string, string>;
 let sent: string[];
+/** Whether the server itself can be reached, past what is in front of it. */
+let isThere = true;
 const save = ({ originId, ...version }: HistoryCapture) => {
   sent.push(version.id);
   if (version.id <= (last.get(originId) ?? ''))
@@ -88,7 +90,13 @@ beforeEach(async () => {
   saved = [];
   last = new Map();
   sent = [];
+  isThere = true;
   vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('fetch', async () =>
+    isThere
+      ? new Response(JSON.stringify(SUPPORTED_API_PROTOCOLS))
+      : new Response('<p>Sign in to this network</p>'),
+  );
   Object.defineProperty(navigator, 'locks', {
     configurable: true,
     value: {
@@ -290,4 +298,20 @@ it.each([
   isTurnedDown = false;
   await send(uuid(10));
   expect(ids()).toEqual([uuid(11), uuid(10)]);
+});
+
+it('keeps the order past a sign-in page that is gone a moment later', async () => {
+  const { ApiError } = await import('./api');
+  await stage(capture(10, 'a'));
+  await stage(capture(11, 'b'));
+  isThere = false;
+  mocks.request.mockRejectedValueOnce(new ApiError(403, 'Sign in to this network', false));
+  const sending = send(uuid(11));
+  await vi.waitFor(() => expect(mocks.request).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(sent).toEqual([]);
+  isThere = true;
+  window.dispatchEvent(new Event('online'));
+  await sending;
+  expect(ids()).toEqual([uuid(10), uuid(11)]);
 });

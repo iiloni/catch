@@ -1947,8 +1947,11 @@ async function sendHistoryCapture(id: string): Promise<TxidResponse> {
       await uploadHistoryCapture(other, true);
     } catch (error) {
       const classified = classifyWriteError(error, true);
-      if (!(classified instanceof NonRetriableError || classified instanceof BlockedError))
-        throw error;
+      // Behind a hotel's sign-in page none gets through, and they are to go in order after it.
+      const isTurnedDown =
+        classified instanceof NonRetriableError ||
+        (classified instanceof BlockedError && (await isServerThere()));
+      if (!isTurnedDown) throw error;
     }
   return uploadHistoryCapture(record, record.recovered);
 }
