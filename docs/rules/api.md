@@ -29,7 +29,8 @@ paths:
   proxy's as `fetch` does without a connection. A request made any other way goes by
   `observeSignedOut`, not by the status.
 - New data routes are gated by default. Use `compatibleFetch` for client REST/attachment
-  requests and `compatibleShapeFetch` for Electric. Keep bootstrap/auth/update metadata and
+  requests and `compatibleShapeFetch` for Electric; only `serverGivesRows` asks for a table once with the
+  former, as it is no stream. Keep bootstrap/auth/update metadata and
   GET/HEAD byte-download contracts backward compatible; do not add mutation exemptions.
 
 ## Authentication

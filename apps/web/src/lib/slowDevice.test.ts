@@ -347,6 +347,32 @@ it('sets the tables up once, however many collections start together', async () 
   expect(statements.filter((each) => each.includes('EXISTS leader_term'))).toHaveLength(3);
 });
 
+it('shows an edit the server has once a sign-out in another tab is cut short, without the outbox', async () => {
+  await leaveTaken();
+  online = false;
+  const { request } = navigator.locks as unknown as {
+    request: (name: string, options: object, run?: (lock: object | null) => unknown) => unknown;
+  };
+  Object.assign(navigator.locks, {
+    // Another tab has the outbox, and one is signing the account out.
+    request: (name: string, options: { ifAvailable?: boolean }, run?: (lock: null) => unknown) => {
+      if (!name.startsWith('catch-outbox-')) return request(name, options, run as () => unknown);
+      return options.ifAvailable ? Promise.resolve(run?.(null)) : new Promise(() => {});
+    },
+    query: async () => ({ held: [{ name: `catch-signing-out:${USER}`, mode: 'shared' }] }),
+  });
+  localStorage.setItem(`removed:${USER}`, 'true');
+  try {
+    await load();
+    lib.notesCollection.subscribeChanges(() => {});
+    await vi.waitFor(() => expect(text()).toBe('old'));
+  } finally {
+    localStorage.removeItem(`removed:${USER}`);
+  }
+  window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
+  await vi.waitFor(() => expect(text()).toBe('mine'));
+});
+
 describe('a database that stops answering', () => {
   it.each([
     ['at once', 0],

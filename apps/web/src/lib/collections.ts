@@ -1364,10 +1364,15 @@ onServerBack(() => {
   if (isTrying && hasSent()) tryOnceMore().catch(() => {});
 });
 const onlineDetector = createOnlineDetector();
+/** What the server has taken could not be read, as in a tab that opens while the account signs out. */
+let isTakenUnread = false;
 // The account stays after all: what was held goes at once.
 if (user)
   onSignOutMark(user.id, () => {
-    if (!isCounted()) onlineDetector.wakeOutbox();
+    if (isCounted()) return;
+    onlineDetector.wakeOutbox();
+    // That has the outbox read again, but only in the tab that has it.
+    if (isTakenUnread && !executor.isOfflineEnabled) void restoreTaken();
   });
 
 /**
@@ -1410,11 +1415,18 @@ const executor = startOfflineExecutor({
   },
 });
 /** A write that was slow to be decided on may show under ones that were queued since. */
-const restoreTaken = () =>
-  takenWrites
-    .restore(() => void keepTaken(executor, takenWrites.shown()))
-    // They stay for the next page. The app starts without them, as it does without its database.
-    .catch((error) => console.warn('What the server has taken could not be read.', error));
+const restoreTaken = () => {
+  isTakenUnread = false;
+  return (
+    takenWrites
+      .restore(() => void keepTaken(executor, takenWrites.shown()))
+      // They stay for the next page. The app starts without them, as it does without its database.
+      .catch((error) => {
+        isTakenUnread = true;
+        console.warn('What the server has taken could not be read.', error);
+      })
+  );
+};
 readOutboxFirst(executor, () => outboxStorage.open(), {
   restore: restoreTaken,
   shown: () => takenWrites.shown(),
