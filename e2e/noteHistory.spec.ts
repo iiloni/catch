@@ -701,6 +701,64 @@ test('a phone reads versions from the dock, leaves by a pull and after clearing'
   await expect(history).toContainText('0 saved versions');
 });
 
+for (const motion of ['full', 'reduced'] as const) {
+  test(`history takes taps when reopened at any moment of its closing (${motion} motion)`, async ({
+    page,
+  }) => {
+    if (motion === 'reduced') await page.emulateMedia({ reducedMotion: 'reduce' });
+    await signUp(page);
+    await seedNotes(page, ['Reopened history']);
+    const dialog = await openNote(page, 'Reopened history');
+    const entry = dialog.getByRole('button', { name: 'Version history', exact: true });
+    await entry.click();
+    const history = page.getByRole('region', { name: 'Version history' });
+    // Reduced motion ends at once, so it has no moments on the way.
+    const moments = motion === 'full' ? [0.9, 0.5, 0.05, 'ended'] : ['ended'];
+    for (const moment of moments) {
+      await expect(history.getByRole('status')).toHaveCount(0);
+      await settledBox(history);
+      // Reopened from inside the page: between the end of the animation and the removal of
+      // the reader there is less than a frame, which a click from out here would miss.
+      const noteTakesTaps = await history.evaluate(async (region, moment) => {
+        const layer = region.parentElement as HTMLElement;
+        const entry = document.querySelector<HTMLElement>('[data-note-history-entry]')!;
+        const arrived = new Promise<void>((resolve) => {
+          if (moment === 'ended') {
+            const observer = new MutationObserver(() => {
+              if (layer.isConnected && layer.style.opacity !== '0') return;
+              observer.disconnect();
+              resolve();
+            });
+            observer.observe(layer, { attributeFilter: ['style'] });
+            observer.observe(layer.parentElement!, { childList: true });
+            return;
+          }
+          const look = () => {
+            if (Number(getComputedStyle(layer).opacity) <= Number(moment)) resolve();
+            else requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        });
+        region.querySelector<HTMLElement>('button[aria-label="Back to note"]')!.click();
+        await arrived;
+        // The animation library reports the end in promises; React removes the reader in a task.
+        for (let i = 0; i < 50; i++) await Promise.resolve();
+        const { x, y, width, height } = entry.getBoundingClientRect();
+        const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+        entry.click();
+        return entry.contains(hit);
+      }, moment);
+      expect(noteTakesTaps, `the note takes taps while history closes (${moment})`).toBe(true);
+      // A trial click checks that the button itself would receive the tap.
+      await history
+        .getByRole('button', { name: 'Refresh history' })
+        .click({ trial: true, timeout: 5_000 });
+    }
+    await history.getByRole('button', { name: 'Back to note' }).click();
+    await entry.click({ trial: true });
+  });
+}
+
 test('beside the reader, versions keep the note’s toolbar and card where they were', async ({
   page,
   isMobile,
