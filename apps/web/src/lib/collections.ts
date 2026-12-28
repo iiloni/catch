@@ -152,6 +152,7 @@ import {
   useAwaitingSync,
 } from './syncStatus';
 import { type TakenMutation, type TakenStore, TakenWrites } from './takenWrites';
+import { type SignalFor, UnansweredError, unlessUnanswered } from './unanswered';
 import { forgetVault } from './vaultKeyStore';
 import { type WidgetImageSource, widgetImageSources } from './widgetImages';
 import { widgetSnapshot } from './widgetSnapshot';
@@ -597,10 +598,14 @@ async function pushWrites({
     // also during a retry after only the first requests reached the server.
     for (const [index, { mutations, request }] of requests.entries()) {
       left = requests.slice(index).flatMap((each) => each.mutations);
-      if (isQueued) hasSent = watchWritesSent();
+      const wasAway = watchWritesSent();
+      if (isQueued) hasSent = wasAway;
       const collection = writableOf(mutations[0]?.collection.id);
       const sentAt = await placeOf(collection);
-      const sending = request();
+      // What was sent directly is undone when it fails, so it is waited for.
+      const sending = isQueued
+        ? unlessUnanswered(transaction.id, wasAway, giveUp, request)
+        : request();
       const answer = sending && ownAnswer(await sending);
       for (const { globalKey } of mutations) accepted.add(globalKey);
       const applied = appliedSchema.safeParse(answer).data;
@@ -798,13 +803,13 @@ function requestsFor(
     .filter((mutation) => !batched.has(mutation) && !implied.includes(mutation))
     .map((mutation) => ({
       mutations: [mutation],
-      request: () => send(mutation, transaction),
+      request: (signalFor?: SignalFor) => send(mutation, transaction, signalFor),
     }));
   for (let start = 0; start < batched.size; start += MAX_NOTES_PER_REQUEST) {
     const chunk = newNotes.slice(start, start + MAX_NOTES_PER_REQUEST);
     requests.splice(start / MAX_NOTES_PER_REQUEST, 0, {
       mutations: chunk,
-      request: () =>
+      request: (_?: SignalFor) =>
         api.createNotes({
           notes: chunk.map((mutation) => createNoteSchema.parse(mutation.modified)),
         }),
@@ -833,6 +838,7 @@ function noteTagsRequest(mutation: PendingMutation) {
 function send(
   mutation: PendingMutation,
   transaction: { idempotencyKey: string; metadata: unknown },
+  signalFor?: SignalFor,
 ): Promise<TxidResponse> | null {
   const key = String(mutation.key);
   const metadata = z
@@ -858,8 +864,12 @@ function send(
         const changes = updateNoteSchema.parse(mutation.changes);
         // Saving unchanged content leaves only `updatedAt`, which the server owns. Such a
         // write changes no synced column, so Electric would never stream its txid back.
-        if (Object.keys(changes).length === 0) return null;
-        return api.updateNote(key, { ...changes, history });
+        const fields = Object.keys(changes);
+        if (fields.length === 0) return null;
+        const body = { ...changes, history };
+        // With anything else beside it, it is waited for like every other change.
+        const isText = fields.every((field) => field === 'content');
+        return isText ? api.updateNote(key, body, signalFor) : api.updateNote(key, body);
       }
       case 'delete':
         return api.deleteNote(key);
@@ -930,10 +940,11 @@ function send(
         });
       case 'update':
         // A note is sealed whole, so the latest `data` is the whole change.
-        return api.updateVaultNote(key, {
-          ...updateVaultNoteSchema.parse(mutation.modified),
-          history,
-        });
+        return api.updateVaultNote(
+          key,
+          { ...updateVaultNoteSchema.parse(mutation.modified), history },
+          signalFor,
+        );
       case 'delete':
         return api.deleteVaultNote(key);
     }
@@ -959,6 +970,8 @@ async function sendAttachment(body: ReturnType<typeof createAttachmentSchema.par
 function classifyWriteError(error: unknown, quiet: boolean): Error {
   // A protocol mismatch must never become a permanent rejection that discards local edits.
   if (error instanceof CompatibilityError) return new Error(error.message);
+  // The server answers other requests, so this says neither that it is away nor that it refused.
+  if (error instanceof UnansweredError) return new Error('No answer');
   if (error instanceof NonRetriableError) return reject(error.message, quiet);
   if (error instanceof z.ZodError) return reject('Invalid change', quiet);
   // A page in place of the answer, such as a firewall's or a sign-in's, though it says it went well.
@@ -1014,6 +1027,15 @@ async function tryOnceMore() {
   if (isSigningOut() || queuedWrites(executor)[0]?.id !== trying?.id) return;
   sender?.resetRetryDelays();
   await sender?.executeAll();
+}
+
+/** Calls off the request that the outbox waits for, and has it sent again. */
+function giveUp(abort: () => void) {
+  // One that is discarded would be dropped in place of its next try, though this one may get through.
+  if (isSigningOut() || isDiscardNext()) return;
+  // First, since it waits for the try that this ends. The outbox's own wait can be a minute long.
+  tryOnceMore().catch(() => {});
+  abort();
 }
 
 type QueuedWrite = { id: string; mutations: PendingMutation[]; metadata?: Record<string, unknown> };
