@@ -1,7 +1,7 @@
 import { createCollection, createTransaction, type PendingMutation } from '@tanstack/react-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type LogPosition, RESUME_KEY, ShapeLogs } from './shapeLog';
-import { GIVE_UP_MS, LOOK_MS, PLACE_MS, type TakenStore, TakenWrites } from './takenWrites';
+import { GIVE_UP_MS, PLACE_MS, type TakenStore, TakenWrites } from './takenWrites';
 
 type Row = { id: string; text: string; color?: string };
 type Params = {
@@ -37,6 +37,10 @@ function device() {
   };
   let behind = false;
   let looking: Promise<unknown> = Promise.resolve();
+  let fallSilent = () => {};
+  const silence = new Promise<void>((resolve) => {
+    fallSilent = resolve;
+  });
 
   /** Opens a page, whose collection starts with the device's saved rows. */
   function open() {
@@ -105,6 +109,9 @@ function device() {
         store,
         rows: {
           savedPosition: () => looking.then(() => saved.position),
+          startingPosition: (_, hydrated) =>
+            Promise.all([hydrated, looking]).then(() => saved.position),
+          whileAnswering: (work) => Promise.race([work, silence]),
           isBehind: () => behind,
         },
       },
@@ -166,6 +173,8 @@ function device() {
     lookAfter: (until: Promise<unknown>) => {
       looking = until;
     },
+    /** A page that waits for the database to answer waits no longer. */
+    fallSilent: () => fallSilent(),
     failSaves: () => {
       behind = true;
     },
@@ -742,7 +751,7 @@ it('shows a change to a row that is on its way back too', async () => {
   expect(kept.taken.size).toBe(0);
 });
 
-it('waits for a slow database, and leaves it to the next page if that fails', async () => {
+it('waits for a slow database until that falls silent, and leaves it to the next page if it fails', async () => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   const kept = await closedInBetween();
   let answer = () => {};
@@ -752,8 +761,11 @@ it('waits for a slow database, and leaves it to the next page if that fails', as
     }),
   );
   const slow = kept.open();
-  const restored = slow.writes.restore();
-  await vi.advanceTimersByTimeAsync(LOOK_MS);
+  const opened = vi.fn();
+  const restored = slow.writes.restore().then(opened);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(opened).not.toHaveBeenCalled();
+  kept.fallSilent();
   await restored;
   expect(slow.text()).toBe('old');
   expect(kept.taken.size).toBe(1);

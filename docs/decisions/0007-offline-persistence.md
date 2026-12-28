@@ -70,11 +70,21 @@ Electric's collection holds back what streams until the device's rows are loaded
 all of it with the last offset it read. `ShapeLogs.fetchFor` (`lib/shapeLog.ts`) therefore asks for
 nothing more, once a stream has caught up, until those rows are there.
 
-If the device's rows cannot be read, or are not there after ten seconds while the server answers,
-the collection starts over without the device: that page takes all rows from the server and saves
-none, and the next page tries the device again. Offline, or while sync is paused because the app and
-the server are too far apart or the session ended, it waits on, since the device's rows are all
-there is.
+If the device's rows cannot be read, or its database has answered nothing for ten seconds while the
+server answers, the collection starts over without the device: that page takes all rows from the server
+and saves none, and the next page tries the device again. Offline, or while sync is paused because the
+app and the server are too far apart or the session ended, it waits on, since the device's rows are all
+there is. Every statement counts as an answer, whichever collection it is for (`onSilence`). A database
+that is only slow is therefore waited for: with a dozen collections in line, each would otherwise give up
+on its own, and the page would download everything. A tab hears only its own
+statements, so one that waits ten seconds for another tab's save still takes the database for silent.
+
+**The notes are read first, and the tables set up once.** The database takes one statement at a time.
+Collections that start together would share it evenly, and the notes would come after most of the
+others. So the others wait until the notes' rows are there, or given up on (`readInTurn`). The package also sets up its tables again for each call that comes before it has done so
+once, which was half of all statements at the start, so calls wait for the first one. On a phone that
+needs 200 ms for a statement, the first makes up for not giving up: the notes come sooner than the
+download did.
 
 **In the Android app a page has one connection object, and clears up after the page before it.**
 Native connections outlive a page load. One left in the middle of a save keeps its transaction open,
@@ -198,7 +208,11 @@ It must not cover anything newer than itself. Electric's log is in the order of 
 the device had read of it before it sent the write is older. The record holds that place
 (`sentAt`), the further of what this tab had streamed and what any tab had saved, which moves along with the stream until the write's own transaction arrives. A page
 shows a write that an earlier one left only when its saved rows are in the same log and no further
-along than that. A device database that fails or is slow to answer leaves it for later. Electric does not stream a
+along than that. The app does not open before that is decided, however slow the device's database is, since an
+edit of the older text would replace the newer on the server. The place is read together with the rows,
+so that they show for a moment at most without the write. A database that has answered nothing for ten
+seconds ends the wait. The page then opens without rows, and the write shows as soon as they come. One
+that fails leaves it for the next page. Electric does not stream a
 transaction that changed nothing, so such a write never arrives: it ends when a later write to the same
 row does, and otherwise 30 seconds after the stream has caught up. Shown are the fields the request
 set, not the whole row. A vault note is one sealed field, so there it is the whole note, and the

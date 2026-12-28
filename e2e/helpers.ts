@@ -6,10 +6,13 @@ import { type APIResponse, expect, type Locator, type Page, test } from './fixtu
 // app unbundled, so on a busy machine that load far outlasts the default five seconds.
 export const APP_LOAD_TIMEOUT = 30_000;
 
-/** Waits until the app has drawn a page: its heading, or the note it opens straight into. */
+/**
+ * Waits until the app has drawn a page: its heading, or the note it opens straight into. That one is
+ * outside `#root`, and can cover the heading at once.
+ */
 async function appDrawn(page: Page) {
   await expect(
-    page.locator('#root').locator('main, h1, [role="dialog"]').filter({ visible: true }).first(),
+    page.locator('#root :is(main, h1), [role="dialog"]').filter({ visible: true }).first(),
   ).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
 }
 

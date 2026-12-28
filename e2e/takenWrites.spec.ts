@@ -88,9 +88,19 @@ const takenCount = (page: Page) =>
     return (await createOutboxStorage(getSignedInUser().id).taken.all()).length;
   });
 
+/** Has the device's database take this long for each statement, from the next load on. */
+const slowDatabase = (page: Page, ms: number) =>
+  page.addInitScript((ms) => {
+    const { postMessage } = Worker.prototype;
+    Worker.prototype.postMessage = function (this: Worker, ...message: unknown[]) {
+      setTimeout(() => Reflect.apply(postMessage, this, message), ms);
+    };
+  }, ms);
+
 /** The app closes, and opens again without a connection. */
-async function reopenOffline(page: Page) {
+async function reopenOffline(page: Page, statementMs = 0) {
   const reopened = await page.context().newPage();
+  if (statementMs) await slowDatabase(reopened, statementMs);
   await reopened.route('**/api/**', (route) => route.abort());
   await page.close();
   await reopened.goto('/');
@@ -237,47 +247,54 @@ test('a write whose connection drops halfway is not sent again from its start', 
     .toEqual([false, true]);
 });
 
-test('an edit the server has is kept when the note is next edited offline', async ({ page }) => {
-  await signUp(page);
-  await seedNotes(page, [{ title: 'Trip', body: 'AAA' }]);
-  await waitForSyncedRow(page, 'Trip');
+for (const [device, statementMs] of [
+  ['', 0],
+  // The page used to open before the device had said how old its rows were.
+  [' on a device whose database is slow', 150],
+] as const)
+  test(`an edit the server has is kept when the note is next edited offline${device}`, async ({
+    page,
+  }) => {
+    await signUp(page);
+    await seedNotes(page, [{ title: 'Trip', body: 'AAA' }]);
+    await waitForSyncedRow(page, 'Trip');
 
-  // The server takes the edit, whose stream does not bring it back.
-  await page.route('**/api/shapes/**', (route) => route.abort());
-  const before = await openNote(page, 'Trip');
-  await caretToEnd(before.getByText('AAA'));
-  const saved = accepted(page, 'BBB');
-  await page.keyboard.type(' BBB');
-  await saved;
-  await waitForTaken(page, 'AAA BBB');
+    // The server takes the edit, whose stream does not bring it back.
+    await page.route('**/api/shapes/**', (route) => route.abort());
+    const before = await openNote(page, 'Trip');
+    await caretToEnd(before.getByText('AAA'));
+    const saved = accepted(page, 'BBB');
+    await page.keyboard.type(' BBB');
+    await saved;
+    await waitForTaken(page, 'AAA BBB');
 
-  const reopened = await reopenOffline(page);
-  const after = await openNote(reopened, 'Trip');
-  await caretToEnd(after.getByText('AAA'));
-  await reopened.keyboard.type(' CCC');
-  await expect(after.getByText('Saved on this device')).toBeVisible();
-  // The edit is in the queue by then, not only typed.
-  await expect
-    .poll(() =>
-      reopened.evaluate(async () => {
-        const { getSyncStatus } = await import('/src/lib/syncStatus.ts');
-        return getSyncStatus().pending;
-      }),
-    )
-    .toBeGreaterThan(0);
+    const reopened = await reopenOffline(page, statementMs);
+    const after = await openNote(reopened, 'Trip');
+    await caretToEnd(after.getByText('AAA'));
+    await reopened.keyboard.type(' CCC');
+    await expect(after.getByText('Saved on this device')).toBeVisible();
+    // The edit is in the queue by then, not only typed.
+    await expect
+      .poll(() =>
+        reopened.evaluate(async () => {
+          const { getSyncStatus } = await import('/src/lib/syncStatus.ts');
+          return getSyncStatus().pending;
+        }),
+      )
+      .toBeGreaterThan(0);
 
-  const sent = reopened.waitForResponse(
-    (response) =>
-      response.request().method() === 'PATCH' &&
-      response.ok() &&
-      (response.request().postData() ?? '').includes('CCC'),
-    { timeout: 60_000 },
-  );
-  await reopened.unroute('**/api/**');
-  await reopened.evaluate(() => window.dispatchEvent(new Event('online')));
-  // The whole note is sent, so what it lacks is gone from the server's copy.
-  expect((await sent).request().postData()).toContain('AAA BBB CCC');
-});
+    const sent = reopened.waitForResponse(
+      (response) =>
+        response.request().method() === 'PATCH' &&
+        response.ok() &&
+        (response.request().postData() ?? '').includes('CCC'),
+      { timeout: 60_000 },
+    );
+    await reopened.unroute('**/api/**');
+    await reopened.evaluate(() => window.dispatchEvent(new Event('online')));
+    // The whole note is sent, so what it lacks is gone from the server's copy.
+    expect((await sent).request().postData()).toContain('AAA BBB CCC');
+  });
 
 test('a note made before the first sync is there after a restart offline', async ({ page }) => {
   // Nothing has streamed when the server takes the note, nor does it afterwards.
