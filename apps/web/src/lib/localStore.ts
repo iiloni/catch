@@ -12,7 +12,7 @@ import {
   type StorageAdapter,
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
-import { areTablesTurnedAway, checkCompatibility, onServerBack } from './compatibility';
+import { onServerBack, serverGivesRows } from './compatibility';
 import { finishedWrites } from './finishedWrites';
 import {
   isPast,
@@ -525,24 +525,23 @@ function onSilence(answers: Answers, onSilent: () => void) {
 }
 
 /**
- * Settles as the read does, but rejects one of a silent database while the server answers, which can
- * give the rows instead. Offline, or while sync is paused, the device's are all there is, so it waits
- * on.
+ * Settles as the read does, but rejects one of a silent database while the server can give the rows of
+ * this collection instead. Offline, behind a proxy that refuses them, or while sync is paused, the
+ * device's are all there is, so it waits on.
  */
-function readOrGiveUp<T>(reading: Promise<T>, answers: Answers) {
+function readOrGiveUp<T>(id: string, reading: Promise<T>, answers: Answers) {
   return new Promise<T>((resolve, reject) => {
-    const stop = onSilence(answers, () => {
+    let asking = false;
+    const stop = onSilence(answers, async () => {
+      if (asking) return;
+      asking = true;
       const heard = answers.count;
-      checkCompatibility(true).then(
-        () => {
-          const { incompatibility, signedOut } = getSyncStatus();
-          if (incompatibility || signedOut || areTablesTurnedAway()) return;
-          if (answers.count !== heard) return;
-          stop();
-          reject(new Error('The database does not answer.'));
-        },
-        () => {},
-      );
+      const givesRows = await serverGivesRows(id);
+      asking = false;
+      // The database may have answered while the server was asked.
+      if (!givesRows || answers.count !== heard) return;
+      stop();
+      reject(new Error('The database does not answer.'));
     });
     reading.then(resolve, reject).finally(stop);
   });
@@ -749,7 +748,7 @@ function saveInOrder(
     try {
       const asking = ask();
       turns.begin(id, asking);
-      return await readOrGiveUp(asking, answers);
+      return await readOrGiveUp(id, asking, answers);
     } catch (error) {
       giveUp(id, error);
       return nothing;
@@ -807,7 +806,7 @@ function saveInOrder(
     try {
       const asking = ask();
       turns.begin(id, asking);
-      const rows = await readOrGiveUp(asking, answers);
+      const rows = await readOrGiveUp(id, asking, answers);
       read.add(id);
       turns.end(id);
       return rows;

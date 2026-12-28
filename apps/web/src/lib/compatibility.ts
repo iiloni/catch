@@ -6,6 +6,7 @@ import {
   protocolErrorSchema,
   protocolRangeSchema,
 } from '@catch/shared';
+import { getAuthToken } from './auth';
 import { catchUp } from './catchUp';
 import { refuseHeld } from './heldChanges';
 import { getServerUrl } from './serverUrl';
@@ -41,7 +42,7 @@ const refusedTables = new Map<string, AbortSignal | null | undefined>();
  */
 const LET_THROUGH_MS = 2000;
 
-/** Whether a proxy turns tables away with a 401, so the server gives no rows of theirs. */
+/** Whether a proxy turns tables away with a 401. */
 export function areTablesTurnedAway() {
   return refusedTables.size > 0;
 }
@@ -474,3 +475,26 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
     }
   }
 };
+
+/**
+ * Whether the server would give this page the rows of a table now, for one whose own database is
+ * silent. The check does not say so, as a proxy can let it through and refuse the tables. Nor do the
+ * streams: a page that starts asks for no table before the device has said how far it has its rows.
+ * So this asks for the table as a page without rows does, and leaves those unread.
+ */
+export async function serverGivesRows(shape: string) {
+  try {
+    await checkCompatibility(true);
+    const { incompatibility, signedOut } = getSyncStatus();
+    if (incompatibility || signedOut) return false;
+    const response = await compatibleFetch(`${getServerUrl()}/api/shapes/${shape}?offset=-1`, {
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${getAuthToken() ?? ''}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    await response.body?.cancel();
+    return response.ok && response.headers.has('electric-handle');
+  } catch {
+    return false;
+  }
+}

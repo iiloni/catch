@@ -148,8 +148,11 @@ const taken = async () =>
 
 beforeEach(async () => {
   vi.stubGlobal('indexedDB', new IDBFactory());
-  vi.stubGlobal('fetch', async () => {
+  vi.stubGlobal('fetch', async (input: string) => {
     if (!online) throw new TypeError('Failed to fetch');
+    // A page asks for a table by itself only once the device's database is silent.
+    if (input.includes('/api/shapes/'))
+      return new Response('[]', { headers: { 'electric-handle': '1' } });
     return Response.json({ min: API_PROTOCOL_VERSION, max: API_PROTOCOL_VERSION });
   });
   database = new DatabaseSync(':memory:');
