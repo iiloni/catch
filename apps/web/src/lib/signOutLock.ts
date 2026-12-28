@@ -79,46 +79,43 @@ export const isLeaving = (userId: string) => localStorage.getItem(removedKey(use
 /** Whether a sign-in on this page is waiting for the account's sign-out to finish. */
 export const waitsForSignOut = createStore(false);
 
-/**
- * Takes the account's turn once no tab is signing it out, or after the longest that one takes.
- * Returns what gives it back.
- */
-async function signInTurn(userId: string): Promise<() => void> {
-  if (navigator.locks) {
-    return new Promise((resolve) => {
-      navigator.locks
-        .request(
-          lockName(userId),
-          { signal: AbortSignal.timeout(SIGN_OUT_LIMIT_MS) },
-          () => new Promise<void>((release) => resolve(release)),
-        )
-        // It took too long. `GoesOn` keeps that sign-out from what is stored from now on.
-        .catch(() => resolve(() => {}));
-    });
-  }
+/** Takes the account's lock as `options` ask for it. Returns what gives it back, or null without it. */
+function takeLock(userId: string, options: LockOptions) {
+  return new Promise<(() => void) | null>((resolve) => {
+    navigator.locks
+      .request(lockName(userId), options, (lock) =>
+        lock ? new Promise<void>((release) => resolve(release)) : resolve(null),
+      )
+      .catch(() => resolve(null));
+  });
+}
+
+/** Waits until no tab is signing the account out, or for the longest that one takes. */
+async function signOutOver(userId: string) {
+  if (navigator.locks) return takeLock(userId, { signal: AbortSignal.timeout(SIGN_OUT_LIMIT_MS) });
   const deadline = Date.now() + SIGN_OUT_LIMIT_MS;
   while (Date.now() < deadline && (await isSigningOut(userId))) await wait(250);
-  return () => {};
+  return null;
 }
 
 /**
  * Stores a new session with `store` once no tab is signing its account out. That sign-out deletes
  * all that the device has of the account, step by step, and would take what the new session stored.
+ * One that takes too long is not waited for: `GoesOn` then keeps it from what is stored here.
  */
 export async function afterSignOut(userId: string, store: () => void) {
-  const isRunning = await isSigningOut(userId);
-  waitsForSignOut.set(isRunning);
+  let release = navigator.locks ? await takeLock(userId, { ifAvailable: true }) : null;
   try {
-    const release = await signInTurn(userId);
-    try {
-      if (isRunning) await wait(SETTLE_MS);
-      store();
-    } finally {
-      // Another tab of the account may be about to delete its data too (`followAccountChanges`).
-      setTimeout(release, SETTLE_MS);
+    if (!release && (navigator.locks || (await isSigningOut(userId)))) {
+      waitsForSignOut.set(true);
+      release = await signOutOver(userId);
+      await wait(SETTLE_MS);
     }
+    store();
   } finally {
     waitsForSignOut.set(false);
+    // Another tab of the account may be about to delete its data too (`followAccountChanges`).
+    if (release) setTimeout(release, SETTLE_MS);
   }
 }
 

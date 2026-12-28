@@ -154,6 +154,27 @@ tab stores anything for it: a deleted outbox would be made anew.
 - *Without Web Locks*, as over plain HTTP, the time the sign-out began stands in for the lock, for 20
   seconds.
 
+An account can sign in again in one tab while another is still signing it out. The new session has the
+same user id, so that sign-out would delete its data, its unsent changes and the session itself.
+
+- *The sign-in waits.* The server has let the user in by then, but the device stores the new session
+  only once no tab holds the account's sign-out lock (`afterSignOut`). The button says “Finishing
+  sign-out…” meanwhile. It holds the lock itself while it stores, so a sign-out that begins then waits
+  for it, finds another session than the one it was asked to end, and does nothing.
+- *Not for a stuck tab.* After 20 seconds, longer than a sign-out takes, the sign-in goes ahead. It
+  removes the mark, which a sign-out looks for before each step after its wait for the server
+  (`goesOn`). A sign-out that has taken that long first gives other tabs' changes to local storage a
+  second to arrive. Without its mark it deletes nothing more and leaves the account signed in.
+  The phone forgets the account only after the last look.
+- *Other tabs of the account* hold the same lock while they delete what the sign-out could not, and
+  so does a later page that finishes one (`finishSignOuts`). A tab that finds its account back deletes
+  nothing and loads again as it, once what was written there is stored.
+- Comparing the session's token after the wait was the other way. It would not have been enough by
+  itself: deleting takes several steps, and a sign-in between two of them would have found some of its
+  data gone and lost what it wrote. A changed password also gives a new token, and must not call a
+  sign-out off.
+- A tab still open on a build from before this neither waits nor looks.
+
 A tab lets go of the outbox when another one deletes it. Otherwise a tab kept open by a note or
 composer would hold the deletion up, and signing in again would wait for it and never load.
 
