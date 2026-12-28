@@ -194,7 +194,8 @@ test('a closing note lands in one go when the page is drawn again meanwhile', as
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   const { drawnAgainAt, total } = await landing;
   await expect(page.getByRole('region', { name: 'New note', exact: true })).toBeVisible();
-  // It takes 500 ms, and as long again from where it was if it starts over.
+  // It takes 500 ms, and as long again from where it was, so 700 at least, if it starts over. Its
+  // removal can take a few slow frames more.
   expect(drawnAgainAt).toBeGreaterThan(200);
-  expect(total).toBeLessThan(620);
+  expect(total).toBeLessThan(680);
 });
