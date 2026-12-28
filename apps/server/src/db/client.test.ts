@@ -357,7 +357,9 @@ describe('when a connection is reset', () => {
     opened.mockRestore();
     held!.resetAndDestroy();
     await expect(transaction).rejects.toThrow(LOST);
-    await sql.unsafe('SELECT again');
+    // On all ten connections, as the one that was lost comes last. It could have been left unable to
+    // send, and each query given to it would wait for 30 seconds.
+    await Promise.all(Array.from({ length: 10 }, () => sql.unsafe('SELECT again')));
     expect(uncaught).toEqual([]);
   });
 });
