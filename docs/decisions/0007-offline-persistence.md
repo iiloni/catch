@@ -107,6 +107,14 @@ goes on saving to such rows, without a mark. The outbox is another database and 
 writes still find where the saved rows are in the log, as the reset names it (`savedAt`). The
 reset that Electric's collection saves when a log is given up on names it too.
 
+**A log that Electric's client reads from its start again by itself is a new snapshot too.** It does that
+when a few answers in a row get it no further, as with a proxy that repeats an old one, and it does not
+tell its collection. When the server says that the log is gone (409) the collection hears of it and drops
+its rows, but here the device's stayed among the server's, and a note deleted for good on another device
+came back until the next full snapshot. `fetchFor` therefore looks for a request from the start in a page
+that went on from saved rows, without a 409 before it. It has the collection take a full snapshot as above
+(`takeSnapshot` in `lib/shapeLog.ts`), so the saved rows show until all of the server's are there.
+
 The mark is one more field of Electric's resume state, which older builds and Electric ignore, so no
 `schemaVersion` changes and going back to an older build works. Coming back from one downloads again
 what it saved to. The Android app does all of this too, although with one page it can hardly have had
@@ -357,18 +365,48 @@ lost. Without that, one change that can never get through would hold up the outb
 signs out, which deletes all of it. A vault note's change is called just that: its text and its files'
 names stay in the vault. A tab without the outbox cannot keep the change: it undoes it and says why.
 
-Discarding (`lib/discardBlocked.ts`) first tries whether the device can take that one write out of the
-outbox, by removing it and putting it back at once. If not, or if an older one that is done is still
-stored, it stays blocked and the user is told: the next page would send it again. Otherwise it is dropped
-as by a refusal, after the writes behind it are corrected. Should the device fail just then, it is
-removed later like any change that is done, and returns only if the page closes first. What was built on it
+It says “Blocked” only if the server is there (`isServerThere`). A hotel's sign-in page and a proxy whose
+server restarts refuse a change just the same, and there waiting helps. So right after each try that is
+refused this way, the device asks `/api/compatibility` once, and says “Offline” if the server does not
+answer. The change is kept in line either way. In the Android app the page cannot read an answer without
+CORS headers, which a proxy's own does not have, so there a proxy's refusal mostly reads as “Offline”,
+also when it is for good. It cannot be discarded then.
+
+Discarding (`discardBlockedWrite` in `lib/collections.ts`) first tries whether the device can take that
+one write out of the outbox, by removing it and putting it back at once, and then stores with it that it
+is discarded. If either fails, if an older one that is done is still stored, or if a note could not be
+stored without the file that goes, it stays blocked and the user is told: the next page would send it
+again. Otherwise the discard holds, whatever the last try met:
+
+- It is only for that one write, by its id. It waits for a try under way, which can still get the change
+  through. Then the change stays, the outbox no longer says that it is discarded, and a notice says so.
+- It needs no connection (`isDiscardNext`). The changes after it still do.
+- If the page closes first, the next page discards it as the outbox is read, or the tab that takes the
+  outbox over. The write says so in its `metadata.discarded`, with the rows the server had already taken,
+  by id: those stay. It waits for the device's rows, which tell what else the server has.
+- An app from before this ignores that field but keeps it. It sends the change again, and shows it as
+  blocked if it is still refused. The field is in the account's own outbox, so a sign-out deletes it and
+  another account never sees it.
+
+The write is dropped as by a refusal, after the writes behind it are corrected. Should the device fail
+just then, it is removed later like any change that is done. What was built on it
 goes too, as the server would refuse it change by change (`withoutGone` in `lib/blockedWrites.ts`):
 the later edits, reminder, tags, link, versions and files of a new note, and the copies of a file. A new
 tag only comes off notes and other tags, which keep their other changes, and notes whose color made
 way for it keep that. A later change to a note's first reminder, tags or version stands by itself,
 since the server makes those rows with any change (`madeAnew`). If the server turns out to
 have the row, nothing else goes. A file also leaves the text of its note, by a change queued after the
-others that tells the server to delete the file's row, which it can have without its bytes.
+others that tells the server to delete the file's row, which it can have without its bytes. That change
+is stored before the discarded one leaves.
+
+What can still go wrong with a discard:
+
+- If an earlier try did reach the server and only its answer was lost, the change shows again as it
+  streams. What was built on it is gone, unless it had streamed before the discard.
+- On a connection that hangs, it waits until the try under way ends.
+- If the page closes before the change has left, the next page cannot take a file out of a vault note, as
+  the vault is locked again, nor out of a note that the browser keeps no copy of. The file is gone, but its
+  block stays in the text.
 
 **Replays are safe.** A write can reach the server twice, when a response is lost or the
 stream is slow to confirm it. Creating a note or column whose id the user already has, and
