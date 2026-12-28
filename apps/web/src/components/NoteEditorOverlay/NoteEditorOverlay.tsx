@@ -13,7 +13,9 @@ import {
 import {
   AnimatePresence,
   animate,
+  type HTMLMotionProps,
   motion,
+  useIsPresent,
   useMotionValue,
   useMotionValueEvent,
   usePresence,
@@ -217,6 +219,16 @@ let leadSurface: object | null = null;
 const leavingPanes = new Set<() => void>();
 /** How long a note takes to fade in over the one it replaces in the pane. */
 const SWAP_MS = 250;
+
+/**
+ * Holds the version reader over the note, and lets taps through to the note while it leaves.
+ * That is not part of its `exit`: reopened after the exit has ended but before it is removed,
+ * Motion replays only what `animate` names, and the reader would ignore every tap.
+ */
+function HistoryLayer(props: HTMLMotionProps<'div'>) {
+  const isPresent = useIsPresent();
+  return <motion.div {...props} style={{ pointerEvents: isPresent ? undefined : 'none' }} />;
+}
 
 function EditorSurface({
   note,
@@ -1198,7 +1210,7 @@ function EditorSurface({
               </motion.div>
               <AnimatePresence>
                 {historyOpen && (
-                  <motion.div
+                  <HistoryLayer
                     key="note-history"
                     className={cn(
                       'absolute inset-0 z-30 flex min-h-0 flex-col',
@@ -1209,7 +1221,7 @@ function EditorSurface({
                     )}
                     initial={{ opacity: 0, x: reducedMotion ? 0 : 24 }}
                     animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: reducedMotion ? 0 : 24, pointerEvents: 'none' }}
+                    exit={{ opacity: 0, x: reducedMotion ? 0 : 24 }}
                     transition={reducedMotion ? { duration: 0 } : springs.smooth}
                   >
                     {historyReady ? (
@@ -1240,7 +1252,7 @@ function EditorSurface({
                         </p>
                       </div>
                     )}
-                  </motion.div>
+                  </HistoryLayer>
                 )}
               </AnimatePresence>
             </motion.div>
