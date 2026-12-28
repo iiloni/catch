@@ -6,7 +6,7 @@ set -euo pipefail
 node scripts/foundation.ts check --remote
 
 case "$1" in
-    full|docs|web|site)
+    full|docs|merged|web|site)
         python3 branding/preview/derive-preview-icons.py --check
         python3 branding/dev/derive-dev-icons.py --check
         python3 branding/wordmark/compose-catch-lockups.py --icons-json branding/wordmark/wordmark-icon-inputs.json --output-dir apps/web/public/wordmark --check
@@ -15,7 +15,7 @@ case "$1" in
     *) exit 1 ;;
 esac
 
-if [[ "$1" == full || "$1" == docs ]]; then
+if [[ "$1" == full || "$1" == docs || "$1" == merged ]]; then
     exec pnpm check
 fi
 

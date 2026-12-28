@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures';
-import { card, settledBox, signUp } from './helpers';
+import { card, selectAll, settledBox, signUp } from './helpers';
 
 test('the new-note window grows into link capture and preserves its draft', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -249,7 +249,7 @@ test('the dock morphs from close to save, and pasting a link fetches without lea
   await page.keyboard.type('A note worth keeping');
   const saveNote = page.getByRole('button', { name: 'Save note', exact: true });
   await expect(saveNote.locator('.lucide-square-pen')).toBeVisible();
-  await page.keyboard.press('Control+a');
+  await selectAll(editor);
   await page.keyboard.press('Backspace');
   await expect(page.getByRole('button', { name: 'Close new note', exact: true })).toBeVisible();
   await page.keyboard.type('A note worth keeping');

@@ -61,14 +61,17 @@ commit messages, but choose release versions explicitly.
   `main` can reuse verified PR results for the same parent and tree. Main and manual CI
   requests queue by commit and can reuse a previous full pass on that commit.
   Release requires successful `check`, `e2e (desktop)` and `e2e (android)` jobs in a
-  successful main push or manual CI run for the **exact tagged commit**, or in the
+  successful scheduled, main push or manual CI run for the **exact tagged commit**, or in the
   approved run of the PR it was squashed from, when that was a full run of the same parent
-  and Git tree. It waits up to 30 minutes for CI. A green push with skipped jobs is not
+  and Git tree. It waits up to 2 hours for CI. A green push with skipped jobs is not
   evidence by itself: after an [E2E-exempt change](ci.md#e2e-exempt-changes) or a
   [scoped PR](ci.md#what-gets-merged), or if the PR's run cannot be verified, release
   runs full CI on the tag. It does the same if no run appears within a minute.
   Failed or canceled CI on the commit without a previous pass requires an explicit rerun,
   whatever the PR's result.
+  While the last [full run on `main`](ci.md#full-runs-on-main) is red, nothing older than its
+  commit can be released, and that includes promoting a preview. The commit itself or a later
+  one can, once it passes a full run of its own.
 - `tag-release.yml`: manual channel and version-bump inputs call `scripts/release.sh`,
   create its annotated tag on GitHub, then dispatch `release.yml` on that tag. Requests
   queue without cancellation and fetch full history and tags before choosing the next version.
@@ -135,6 +138,8 @@ gh workflow run promote-release.yml --ref main -f preview_tag=v0.4.1-preview
 
 If the stable tag was created but dispatch or builds failed, run **Release** on that stable
 tag to retry. Running **Promote release** again will fail because the tag already exists.
+The same applies when Release stopped because `main` was red: run it on the tag once a full run
+of that commit or a later one has passed.
 
 If GitHub instead refuses to create the stable tag (403 `Resource not accessible by
 integration`), the likely cause is that a file in `.github/workflows` differs between the

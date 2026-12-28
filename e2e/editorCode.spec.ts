@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, type Locator, type Page, test } from './fixtures';
-import { caretToEnd, openNote, signUp } from './helpers';
+import { caretToEnd, openNote, selectTextOf, signUp } from './helpers';
 
 async function revealCodeActions(page: Page, block: Locator) {
   const pill = block.locator('.note-code-toolbar');
@@ -290,13 +290,7 @@ test('explicit languages and plain text choices survive paste, and detection can
   await chooseLanguage(page, language, 'plain', 'Plain text');
   await block.locator('pre > code').click();
   // Clear only this block, leaving the note's other blocks alone.
-  await block.locator('pre > code').evaluate((element) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    const selection = window.getSelection()!;
-    selection.removeAllRanges();
-    selection.addRange(range);
-  });
+  await selectTextOf(block.locator('pre > code'));
   await page.keyboard.press('Backspace');
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page).not.toHaveURL(/[?&]note=/);
