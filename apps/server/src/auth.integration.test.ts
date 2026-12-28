@@ -125,6 +125,9 @@ describe.skipIf(!serverUrl)('sign-in and sessions against Postgres', { timeout: 
     await request('auth/sign-out', 'POST', {}, { Cookie: other.cookie, ...bearer(own.token) });
     expect(await left(other.id)).toHaveLength(1);
     expect(await left(own.id)).toHaveLength(0);
+    // What a device asks when something in front of the server took the mark off a 401.
+    const session = await request('auth/get-session', 'GET', undefined, bearer(own.token));
+    expect([session.status, await session.json()]).toEqual([200, null]);
   });
 
   describe('while a password is replaced', () => {

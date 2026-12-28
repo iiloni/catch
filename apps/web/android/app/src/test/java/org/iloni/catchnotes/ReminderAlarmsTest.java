@@ -4,10 +4,18 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.List;
 import java.util.Locale;
@@ -17,6 +25,7 @@ import org.json.JSONObject;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
@@ -243,5 +252,61 @@ public class ReminderAlarmsTest {
         ReminderAlarms.test(context);
         List<Notification> all = notifications.getAllNotifications();
         assertEquals(0xFFFFC247, all.get(all.size() - 1).color);
+    }
+
+    private static final String UNMARKED_401 = "401 Unauthorized\r\nContent-Length: 0\r\n";
+    private static final String OWN_401 = UNMARKED_401 + "X-Catch-Protocol: 6\r\n";
+
+    private static String ok(String body) {
+        return "200 OK\r\nContent-Length: " + body.length() + "\r\n\r\n" + body;
+    }
+
+    /** Refreshes against a server that gives these answers, and tells whether it keeps the token. */
+    private boolean keepsTheToken(String... answers) throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))) {
+            Thread answering = new Thread(() -> {
+                for (String answer : answers) {
+                    try (Socket socket = server.accept()) {
+                        BufferedReader request = new BufferedReader(
+                                new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                        for (String line; (line = request.readLine()) != null && !line.isEmpty(); ) {}
+                        String whole = answer.contains("\r\n\r\n") ? answer : answer + "\r\n";
+                        socket.getOutputStream().write(
+                                ("HTTP/1.1 " + whole.replaceFirst("\r\n", "\r\nConnection: close\r\n"))
+                                        .getBytes(StandardCharsets.UTF_8));
+                    } catch (IOException closed) {
+                        return;
+                    }
+                }
+                try {
+                    // Anything more finds no server.
+                    server.close();
+                } catch (IOException ignored) {}
+            });
+            answering.start();
+            JSONObject settings = new JSONObject().put("label", "Alice").put("token", "session")
+                    .put("server", "http://127.0.0.1:" + server.getLocalPort()).put("protocol", "6");
+            ReminderAlarms.sync(context, ACCOUNT, settings, alarms(wall(5)));
+            ReminderAlarms.schedule(context);
+            Robolectric.buildService(ReminderRefreshService.class).create().get().refresh();
+            server.close();
+            answering.join();
+        }
+        // Either way the alarms it has stay.
+        assertEquals(1, ReminderAlarms.preferences(context).getStringSet("scheduled", null).size());
+        return ReminderAlarms.accounts(context).getJSONObject(ACCOUNT).has("token");
+    }
+
+    @Test
+    public void onlyTheServerItselfEndsTheSession() throws Exception {
+        ReminderAlarms.sync(context, "bob", new JSONObject().put("label", "Bob"), new JSONArray());
+        // A proxy's: the session stands, or nothing says otherwise.
+        assertTrue(keepsTheToken(UNMARKED_401, ok("{\"user\":{\"id\":\"alice\"}}")));
+        assertTrue(keepsTheToken(UNMARKED_401, UNMARKED_401));
+        assertTrue(keepsTheToken(UNMARKED_401, ok("<html></html>")));
+        assertTrue(keepsTheToken(UNMARKED_401));
+        // The server's own, an older server's, or one that a proxy put its page over.
+        assertFalse(keepsTheToken(OWN_401));
+        assertFalse(keepsTheToken(UNMARKED_401, ok("null")));
     }
 }

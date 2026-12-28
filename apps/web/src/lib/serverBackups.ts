@@ -1,5 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import {
+  API_PROTOCOL_HEADER,
   type BackupItem,
   type BackupOverview,
   type BackupSchedule,
@@ -14,6 +15,7 @@ import {
   compatibleFetch,
   ensureCompatible,
   observeProtocolResponse,
+  observeSignedOut,
   protocolHeaders,
 } from './compatibility';
 import { getServerUrl } from './serverUrl';
@@ -100,13 +102,31 @@ export const serverBackups = {
       // XMLHttpRequest rather than fetch, which cannot report how much has been sent.
       const request = new XMLHttpRequest();
       request.open('POST', url('/upload'));
-      request.setRequestHeader('Authorization', authorization().Authorization);
-      request.setRequestHeader('Content-Type', 'application/octet-stream');
-      for (const [key, value] of Object.entries(protocolHeaders))
+      const headers = new Headers({
+        ...protocolHeaders,
+        ...authorization(),
+        'Content-Type': 'application/octet-stream',
+      });
+      headers.forEach((value, key) => {
         request.setRequestHeader(key, value);
+      });
+      const sentAt = performance.now();
       request.upload.onprogress = (event) => onProgress(event.loaded, event.total);
       request.onerror = () => reject(new BackupRequestError(0, 'The upload was interrupted.'));
       request.onload = async () => {
+        if (request.status === 401) {
+          const mark = request.getResponseHeader(API_PROTOCOL_HEADER);
+          const answer = new Response(null, {
+            status: 401,
+            headers: mark === null ? {} : { [API_PROTOCOL_HEADER]: mark },
+          });
+          try {
+            await observeSignedOut(answer, headers, sentAt);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+        }
         if (request.status === 426) {
           try {
             await observeProtocolResponse(new Response(request.responseText, { status: 426 }));
