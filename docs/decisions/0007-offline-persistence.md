@@ -351,7 +351,7 @@ id. So is an edit that sets another field along with the content, and an upload 
 - Two minutes is past the one after which most proxies answer for a slow server themselves. A server that
   gives rows but takes longer than that for an edit gets the edit again.
 - On top of that comes the time to send the note at 8 KB a second: some two minutes for each megabyte. The
-  limit doubles each time the same change is given up, up to eight times as long, so one that is only slow
+  limit doubles each time the same request is given up, up to eight times as long, so one that is only slow
   gets through. That is past the five minutes after which the server ends a request still arriving.
 - The check alone does not count as an answer, since it works while the database is away. A hidden tab asks
   for no tables, so it gives up only once it is seen again.

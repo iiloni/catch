@@ -689,7 +689,12 @@ async function pushWrites({
         const place = await placeOf(collection);
         // What was sent directly is undone when it fails, so it is waited for.
         const sending = isQueued
-          ? unlessUnanswered(transaction.id, wasAway, giveUp, request)
+          ? unlessUnanswered(
+              `${transaction.id}:${mutations[0]?.globalKey}`,
+              wasAway,
+              giveUp,
+              request,
+            )
           : request();
         return { sentAt: place, answer: sending && ownAnswer(await sending) };
       });
