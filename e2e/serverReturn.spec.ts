@@ -158,6 +158,38 @@ test('changes are sent soon after the server is back, though it holds the tables
   await waitForSyncedRow(page, 'Bake rye');
 });
 
+test('a change that gets no answer does not hold up the others once the server is back', async ({
+  page,
+}) => {
+  await start(page);
+  let isAway = false;
+  const sent: string[] = [];
+  await page.route('**/api/**', async (route) => {
+    if (isAway) return route.abort('connectionrefused');
+    const titles = titleSent(route.request());
+    sent.push(...titles);
+    // The server vanishes with the first change on its way, without closing the connection.
+    if (titles.length > 0 && sent.length === 1) {
+      isAway = true;
+      return;
+    }
+    return route.fallback();
+  });
+  await retitle(page, 'Bake bread', 'Bake rye');
+  await retitle(page, 'Simmer stock', 'Simmer broth');
+  await expect.poll(() => sent).toEqual(['Bake rye']);
+  await expect(waiting(page)).toHaveAccessibleName('Offline, 2 changes waiting', {
+    timeout: 30_000,
+  });
+  isAway = false;
+  await expect
+    .poll(() => sent, { timeout: 60_000, intervals: [50] })
+    .toEqual(['Bake rye', ...TITLES]);
+  await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
+  await waitForSyncedRow(page, 'Bake rye');
+  await waitForSyncedRow(page, 'Simmer broth');
+});
+
 test('a change that a proxy refuses is not sent over and over while a table fails', async ({
   page,
   isMobile,

@@ -333,6 +333,50 @@ describe.skipIf(!serverUrl)('a change that is sent again', () => {
     });
   });
 
+  // The app gives up a request that gets no answer and sends it again, so the first copy can arrive
+  // after a newer change. It does so only with these two (`isSafeWhenLate` in the app's `api.ts`):
+  // the late copy of any other request would undo that newer change.
+  describe('and whose first copy arrives after a newer one', () => {
+    it('leaves the newer text of a note', async () => {
+      const edit = (text: string, operationId: string) =>
+        send('PATCH', `/notes/${NOTE}`, {
+          content: paragraph(text),
+          history: history(operationId),
+        });
+      await edit('Old', FIRST);
+      await edit('New', SECOND);
+      expect(await edit('Old', FIRST)).toEqual({ txid: null });
+      const [note] = await database.select().from(schema.notes);
+      expect(note?.content).toEqual(paragraph('New'));
+      expect(note?.searchText).toBe('New');
+    });
+
+    it('leaves the newer state of a vault note', async () => {
+      await send('POST', '/vault', VAULT);
+      await send('POST', '/vault/notes', { id: SEALED, data: 'AAAA', history: history(id('6')) });
+      const edit = (data: string, operationId: string) =>
+        send('PATCH', `/vault/notes/${SEALED}`, { data, history: history(operationId) });
+      await edit('BBBB', FIRST);
+      await edit('CCCC', SECOND);
+      expect(await edit('BBBB', FIRST)).toEqual({ txid: null });
+      const [note] = await database.select().from(schema.vaultNotes);
+      expect(note?.data).toBe('CCCC');
+    });
+
+    it('leaves a newer edit from another tab', async () => {
+      const edit = (text: string, operationId: string, originId: string) =>
+        send('PATCH', `/notes/${NOTE}`, {
+          content: paragraph(text),
+          history: history(operationId, originId),
+        });
+      await edit('Old', FIRST, ORIGIN);
+      await edit('New', SECOND, OTHER_ORIGIN);
+      await edit('Old', FIRST, ORIGIN);
+      const [note] = await database.select().from(schema.notes);
+      expect(note?.content).toEqual(paragraph('New'));
+    });
+  });
+
   it('names the same one after its row was frozen', async () => {
     const edit = { content: paragraph('Mine'), history: history(FIRST) };
     const made = await change('PATCH', `/notes/${NOTE}`, edit);
