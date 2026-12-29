@@ -770,8 +770,13 @@ describe('a device that cannot store how a try went', { timeout: 20_000 }, () =>
   describe('and streams what the server has meanwhile', () => {
     /** Brings what a transaction did to the tags, once the page asks for more. */
     let stream: (txid: number, ...rows: Tag[]) => Promise<void>;
+    /** The server makes its log anew, and gives the tags from the start. */
+    let startLogAnew: () => Promise<void>;
+    /** Electric's client remembers the logs that ended, so no two tests have the same. */
+    let logs = 0;
 
     beforeEach(async () => {
+      let log = `log-${++logs}`;
       let answer: ((response: Response) => void) | undefined;
       mocks.tags = () =>
         new Promise((resolve) => {
@@ -790,12 +795,25 @@ describe('a device that cannot store how a try went', { timeout: 20_000 }, () =>
           new Response(JSON.stringify([...messages, { headers: { control: 'up-to-date' } }]), {
             headers: {
               'content-type': 'application/json',
-              'electric-handle': 'log',
+              'electric-handle': log,
               'electric-offset': `${txid}_0`,
               'electric-cursor': String(txid),
               'electric-up-to-date': '',
               'electric-schema': '{}',
             },
+          }),
+        );
+        await pass(100);
+      };
+      startLogAnew = async () => {
+        await vi.waitFor(() => expect(answer).toBeDefined());
+        const respond = answer;
+        answer = undefined;
+        log = `log-${++logs}`;
+        respond?.(
+          new Response(JSON.stringify([{ headers: { control: 'must-refetch' } }]), {
+            status: 409,
+            headers: { 'content-type': 'application/json', 'electric-handle': log },
           }),
         );
         await pass(100);
@@ -871,6 +889,49 @@ describe('a device that cannot store how a try went', { timeout: 20_000 }, () =>
         expect(await stored()).toEqual([]);
         expect(await taken()).toEqual([]);
       });
+    });
+
+    it('keeps nothing that is given up in another log before there is room', async () => {
+      const { empty } = await takeWhileFull(() => create('Garden', second));
+      // Until nothing waits for its rows any more, which would hold back those of the other log.
+      await pass(40_000);
+      await startLogAnew();
+      await stream(3);
+      await pass(40_000);
+      await stream(4);
+      empty();
+      await pass(60_000);
+      expect(await stored()).toEqual([]);
+      expect(await taken()).toEqual([]);
+    });
+
+    it('keeps nothing of what the device stored although it said that it could not', async () => {
+      const { put } = IDBObjectStore.prototype;
+      let empty = () => {};
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        value,
+        key,
+      ) {
+        const { transaction } = this;
+        if (String(key).startsWith('taken:'))
+          transaction.oncomplete = (event) => {
+            empty = fill();
+            transaction.onabort?.(event);
+          };
+        return put.call(this, value, key);
+      });
+      mocks.request.mockReset().mockResolvedValue({ txid: 7 });
+      await create('Garden', second);
+      await pass(100);
+      expect(await taken()).toHaveLength(1);
+      // Until nothing waits for its rows any more, or their arrival would have it tried again.
+      await pass(40_000);
+      empty();
+      await stream(7, tag('Garden', second));
+      await pass(60_000);
+      expect(await stored()).toEqual([]);
+      expect(await taken()).toEqual([]);
     });
 
     it('keeps nothing that has its rows saved just as it is stored', async () => {

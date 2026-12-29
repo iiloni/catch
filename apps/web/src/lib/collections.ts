@@ -537,10 +537,11 @@ const takenInOrder: TakenStore | null = outboxStorage.taken && {
   },
   revise: async (id, revise) => {
     const value = unkept.get(id);
-    if (value === undefined) return outboxStorage.taken?.revise(id, revise);
-    const next = revise(value);
-    if (next === null) unkept.delete(id);
-    else unkept.set(id, next);
+    const next = value === undefined ? null : revise(value, true);
+    if (next !== null) return void unkept.set(id, next);
+    unkept.delete(id);
+    // Also one that is dropped as it waits: the device may have it, though it said that it could not.
+    await outboxStorage.taken?.revise(id, revise);
   },
 };
 
@@ -689,7 +690,12 @@ async function pushWrites({
         const place = await placeOf(collection);
         // What was sent directly is undone when it fails, so it is waited for.
         const sending = isQueued
-          ? unlessUnanswered(transaction.id, wasAway, giveUp, request)
+          ? unlessUnanswered(
+              `${transaction.id}:${mutations[0]?.globalKey}`,
+              wasAway,
+              giveUp,
+              request,
+            )
           : request();
         return { sentAt: place, answer: sending && ownAnswer(await sending) };
       });

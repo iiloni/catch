@@ -310,6 +310,18 @@ describe('a text edit that the server never answers', { timeout: 20_000 }, () =>
     expect(names()).toEqual([first, first, next]);
   });
 
+  it('has no more time for how often another one of the same change was lost', async () => {
+    answers = [silence, silence, async () => json({ txid: 7 }), silence];
+    // As a change to several vault notes at once, each of which is sealed whole.
+    await make(() => {
+      edit(NOTE, 'new')();
+      edit(OTHER, 'other')();
+    });
+    // Two minutes, four, and then two for the other one.
+    await syncFor(9 * MINUTE);
+    expect(names()).toEqual([first, first, first, next, next]);
+  });
+
   it('is neither blocked nor discarded, though a proxy refused it before', async () => {
     answers = [async () => new Response('<h1>Forbidden</h1>', { status: 403 }), silence, silence];
     await make(edit(NOTE, 'new'));

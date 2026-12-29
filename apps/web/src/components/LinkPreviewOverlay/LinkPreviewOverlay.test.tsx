@@ -1,5 +1,6 @@
 import type { Attachment, LinkPreview, Note } from '@catch/shared';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { animate } from 'motion/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { linkOverlay } from '@/lib/linkPreviews';
@@ -7,6 +8,10 @@ import { link, makeNote, makePreview, paragraph } from '@/test/links';
 import { LinkPreviewOverlay } from './LinkPreviewOverlay';
 
 vi.mock('@/lib/notes');
+vi.mock('motion/react', async (original) => {
+  const motion = await original<typeof import('motion/react')>();
+  return { ...motion, animate: vi.fn(motion.animate) };
+});
 const previews = new Map<string, LinkPreview>([
   ['https://a.example/', makePreview('https://a.example/', { title: 'Page A' })],
 ]);
@@ -144,6 +149,17 @@ describe('LinkPreviewOverlay', () => {
     rerender(<LinkPreviewOverlay />);
     expect(linkOverlay.get()).toBeNull();
     href = '/';
+  });
+
+  it('closes in one go when it is drawn again meanwhile', async () => {
+    const { rerender } = show();
+    act(() => linkOverlay.set(null));
+    vi.mocked(animate).mockClear();
+    rerender(<LinkPreviewOverlay />);
+    rerender(<LinkPreviewOverlay />);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(animate).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
   it.each([
