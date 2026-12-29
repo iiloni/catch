@@ -192,11 +192,6 @@ stop_production() {
     rm -rf "$e2e_dir"
 }
 
-# "off" repeats a test at full speed, over the --trace that scripts/chosen-e2e.ts asks for. A trace
-# slows the page, which can hide a flaky test.
-trace=()
-[[ ${E2E_TRACE:-on} == on ]] || trace=("--trace=$E2E_TRACE")
-
 run_production_e2e() {
     local development_url='' status
     [[ -f $env_file ]] || {
@@ -210,7 +205,7 @@ run_production_e2e() {
     E2E_BASE_URL=$(app_url) E2E_DEVELOPMENT_URL=$development_url \
         NODE_EXTRA_CA_CERTS="$e2e_dir/cert.pem" \
         run_with_memory_limit "$e2e_memory" \
-        pnpm --dir "$repo_root" exec playwright test "$@" "${trace[@]}" || {
+        pnpm --dir "$repo_root" exec playwright test "$@" || {
         status=$?
         explain_app_memory 0
         return "$status"
@@ -314,7 +309,7 @@ case "$command" in
         E2E_BASE_URL=$development_url \
             E2E_DEVELOPMENT_URL=${GITHUB_ACTIONS:+$development_url} \
             run_with_memory_limit "$e2e_memory" \
-            pnpm --dir "$repo_root" exec playwright test "$@" "${trace[@]}" || {
+            pnpm --dir "$repo_root" exec playwright test "$@" || {
             status=$?
             # The container is new, so whatever its limit ended was in this run.
             explain_app_memory 0

@@ -164,8 +164,9 @@ an hour at most, so agents run it in the background. Without repeats it starts a
   to run, or a name that matches nothing. It fails afterwards when the layout skipped all
   chosen tests, or all those in a spec you named.
 - Each machine that fails uploads its Playwright report, screenshots and traces for 7 days. Every
-  test records a trace here, unlike in CI, which makes tests about a fifth slower. A test that
-  fails only on a quick page can then pass every time: repeat such a one with `-f trace=off`.
+  test records a trace here, unlike in CI, which makes tests about a fifth slower. That is enough
+  to hide some races, so a test that fails only on a quick page can pass every time.
+  `-f trace=off` turns it off.
 - Several runs on one branch don't cancel each other, or CI. The owner's repositories share 40
   machines, so ask for more than one only when a run would take long. A machine stops after
   60 minutes.
@@ -548,13 +549,19 @@ without it, every merge runs the full suite again and the rules below stop apply
 the same commit, and stops at the first failure. Its result says what to do. Nothing here watches
 these runs or reruns them, so the maintainer looks at them, or has an agent do it:
 
-- **It is red, so something failed again:** treat it as a real fault. The run's summary names it. If
-  the summary names nothing, look at the job's log. Running into the 60-minute limit or a report
-  that can't be read counts as failing again. If the job's own setup broke, rerun the failed jobs
-  as below.
+- **It is red, and the summary says "Failed again":** treat it as a real fault. More than 10 failed
+  tests count as one without being repeated.
+- **It is red, and the summary says "Failed outside of any test":** that is a real fault too, such as
+  a spec file that doesn't load, which it names. Nothing is repeated then. What else failed in that
+  run is listed as "Not repeated" and may be a fault of its own, so check each by hand: repeat a
+  test with [`e2e.yml`](#chosen-e2e-tests), and run a command as it is listed. More than 10 tests
+  are only counted there, and the logs of the failed jobs name them.
+- **It is red, and the summary says neither:** look at the job's log. Running into the 60-minute
+  limit or a report that can't be read counts as failing again. If the job's own setup broke, rerun
+  the failed jobs as below.
 - **It is green, so no repeated test failed again:** first look at why each job failed. A job that
-  failed without a failed test isn't repeated, for example when a spec file didn't load, and that
-  can be a real fault. Otherwise rerun the failed jobs once they have all ended, with
+  failed before its tests ran leaves nothing to repeat, for example when its stack didn't start,
+  and that can be a real fault. Otherwise rerun the failed jobs once they have all ended, with
   `gh run rerun <run id> --failed`. If they fail again, treat it as a real fault.
 - **It was skipped because `reuse` failed:** the log of `reuse` names the earlier full run that failed
   on the same commit. Go by that run and leave this one alone.

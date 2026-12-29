@@ -33,7 +33,7 @@ on:
         options: [production, development]
         default: production
       trace:
-        description: Whether to record traces. They slow the page, which can hide a flaky test
+        description: Record a trace of each test (off can show races that recording hides)
         type: choice
         options: ['on', 'off']
         default: 'on'
@@ -53,9 +53,9 @@ env:
   LAYOUT: ${{ inputs.layout }}
   REPEAT: ${{ inputs.repeat }}
   MACHINES: ${{ inputs.machines }}
+  TRACE: ${{ inputs.trace }}
   # For scripts/dev.sh and the Playwright configuration.
   CATCH_STACK: ${{ inputs.build }}
-  E2E_TRACE: ${{ inputs.trace }}
 
 jobs:
   # Bad inputs, and names that match no test, end here, before any stack starts.
