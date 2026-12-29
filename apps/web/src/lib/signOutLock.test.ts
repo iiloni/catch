@@ -8,7 +8,8 @@ vi.mock('./auth', () => ({
 
 let lock: typeof import('./signOutLock');
 let waitsForSignOut: typeof import('./signInWait')['waitsForSignOut'];
-const isLeaving = (userId: string) => lock.isLeaving(userId);
+let marks: typeof import('./signOutMark');
+const isLeaving = (userId: string) => marks.isLeaving(userId);
 const isSigningOut = (userId: string) => lock.isSigningOut(userId);
 const signOutSettled = (userId: string) => lock.signOutSettled(userId);
 const whileSigningOut = (
@@ -114,6 +115,7 @@ beforeEach(async () => {
   // A test that ends with a sign-out still running leaves its wait behind.
   vi.resetModules();
   lock = await import('./signOutLock');
+  marks = await import('./signOutMark');
   ({ waitsForSignOut } = await import('./signInWait'));
   vi.useFakeTimers();
   localStorage.clear();
@@ -342,6 +344,23 @@ describe.each(['with', 'without'])('signing in again %s Web Locks', (locks) => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(goesOn).toEqual([true, false]);
   });
+});
+
+it('knows whether another tab signs the account out as well', async () => {
+  const joined: boolean[] = [];
+  const ask = async (_: unknown, isJoined: () => Promise<boolean>) =>
+    void joined.push(await isJoined());
+  await lock.whileSigningOut('ada', ask);
+  signOutElsewhere('bob');
+  await lock.whileSigningOut('ada', ask);
+  signOutElsewhere('ada');
+  await lock.whileSigningOut('ada', ask);
+  Reflect.deleteProperty(navigator, 'locks');
+  await lock.whileSigningOut('ada', ask);
+  signOutElsewhere('ada');
+  await vi.advanceTimersByTimeAsync(0);
+  await lock.whileSigningOut('ada', ask);
+  expect(joined).toEqual([false, false, true, false, true]);
 });
 
 it('gives a stuck sign-out time to hear of the sign-in that went ahead', async () => {

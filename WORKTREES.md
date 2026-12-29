@@ -38,9 +38,10 @@ waits for memory and nothing is limited.
 
 Only the app is published to the host, on one port per worktree. The stack that `e2e-production`
 starts for its run takes a free port from 8080 to 11999, a range none of the companion repos use.
-Postgres and Electric stay
-on the stack's private network. The pnpm download cache (`catch-pnpm-store`) is the only
-volume shared between worktrees.
+Postgres and Electric stay on the stack's private network. That Postgres doesn't wait for the disk
+(`fsync=off`), which keeps the integration tests quick on a busy machine: if the whole computer
+crashes, its data may be damaged, and `./scripts/dev.sh reset` starts anew. The pnpm download cache
+(`catch-pnpm-store`) is the only volume shared between worktrees.
 Each worktree also keeps its own pnpm metadata cache, so repeated `up` runs can reuse
 lockfile supply-chain verification results.
 

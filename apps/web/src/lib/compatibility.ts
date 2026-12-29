@@ -6,7 +6,9 @@ import {
   protocolErrorSchema,
   protocolRangeSchema,
 } from '@catch/shared';
+import { getAuthToken } from './auth';
 import { catchUp } from './catchUp';
+import { refuseHeld } from './heldChanges';
 import { getServerUrl } from './serverUrl';
 import { tryAgainSoon } from './shapeRetry';
 import { getSyncStatus, subscribeToSyncStatus, updateSyncStatus } from './syncStatus';
@@ -40,7 +42,7 @@ const refusedTables = new Map<string, AbortSignal | null | undefined>();
  */
 const LET_THROUGH_MS = 2000;
 
-/** Whether a proxy turns tables away with a 401, so the server gives no rows of theirs. */
+/** Whether a proxy turns tables away with a 401. */
 export function areTablesTurnedAway() {
   return refusedTables.size > 0;
 }
@@ -334,19 +336,33 @@ export async function observeSignedOut(
   updateSyncStatus({ signedOut: true });
 }
 
-export const compatibleFetch: typeof fetch = (input, init) => gatedFetch(input, init, true);
+export const compatibleFetch: typeof fetch = (input, init) =>
+  gatedFetch(input, init, { ownSession: true, beforeChange: refuseHeld });
+
+/** Also while the account signs out, for what the sign-out itself has the server change. */
+export const unheldFetch: typeof fetch = (input, init) =>
+  gatedFetch(input, init, { ownSession: true });
 
 /**
  * A request sent with the token of an account that is signed in on this device but is not
  * the one this page uses (ADR 0019). Its session ending says nothing about this page's.
  */
-export const compatibleFetchAsOther: typeof fetch = (input, init) => gatedFetch(input, init, false);
+export const compatibleFetchAsOther: typeof fetch = (input, init) =>
+  gatedFetch(input, init, { ownSession: false });
 
 async function gatedFetch(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
-  ownSession: boolean,
-  send: typeof fetch = (...request) => fetch(...request),
+  {
+    ownSession,
+    beforeChange,
+    send = (...request) => fetch(...request),
+  }: {
+    ownSession: boolean;
+    /** Runs as a request that may change something is about to leave. */
+    beforeChange?: () => void;
+    send?: typeof fetch;
+  },
 ) {
   await ensureCompatible();
   const headers = new Headers(input instanceof Request ? input.headers : undefined);
@@ -356,7 +372,10 @@ async function gatedFetch(
   headers.set(API_PROTOCOL_HEADER, String(API_PROTOCOL_VERSION));
   const credentials = init?.credentials ?? credentialsFor(headers);
   const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-  if (method !== 'GET' && method !== 'HEAD') writesSent += 1;
+  if (method !== 'GET' && method !== 'HEAD') {
+    beforeChange?.();
+    writesSent += 1;
+  }
   const sentAt = performance.now();
   const response = await send(input, { ...init, credentials, headers });
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
@@ -393,17 +412,20 @@ function noteLetThrough(table: string) {
 
 /** Sends a table's request, which is let through if it is held after the last was refused. */
 const tableFetch = (table: string, input: RequestInfo | URL, init?: RequestInit) =>
-  gatedFetch(input, init, true, async (...request) => {
-    catchUp.sent(input);
-    if (!refusedTables.has(table)) return fetch(...request);
-    // For the request alone: once it is refused, the server can be slow to say whether the session
-    // stands.
-    const timer = setTimeout(() => noteLetThrough(table), LET_THROUGH_MS);
-    try {
-      return await fetch(...request);
-    } finally {
-      clearTimeout(timer);
-    }
+  gatedFetch(input, init, {
+    ownSession: true,
+    send: async (...request) => {
+      catchUp.sent(input);
+      if (!refusedTables.has(table)) return fetch(...request);
+      // For the request alone: once it is refused, the server can be slow to say whether the session
+      // stands.
+      const timer = setTimeout(() => noteLetThrough(table), LET_THROUGH_MS);
+      try {
+        return await fetch(...request);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
   });
 
 /** Keep Electric's stream alive but idle; its default handling terminates on a 426. */
@@ -453,3 +475,26 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
     }
   }
 };
+
+/**
+ * Whether the server would give this page the rows of a table now, for one whose own database is
+ * silent. The check does not say so, as a proxy can let it through and refuse the tables. Nor do the
+ * streams: a page that starts asks for no table before the device has said how far it has its rows.
+ * So this asks for the table as a page without rows does, and leaves those unread.
+ */
+export async function serverGivesRows(shape: string) {
+  try {
+    await checkCompatibility(true);
+    const { incompatibility, signedOut } = getSyncStatus();
+    if (incompatibility || signedOut) return false;
+    const response = await compatibleFetch(`${getServerUrl()}/api/shapes/${shape}?offset=-1`, {
+      cache: 'no-store',
+      headers: { Authorization: `Bearer ${getAuthToken() ?? ''}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    await response.body?.cancel();
+    return response.ok && response.headers.has('electric-handle');
+  } catch {
+    return false;
+  }
+}

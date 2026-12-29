@@ -275,7 +275,8 @@ test('nothing is sent for an account that signed out while the server was away',
   await expect.poll(() => tries(page), { timeout: 60_000 }).toBeGreaterThan(2);
   await page.evaluate(async () => {
     const { signOutCurrentAccount } = await import('/src/lib/accounts.ts');
-    void signOutCurrentAccount();
+    // However much that deletes.
+    void signOutCurrentAccount(null);
   });
   await expect(page.getByLabel('Email')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   isAway = false;

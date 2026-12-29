@@ -71,10 +71,12 @@ all of it with the last offset it read. `ShapeLogs.fetchFor` (`lib/shapeLog.ts`)
 nothing more, once a stream has caught up, until those rows are there.
 
 If the device's rows cannot be read, or its database has answered nothing for ten seconds while the
-server answers, the collection starts over without the device: that page takes all rows from the server
-and saves none, and the next page tries the device again. Offline, or while sync is paused because the
-app and the server are too far apart or the session ended, it waits on, since the device's rows are all
-there is. Every statement counts as an answer, whichever collection it is for (`onSilence`). A database
+server would give its rows, the collection starts over without the device: that page takes all rows from
+the server and saves none, and the next page tries the device again. Offline, behind a proxy that refuses
+the table, or while sync is paused because the app and the server are too far apart or the session ended,
+it waits on, since the device's rows are all there is. The compatibility check does not tell of such a
+proxy, and a page that starts has asked for no table yet, so it asks for that collection's own
+(`serverGivesRows` in `lib/compatibility.ts`). Every statement counts as an answer, whichever collection it is for (`onSilence`). A database
 that is only slow is therefore waited for: with a dozen collections in line, each would otherwise give up
 on its own, and the page would download everything. A tab hears only its own
 statements, so one that waits ten seconds for another tab's save still takes the database for silent.
@@ -328,8 +330,7 @@ random, so devices do not all return at once. A server that is still away gets n
   tried again all the same, after the same wait (`keepTrying` in `lib/outboxLeader.ts`): the library
   would set no time for it, and it would hold up all that wait behind it. Nor does the outbox stop when a
   change that is done cannot be removed (below).
-- Nothing is woken while the account is signing out, which deletes what waits. If that is cut short,
-  the outbox tries again as the tab finds out (`resumeOutbox`).
+- While the account is signing out it may be woken, but sends nothing: see ADR 0019.
 
 **A text edit that gets no answer is given up and sent again.** A server or a network that vanishes
 without closing the connection leaves a request open for as long as the browser waits, and every change
@@ -350,7 +351,7 @@ id. So is an edit that sets another field along with the content, and an upload 
 - Two minutes is past the one after which most proxies answer for a slow server themselves. A server that
   gives rows but takes longer than that for an edit gets the edit again.
 - On top of that comes the time to send the note at 8 KB a second: some two minutes for each megabyte. The
-  limit doubles each time the same change is given up, up to eight times as long, so one that is only slow
+  limit doubles each time the same request is given up, up to eight times as long, so one that is only slow
   gets through. That is past the five minutes after which the server ends a request still arriving.
 - The check alone does not count as an answer, since it works while the database is away. A hidden tab asks
   for no tables, so it gives up only once it is seen again.
@@ -374,7 +375,11 @@ therefore takes changes out in the order they were done, wherever that happens:
   stored as it is now once that works again, and not before the part that the server has is kept.
 - What is left is tried again before each later change to the outbox, and by a timer after 1 second, then
   2 and so on, up to a minute. The timer sends nothing. It ends when nothing is left, and changes nothing
-  while the account is signing out. What could not be kept as taken is kept then, if possible.
+  while the account is signing out. What could not be kept as taken is kept then, if possible: with the
+  place in the log it has by then, and not if its rows are saved already. With its first place, a page
+  that opens offline would take newer rows of others for its own. Left behind, it could bring back a
+  deleted row once the log is made anew. So one that is given up goes at once: it is not on the device
+  yet, so no other tab can have moved it along.
 - What is done is not unsent. The page holds a Web Lock named after each one that is left, and
   `queuedWriteIds` leaves those out, for a sign-out in any tab. The browser lets go of them with the page,
   since the next one does send them. Without Web Locks another tab still counts them.

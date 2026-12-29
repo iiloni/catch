@@ -12,7 +12,7 @@ import {
   type StorageAdapter,
   WebOnlineDetector,
 } from '@tanstack/offline-transactions';
-import { areTablesTurnedAway, checkCompatibility, onServerBack } from './compatibility';
+import { onServerBack, serverGivesRows } from './compatibility';
 import { finishedWrites } from './finishedWrites';
 import {
   isPast,
@@ -73,13 +73,30 @@ export async function openLocalDatabase(
 export function createOutboxStorage(
   userId: string | null,
   isSigningOut = () => false,
-  signOutSettled = async () => {},
+  hold: Partial<SignOutHold> = {},
 ): OutboxStorage {
   if (!userId) return new MemoryStorage();
-  return new IndexedDBOutbox(outboxName(userId), 'transactions', isSigningOut, signOutSettled);
+  return new IndexedDBOutbox(outboxName(userId), 'transactions', isSigningOut, {
+    isHeld: isSigningOut,
+    isEarlier: () => false,
+    settled: async () => {},
+    ...hold,
+  });
 }
 
+/** How a sign-out holds up new writes. */
+type SignOutHold = {
+  /** Whether a new write has to wait: also while the sign-out counts those it would delete. */
+  isHeld: () => boolean;
+  /** Whether the write with this id was made before that, so that the count waits for it. */
+  isEarlier: (id: string) => boolean;
+  /** Settles once the sign-out has finished, or has been called off. */
+  settled: () => Promise<void>;
+};
+
 type OutboxStorage = StorageAdapter & {
+  /** Whether new writes wait for a sign-out to settle. */
+  isWaiting: () => boolean;
   /** Rejects when the store cannot be opened. */
   open: () => Promise<void>;
   /**
@@ -118,8 +135,6 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   private readonly gone = new Set<string>();
   /** Those this page has stored or read. */
   private readonly known = new Set<string>();
-  /** Whether a sign-out deleted the store. */
-  private deleted = false;
   /** New writes wait here for a sign-out to settle. */
   private waiting: Promise<void> | null = null;
 
@@ -127,7 +142,7 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     dbName: string,
     storeName: string,
     private readonly isSigningOut: () => boolean,
-    private readonly signOutSettled: () => Promise<void>,
+    private readonly hold: SignOutHold,
   ) {
     super(dbName, storeName);
     // biome-ignore lint/complexity/useLiteralKeys: private.
@@ -169,15 +184,14 @@ class IndexedDBOutbox extends IndexedDBAdapter {
   }
 
   private async openAfterSignOut(openDB: () => Promise<IDBDatabase>) {
-    // Reading would make it anew too.
-    if (this.deleted) this.refuseWhileSigningOut();
+    // Another tab may have deleted it, and reading would make it anew too.
+    // biome-ignore lint/complexity/useLiteralKeys: private.
+    if (this['db'] === null) this.refuseWhileSigningOut();
     const connection = await openDB();
-    this.deleted = false;
     // Another tab that signs the account out deletes the outbox. Kept open, this connection would
     // hold that up, and with it signing in again, and what is queued here since would go with it.
     connection.onversionchange = () => {
       connection.close();
-      this.deleted = true;
       // biome-ignore lint/complexity/useLiteralKeys: private.
       if (this['db'] === connection) this['db'] = null;
     };
@@ -206,7 +220,8 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     if (this.isSigningOut() && this.known.has(key)) return;
     // The account stays if its sign-out is cut short, and then this must not be lost. Another tab
     // can find that first: what is written then still goes after what waits here.
-    if (this.isSigningOut() || this.waiting) await this.waitForSignOut();
+    if (this.isSigningOut() || (this.isLater(key) && (this.hold.isHeld() || this.waiting)))
+      await this.waitForSignOut();
     this.refuseWhileSigningOut();
     if (this.gone.has(key)) return;
     await super.set(key, value);
@@ -287,8 +302,17 @@ class IndexedDBOutbox extends IndexedDBAdapter {
     await (navigator.locks ? navigator.locks.request(name, run) : run());
   }
 
+  isWaiting() {
+    return this.waiting !== null;
+  }
+
+  /** Whether a write is not one of those that a sign-out counts. */
+  private isLater(key: string) {
+    return !this.known.has(key) && !this.hold.isEarlier(key.slice(QUEUED.length));
+  }
+
   private waitForSignOut() {
-    this.waiting ??= Promise.race([this.signOutSettled(), wait(SIGN_OUT_WAIT_MS)]).finally(() => {
+    this.waiting ??= Promise.race([this.hold.settled(), wait(SIGN_OUT_WAIT_MS)]).finally(() => {
       this.waiting = null;
     });
     return this.waiting;
@@ -372,17 +396,40 @@ export async function deleteLocalDatabase(userId: string) {
   else await removeBrowserDatabase(name);
 }
 
-/** The VFS keeps a database and its journals as files named after it. */
+const browserFile = (name: string) => `${name}.sqlite`;
+
+/**
+ * The VFS keeps a database and its journals as files named after it. Rejects if any is left, as one
+ * that a tab still has open is, once it has deleted what it can.
+ */
 async function removeBrowserDatabase(name: string) {
   // Without a file system, as over plain HTTP, there never was a database.
   const root = await navigator.storage?.getDirectory?.();
   if (!root) return;
-  for await (const entryName of root.keys()) {
-    if (entryName.startsWith(name)) await root.removeEntry(entryName, { recursive: true });
+  const files: string[] = [];
+  // With the dot, or an account whose id starts with this one's would lose its database.
+  for await (const entryName of root.keys())
+    if (entryName.startsWith(`${name}.`)) files.push(entryName);
+  const errors: unknown[] = [];
+  // The database sorts before its journals. While it is there they stay too: its account may sign in
+  // again and open it, and one cut off in the middle of a save is broken without its journal.
+  for (const entryName of files.sort()) {
+    try {
+      await root.removeEntry(entryName, { recursive: true });
+    } catch (error) {
+      if (entryName === browserFile(name)) throw error;
+      errors.push(error);
+    }
   }
+  if (errors.length > 0) throw errors[0];
 }
 
+/** Whether a database was not deleted because a tab, maybe one that is closing, has it open. */
+export const isInUse = (error: unknown) =>
+  error instanceof DOMException && error.name === 'NoModificationAllowedError';
+
 class MemoryStorage implements OutboxStorage {
+  isWaiting = () => false;
   open = async () => {};
   rehearseRemoval = async () => {};
   readonly taken = null;
@@ -478,24 +525,23 @@ function onSilence(answers: Answers, onSilent: () => void) {
 }
 
 /**
- * Settles as the read does, but rejects one of a silent database while the server answers, which can
- * give the rows instead. Offline, or while sync is paused, the device's are all there is, so it waits
- * on.
+ * Settles as the read does, but rejects one of a silent database while the server can give the rows of
+ * this collection instead. Offline, behind a proxy that refuses them, or while sync is paused, the
+ * device's are all there is, so it waits on.
  */
-function readOrGiveUp<T>(reading: Promise<T>, answers: Answers) {
+function readOrGiveUp<T>(id: string, reading: Promise<T>, answers: Answers) {
   return new Promise<T>((resolve, reject) => {
-    const stop = onSilence(answers, () => {
+    let asking = false;
+    const stop = onSilence(answers, async () => {
+      if (asking) return;
+      asking = true;
       const heard = answers.count;
-      checkCompatibility(true).then(
-        () => {
-          const { incompatibility, signedOut } = getSyncStatus();
-          if (incompatibility || signedOut || areTablesTurnedAway()) return;
-          if (answers.count !== heard) return;
-          stop();
-          reject(new Error('The database does not answer.'));
-        },
-        () => {},
-      );
+      const givesRows = await serverGivesRows(id);
+      asking = false;
+      // The database may have answered while the server was asked.
+      if (!givesRows || answers.count !== heard) return;
+      stop();
+      reject(new Error('The database does not answer.'));
     });
     reading.then(resolve, reject).finally(stop);
   });
@@ -702,7 +748,7 @@ function saveInOrder(
     try {
       const asking = ask();
       turns.begin(id, asking);
-      return await readOrGiveUp(asking, answers);
+      return await readOrGiveUp(id, asking, answers);
     } catch (error) {
       giveUp(id, error);
       return nothing;
@@ -760,7 +806,7 @@ function saveInOrder(
     try {
       const asking = ask();
       turns.begin(id, asking);
-      const rows = await readOrGiveUp(asking, answers);
+      const rows = await readOrGiveUp(id, asking, answers);
       read.add(id);
       turns.end(id);
       return rows;
@@ -841,7 +887,7 @@ async function openBrowserDatabase(
     openBrowserWASQLiteOPFSDatabase,
   } = await import('@tanstack/browser-db-sqlite-persistence');
   const database = await openInTurn(() =>
-    openBrowserWASQLiteOPFSDatabase({ databaseName: `${name}.sqlite` }),
+    openBrowserWASQLiteOPFSDatabase({ databaseName: browserFile(name) }),
   );
   const answers: Answers = { count: 0 };
   const persistence = createBrowserWASQLitePersistence({
@@ -1006,10 +1052,12 @@ async function openNativeDatabase(
  * Whether the device has a network connection. The Android app asks the OS through the
  * Network plugin rather than trusting the WebView's `navigator.onLine`.
  */
-export function createOnlineDetector(isSigningOut = () => false): OnlineDetector & {
+export function createOnlineDetector(): OnlineDetector & {
   isConnected: () => boolean;
-  /** As `subscribe`, but not when it is only the server that is back. */
+  /** As `subscribe`, but not when only the outbox is woken, as it is when the server is back. */
   onConnection: (listener: () => void) => () => void;
+  /** Has the outbox send at once what waits for its next try, by then up to 78 seconds away. */
+  wakeOutbox: () => void;
 } {
   const network = Capacitor.isNativePlatform()
     ? new NativeOnlineDetector()
@@ -1021,24 +1069,22 @@ export function createOnlineDetector(isSigningOut = () => false): OnlineDetector
     blocked = next;
     network.notifyOnline();
   });
-  let onlyServer = false;
-  // The outbox would otherwise wait for its next try, by then up to 78 seconds away.
-  const stopListening = onServerBack(() => {
-    // What waits is about to be deleted, as the user was told. If that is cut short, `resumeOutbox`
-    // sends it.
-    if (isSigningOut()) return;
-    onlyServer = true;
+  let onlyOutbox = false;
+  const wakeOutbox = () => {
+    onlyOutbox = true;
     network.notifyOnline();
-    onlyServer = false;
-  });
+    onlyOutbox = false;
+  };
+  const stopListening = onServerBack(wakeOutbox);
   return {
     isOnline: () => network.isOnline() && !blocked,
     isConnected: () => network.isOnline(),
     subscribe: (listener) => network.subscribe(listener),
     onConnection: (listener) =>
       network.subscribe(() => {
-        if (!onlyServer) listener();
+        if (!onlyOutbox) listener();
       }),
+    wakeOutbox,
     notifyOnline: () => network.notifyOnline(),
     dispose: () => {
       unsubscribe();

@@ -2,19 +2,13 @@ import { Capacitor } from '@capacitor/core';
 import { createFileRoute } from '@tanstack/react-router';
 import { LogOut, Server } from 'lucide-react';
 import { useState } from 'react';
+import { toast } from 'sonner';
 import { AccountSummary } from '@/components/AccountSummary/AccountSummary';
 import { ChangeName } from '@/components/ChangeName/ChangeName';
 import { ChangePassword } from '@/components/ChangePassword/ChangePassword';
 import { SettingsRow, SettingsSection } from '@/components/SettingsSection/SettingsSection';
-import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { signOutCurrentAccount, unsyncedChanges, unsyncedWarning } from '@/lib/accounts';
+import { SignOutDialog, type SignOutQuestion } from '@/components/SignOutDialog/SignOutDialog';
+import { signOutCurrentAccount, unsyncedChanges } from '@/lib/accounts';
 import { getSignedInUser } from '@/lib/auth';
 import { getServerUrl } from '@/lib/serverUrl';
 
@@ -24,13 +18,23 @@ export const Route = createFileRoute('/_app/settings/account')({
 
 function AccountSettings() {
   const [user, setUser] = useState(getSignedInUser);
-  // What signing out would delete, while it is being asked about. Null when it is not known.
-  const [confirming, setConfirming] = useState<{ pending: number | null } | null>(null);
+  const [question, setQuestion] = useState<SignOutQuestion | null>(null);
+  const [leaving, setLeaving] = useState(false);
 
   async function askToSignOut() {
-    const pending = user ? await unsyncedChanges({ user }).catch(() => null) : null;
-    if (pending === 0) await signOutCurrentAccount();
-    else setConfirming({ pending });
+    if (leaving) return;
+    const asked = { title: 'Sign out?', signOut: signOutCurrentAccount };
+    setLeaving(true);
+    try {
+      const pending = user ? await unsyncedChanges({ user }).catch(() => null) : null;
+      if (pending !== 0) return setQuestion({ ...asked, pending });
+      const unsent = await signOutCurrentAccount(0);
+      if (unsent) setQuestion({ ...asked, ...unsent, again: true });
+    } catch {
+      toast.error('Could not finish signing out. Try again.');
+    } finally {
+      setLeaving(false);
+    }
   }
 
   return (
@@ -46,6 +50,7 @@ function AccountSettings() {
       <div className="rounded-2xl bg-foreground/[0.05]">
         <button
           type="button"
+          aria-disabled={leaving}
           onClick={askToSignOut}
           className="flex w-full items-center justify-center gap-2 rounded-2xl p-3.5 font-medium text-destructive outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
         >
@@ -53,28 +58,7 @@ function AccountSettings() {
           Sign out
         </button>
       </div>
-      <Dialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
-        {confirming && (
-          <DialogContent>
-            <DialogTitle>Sign out?</DialogTitle>
-            <DialogDescription>{unsyncedWarning(confirming.pending)}</DialogDescription>
-            <div className="flex justify-end gap-2">
-              <DialogClose asChild>
-                <Button variant="ghost" className="rounded-full">
-                  Cancel
-                </Button>
-              </DialogClose>
-              <Button
-                variant="destructive"
-                className="rounded-full"
-                onClick={signOutCurrentAccount}
-              >
-                Sign out
-              </Button>
-            </div>
-          </DialogContent>
-        )}
-      </Dialog>
+      <SignOutDialog question={question} onAsk={setQuestion} />
     </div>
   );
 }

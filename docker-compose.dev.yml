@@ -53,6 +53,9 @@ services:
       - pnpm_cache:/pnpm-cache
 
   postgres:
+    # Without waiting for the disk, which slows the integration tests on a busy machine. Only a crash of
+    # the whole machine can damage the data, and `./scripts/dev.sh reset` starts anew.
+    command: postgres -c wal_level=logical -c fsync=off
     mem_limit: ${CATCH_DATABASE_MEMORY:-0}
     memswap_limit: ${CATCH_DATABASE_MEMORY_SWAP:-0}
 

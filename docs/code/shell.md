@@ -65,7 +65,9 @@ dock's picker (`SettingsTabPicker/`) both read it. Each page is a route file in
 
 `lib/auth.ts` keeps the device's list of accounts, the page's own account and the account numbers in
 addresses. `lib/accounts.ts` switches and signs out, and `AccountSwitcher/` is the avatar in the
-Gallery's header. The server's part is only invites (`lib/invites.ts`, ADR 0015).
+Gallery's header. `lib/signOutMark.ts` tells the tabs that an account is signing out, or has its unsent
+changes counted, and `lib/signOutLock.ts` which tab does it. `SignOutDialog/` asks, for the list and for
+Settings. The server's part is only invites (`lib/invites.ts`, ADR 0015).
 
 ## Updates
 

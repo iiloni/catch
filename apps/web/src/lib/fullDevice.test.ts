@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   request: vi.fn<(name: string, ...args: unknown[]) => Promise<unknown>>(),
   /** Ends the page that is open: one that closed sends nothing more. */
   close: () => {},
+  /** Answers the requests for more of the tags, by their offset. */
+  tags: null as null | ((offset: string) => Promise<Response>),
 }));
 
 vi.mock('sonner', () => ({ toast: { error: mocks.toast } }));
@@ -26,7 +28,13 @@ vi.mock('./auth', () => ({
   resolveSignedInUser: async () => ({ id: USER, name: 'Ada', email: 'ada@example.com' }),
   removedKey: (userId: string) => `removed:${userId}`,
 }));
-vi.mock('./shapeFetch', () => ({ shapeFetch: () => new Promise<Response>(() => {}) }));
+vi.mock('./shapeFetch', () => ({
+  shapeFetch: (input: string | URL) => {
+    const { pathname, searchParams } = new URL(String(input));
+    const answer = pathname.endsWith('/tags') ? mocks.tags : null;
+    return answer?.(searchParams.get('offset') ?? '') ?? new Promise<Response>(() => {});
+  },
+}));
 vi.mock('./noteHistory', () => ({ startHistory: async () => {} }));
 vi.mock('./localStore', async (original) => ({
   ...(await original<typeof import('./localStore')>()),
@@ -183,8 +191,10 @@ beforeEach(async () => {
   Object.defineProperty(navigator, 'locks', {
     configurable: true,
     value: {
-      request: async (name: string, options: { ifAvailable?: boolean }, run: Lock) => {
-        if (name === OUTBOX) {
+      request: async (name: string, options: { ifAvailable?: boolean } | Lock, then?: Lock) => {
+        const run = typeof options === 'function' ? options : then;
+        if (!run) throw new TypeError('Nothing to run');
+        if (name === OUTBOX && typeof options !== 'function') {
           if (options.ifAvailable) return run(isTaken ? null : {});
           inLine.push(run);
           return new Promise(() => {});
@@ -755,6 +765,204 @@ describe('a device that cannot store how a try went', { timeout: 20_000 }, () =>
     await pass(10_000);
     expect(await stored()).toEqual([]);
     expect((await taken()).map((each) => each.id)).toEqual([write]);
+  });
+
+  describe('and streams what the server has meanwhile', () => {
+    /** Brings what a transaction did to the tags, once the page asks for more. */
+    let stream: (txid: number, ...rows: Tag[]) => Promise<void>;
+    /** The server makes its log anew, and gives the tags from the start. */
+    let startLogAnew: () => Promise<void>;
+    /** Electric's client remembers the logs that ended, so no two tests have the same. */
+    let logs = 0;
+
+    beforeEach(async () => {
+      let log = `log-${++logs}`;
+      let answer: ((response: Response) => void) | undefined;
+      mocks.tags = () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        });
+      stream = async (txid, ...rows) => {
+        await vi.waitFor(() => expect(answer).toBeDefined());
+        const messages = rows.map(({ id, userId: user_id, name }) => ({
+          key: id,
+          value: { id, user_id, name, parent_id: null, icon: null, color: null },
+          headers: { operation: 'insert', txids: [txid] },
+        }));
+        const respond = answer;
+        answer = undefined;
+        respond?.(
+          new Response(JSON.stringify([...messages, { headers: { control: 'up-to-date' } }]), {
+            headers: {
+              'content-type': 'application/json',
+              'electric-handle': log,
+              'electric-offset': `${txid}_0`,
+              'electric-cursor': String(txid),
+              'electric-up-to-date': '',
+              'electric-schema': '{}',
+            },
+          }),
+        );
+        await pass(100);
+      };
+      startLogAnew = async () => {
+        await vi.waitFor(() => expect(answer).toBeDefined());
+        const respond = answer;
+        answer = undefined;
+        log = `log-${++logs}`;
+        respond?.(
+          new Response(JSON.stringify([{ headers: { control: 'must-refetch' } }]), {
+            status: 409,
+            headers: { 'content-type': 'application/json', 'electric-handle': log },
+          }),
+        );
+        await pass(100);
+      };
+      await load();
+      collections.tagsCollection.startSyncImmediate();
+      await stream(5);
+    });
+    afterEach(() => {
+      mocks.tags = null;
+    });
+
+    /**
+     * The server takes a change, or the first part of one, as 7, and the device is full by then. The
+     * rest gets through as 8, once there is a connection.
+     */
+    async function takeWhileFull(change: () => Promise<unknown>) {
+      let empty = () => {};
+      mocks.request
+        .mockReset()
+        .mockResolvedValue({ txid: 8 })
+        .mockImplementationOnce(async () => {
+          empty = fill();
+          return { txid: 7 };
+        })
+        .mockImplementationOnce(lost);
+      const connected = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+      await change();
+      await pass(100);
+      expect(await stored()).toHaveLength(1);
+      expect(await taken()).toEqual([]);
+      connected.mockReturnValue(false);
+      return {
+        empty: () => empty(),
+        connect: async () => {
+          connected.mockReturnValue(true);
+          online();
+          await pass(100);
+        },
+      };
+    }
+
+    describe.each([
+      ['a change', () => create('Garden', second), false],
+      ['the part it has of a change', () => createTwo(), true],
+    ])('of %s', (_, change, isPart) => {
+      /** Its rows wait for the rest of the change. */
+      async function streamAll(connect: () => Promise<void>) {
+        await connect();
+        await stream(7, tag('Garden', second));
+        if (isPart) await stream(8, tag('Attic', third));
+      }
+
+      it('keeps nothing that has its rows saved before there is room', async () => {
+        const { empty, connect } = await takeWhileFull(change);
+        await streamAll(connect);
+        empty();
+        await pass(60_000);
+        expect(await stored()).toEqual([]);
+        expect(await taken()).toEqual([]);
+      });
+
+      it('keeps it as far along as the log is by then', async () => {
+        const { empty, connect } = await takeWhileFull(change);
+        await stream(6, tag('Theirs'));
+        empty();
+        await pass(10_000);
+        expect(await stored()).toHaveLength(isPart ? 1 : 0);
+        const [kept, ...others] = await taken();
+        expect(others).toEqual([]);
+        expect(kept?.value).toContain('"6_0"');
+        await streamAll(connect);
+        expect(await stored()).toEqual([]);
+        expect(await taken()).toEqual([]);
+      });
+    });
+
+    it('keeps nothing that is given up in another log before there is room', async () => {
+      const { empty } = await takeWhileFull(() => create('Garden', second));
+      // Until nothing waits for its rows any more, which would hold back those of the other log.
+      await pass(40_000);
+      await startLogAnew();
+      await stream(3);
+      await pass(40_000);
+      await stream(4);
+      empty();
+      await pass(60_000);
+      expect(await stored()).toEqual([]);
+      expect(await taken()).toEqual([]);
+    });
+
+    it('keeps nothing of what the device stored although it said that it could not', async () => {
+      const { put } = IDBObjectStore.prototype;
+      let empty = () => {};
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        value,
+        key,
+      ) {
+        const { transaction } = this;
+        if (String(key).startsWith('taken:'))
+          transaction.oncomplete = (event) => {
+            empty = fill();
+            transaction.onabort?.(event);
+          };
+        return put.call(this, value, key);
+      });
+      mocks.request.mockReset().mockResolvedValue({ txid: 7 });
+      await create('Garden', second);
+      await pass(100);
+      expect(await taken()).toHaveLength(1);
+      // Until nothing waits for its rows any more, or their arrival would have it tried again.
+      await pass(40_000);
+      empty();
+      await stream(7, tag('Garden', second));
+      await pass(60_000);
+      expect(await stored()).toEqual([]);
+      expect(await taken()).toEqual([]);
+    });
+
+    it('keeps nothing that has its rows saved just as it is stored', async () => {
+      const { empty } = await takeWhileFull(() => create('Garden', second));
+      // Until nothing waits for its rows any more, which would hold them back.
+      await pass(40_000);
+      empty();
+      const { put } = IDBObjectStore.prototype;
+      const heard = vi.fn();
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
+        this: IDBObjectStore,
+        value,
+        key,
+      ) {
+        const { transaction } = this;
+        const { oncomplete } = transaction;
+        // A busy page hears late that it is stored.
+        if (String(key).startsWith('taken:'))
+          transaction.oncomplete = (event) => {
+            void stream(7, tag('Garden', second)).then(() => {
+              heard();
+              oncomplete?.call(transaction, event);
+            });
+          };
+        return put.call(this, value, key);
+      });
+      await pass(60_000);
+      expect(heard).toHaveBeenCalledTimes(1);
+      expect(await stored()).toEqual([]);
+      expect(await taken()).toEqual([]);
+    });
   });
 
   describe('and has a blocked change to discard', () => {

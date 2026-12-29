@@ -68,6 +68,26 @@ describe('client compatibility transport', () => {
     expect(getSyncStatus().signedOut).toBe(true);
   });
 
+  it('sends no change while they are held, but what a sign-out asks for', async () => {
+    const check = Promise.withResolvers<Response>();
+    fetcher.mockReturnValueOnce(check.promise).mockImplementation(async () => json({}));
+    const { ChangeHeldError, holdChangesWhile } = await import('./heldChanges');
+    const { compatibleFetch, unheldFetch } = await import('./compatibility');
+    const url = 'https://catch.example/api/tags';
+    let isHeld = false;
+    holdChangesWhile(() => isHeld);
+    // Held by the time the check before it has ended.
+    const change = compatibleFetch(url, { method: 'POST' });
+    const refused = expect(change).rejects.toBeInstanceOf(ChangeHeldError);
+    isHeld = true;
+    check.resolve(json(compatible));
+    await refused;
+    expect(fetcher).toHaveBeenCalledOnce();
+    await compatibleFetch(url);
+    await unheldFetch(url, { method: 'DELETE' });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
   describe('on a page whose account was signed out in another tab', () => {
     beforeEach(() => {
       auth.token = null;

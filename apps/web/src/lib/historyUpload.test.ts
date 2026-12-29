@@ -185,6 +185,29 @@ it('keeps the newer version waiting while an earlier one cannot be sent', async 
   expect(ids()).toEqual([uuid(10), uuid(11)]);
 });
 
+it('starts over with an earlier version that a sign-out held back, and is not offline for that', async () => {
+  const { ChangeHeldError } = await import('./heldChanges');
+  const { getSyncStatus, subscribeToSyncStatus } = await import('./syncStatus');
+  await stage(capture(10, 'a'));
+  await stage(capture(11, 'b'));
+  const server = mocks.request.getMockImplementation()!;
+  let isHeld = true;
+  mocks.request.mockImplementation(async (name, ...args) => {
+    if (name === 'captureHistory' && isHeld) {
+      isHeld = false;
+      throw new ChangeHeldError();
+    }
+    return server(name, ...args);
+  });
+  const offline: boolean[] = [];
+  const stop = subscribeToSyncStatus(() => offline.push(getSyncStatus().offline));
+  await send(uuid(11));
+  stop();
+  expect(isHeld).toBe(false);
+  expect(ids()).toEqual([uuid(10), uuid(11)]);
+  expect(offline).not.toContain(true);
+});
+
 it('has the server save a version that it passed over for a newer one', async () => {
   // An app before this one sent the newer one first.
   save(capture(12, 'c'));

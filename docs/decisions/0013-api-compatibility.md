@@ -79,7 +79,7 @@ do the tables, once none is refused any more. One is let through when the server
 its request for two seconds, as it does while nothing changes. That time is the request's alone,
 without the check before it or the question about the session. A table that is no longer asked for,
 since its collection was closed or the page is in the background, counts until any other gets through.
-While one is refused, a page also waits on for a slow device's own rows (ADR 0007). Better Auth's
+A page also waits on for a slow device's own rows while theirs is refused (ADR 0007). Better Auth's
 client forgets the session's user over any 401, which closed the admin pages, so one without the mark
 is handed to it as a 511 (`lib/auth.ts`). A 401 to a request for another account on the device says
 nothing of this page's session, whoever gave it.

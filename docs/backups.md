@@ -76,7 +76,9 @@ anyone else.
   in from the host with `backup.sh import`.
 - **Automatic backups** runs one every day at a time you pick, and keeps the newest few.
   A server that was off at that time backs up when it next starts, also when that is after
-  midnight. One that fails is reported, and tried again the next day.
+  midnight. One that fails is reported, and tried again the next day. Turning it on, or moving its
+  time, starts it the next time that time comes, unless that day's has run already. That also goes for
+  a backup that is only about to begin when the schedule is changed.
 
 Backups and uploads leave 32 MB of the disk free, because it is often the database's too.
 

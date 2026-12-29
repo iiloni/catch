@@ -36,7 +36,7 @@ vi.mock('./attachmentFiles', async (original) => ({
 vi.mock('./localStore', async (original) => ({
   ...(await original<typeof import('./localStore')>()),
   openLocalDatabase: async () => null,
-  createOnlineDetector: (isSigningOut: () => boolean) => mocks.createOnlineDetector?.(isSigningOut),
+  createOnlineDetector: () => mocks.createOnlineDetector?.(),
 }));
 vi.mock('./shapeFetch', () => ({
   shapeFetch: async (input: string | URL) => {
@@ -156,8 +156,8 @@ async function open() {
   closePage();
   vi.resetModules();
   const store = await vi.importActual<typeof import('./localStore')>('./localStore');
-  mocks.createOnlineDetector = (isSigningOut) => {
-    const detector = store.createOnlineDetector(isSigningOut);
+  mocks.createOnlineDetector = () => {
+    const detector = store.createOnlineDetector();
     closePage = () => {
       detector.isOnline = () => false;
       detector.dispose();
@@ -308,6 +308,18 @@ describe('a text edit that the server never answers', { timeout: 20_000 }, () =>
     await make(edit(NOTE, 'new'), edit(OTHER, 'other'));
     await syncFor(10 * MINUTE);
     expect(names()).toEqual([first, first, next]);
+  });
+
+  it('has no more time for how often another one of the same change was lost', async () => {
+    answers = [silence, silence, async () => json({ txid: 7 }), silence];
+    // As a change to several vault notes at once, each of which is sealed whole.
+    await make(() => {
+      edit(NOTE, 'new')();
+      edit(OTHER, 'other')();
+    });
+    // Two minutes, four, and then two for the other one.
+    await syncFor(9 * MINUTE);
+    expect(names()).toEqual([first, first, first, next, next]);
   });
 
   it('is neither blocked nor discarded, though a proxy refused it before', async () => {

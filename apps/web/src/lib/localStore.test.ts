@@ -463,6 +463,58 @@ describe('opening the database while other tabs do', () => {
     }
   });
 
+  describe('deletes files of which one is in use', () => {
+    const inUse = new DOMException('In use', 'NoModificationAllowedError');
+    function storeFiles(names: string[], held: string) {
+      const files = new Set(names);
+      vi.stubGlobal('navigator', {
+        ...navigator,
+        locks: navigator.locks,
+        storage: {
+          getDirectory: async () => ({
+            keys: async function* () {
+              yield* [...files];
+            },
+            removeEntry: async (name: string) => {
+              if (name === held) throw inUse;
+              files.delete(name);
+            },
+          }),
+        },
+      });
+      return files;
+    }
+
+    it.each(['of another account', 'of this page'])(
+      'all but that one, and says that it is left (%s)',
+      async (whose) => {
+        const files = storeFiles(
+          ['catch-ada.sqlite-journal', 'catch-ada.sqlite-wal', 'catch-ada.sqlite'],
+          'catch-ada.sqlite-journal',
+        );
+        const deleting =
+          whose === 'of this page'
+            ? (await openLocalDatabase('ada'))?.destroy(async () => true)
+            : deleteLocalDatabase('ada');
+        await expect(deleting).rejects.toBe(inUse);
+        expect([...files]).toEqual(['catch-ada.sqlite-journal']);
+      },
+    );
+
+    it('but not the journals of a database that stays, which may need them', async () => {
+      const names = ['catch-ada.sqlite-journal', 'catch-ada.sqlite'];
+      const files = storeFiles(names, 'catch-ada.sqlite');
+      await expect(deleteLocalDatabase('ada')).rejects.toBe(inUse);
+      expect([...files]).toEqual(names);
+    });
+
+    it('and none of an account whose id starts with this one’s', async () => {
+      const files = storeFiles(['catch-ada2.sqlite', 'catch-ada.sqlite'], '');
+      await deleteLocalDatabase('ada');
+      expect([...files]).toEqual(['catch-ada2.sqlite']);
+    });
+  });
+
   it('has nothing to delete where the browser has no file system', async () => {
     vi.stubGlobal('navigator', { locks: navigator.locks });
     await expect(deleteLocalDatabase('one')).resolves.toBeUndefined();
@@ -489,8 +541,8 @@ describe('a database that does not answer', () => {
     updateSyncStatus({ incompatibility: null, signedOut: false });
   });
 
-  /** Whether a page gives up on the device's rows, which are not coming, within a minute. */
-  async function givesUp() {
+  /** Reads the device's rows, which are not coming. What it returns is called once that is given up. */
+  async function read() {
     const local = await openLocalDatabase('silent');
     const adapter = local?.persistence.resolvePersistenceForCollection?.({
       collectionId: 'notes',
@@ -499,15 +551,35 @@ describe('a database that does not answer', () => {
     }).adapter;
     const done = vi.fn();
     void adapter?.getStreamPosition?.('notes').then(done);
+    return done;
+  }
+  /** Whether a page gives up on them within a minute. */
+  async function givesUp() {
+    const done = await read();
     await vi.advanceTimersByTimeAsync(60_000);
     return done.mock.calls.length > 0;
   }
-  const serve = (range: { min: number; max: number }) =>
-    vi.stubGlobal('fetch', async () => new Response(JSON.stringify(range)));
+  const mark = { [API_PROTOCOL_HEADER]: '1' };
+  const rows = () => new Response('[]', { headers: { ...mark, 'electric-handle': '1' } });
+  /** Has the server answer the check with this range, and for each table with what `table` gives. */
+  const serve = (range = { min: 1, max: 1000 }, table: (path: string) => unknown = rows) => {
+    const asked: string[] = [];
+    vi.stubGlobal('fetch', async (input: string) => {
+      const { pathname } = new URL(input, 'https://catch.example');
+      if (pathname.startsWith('/api/shapes/')) {
+        asked.push(pathname);
+        return table(pathname);
+      }
+      const isCheck = pathname === '/api/compatibility';
+      return Response.json(isCheck ? range : { user: {} }, { headers: mark });
+    });
+    return asked;
+  };
 
   it('is given up for the server’s rows', async () => {
-    serve({ min: 1, max: 1000 });
+    const asked = serve();
     expect(await givesUp()).toBe(true);
+    expect(asked).toEqual(['/api/shapes/notes']);
   });
 
   it('is waited for while sync is paused, when the server gives no rows either', async () => {
@@ -516,27 +588,66 @@ describe('a database that does not answer', () => {
   });
 
   it('is waited for while the session has ended', async () => {
-    serve({ min: 1, max: 1000 });
+    serve();
     updateSyncStatus({ signedOut: true });
     expect(await givesUp()).toBe(false);
   });
 
-  it('is waited for while a proxy turns the tables away, though the check works', async () => {
-    const { checkCompatibility, compatibleShapeFetch } = await import('./compatibility');
-    const mark = { [API_PROTOCOL_HEADER]: '1' };
-    let table = () => new Response(null, { status: 401 });
-    vi.stubGlobal('fetch', async (input: string) => {
-      if (input.includes('/api/shapes/')) return table();
-      const answer = input.endsWith('/api/compatibility') ? { min: 1, max: 1000 } : { user: {} };
-      return Response.json(answer, { headers: mark });
-    });
-    await checkCompatibility(true);
-    const ask = () => compatibleShapeFetch('https://catch.example/api/shapes/notes');
-    await expect(ask()).rejects.toBeInstanceOf(TypeError);
+  // As a page starts it has asked for no table yet: that waits for the device too.
+  it.each<[string, () => unknown]>([
+    ['a proxy refuses the tables', () => new Response(null, { status: 401 })],
+    ['a sign-in page answers for the tables', () => new Response('<html>Sign in</html>')],
+    ['Electric is down', () => new Response(null, { status: 502, headers: mark })],
+    ['the server does not answer for the tables', () => new Promise(() => {})],
+  ])('is waited for while %s, though the check works', async (_, table) => {
+    const asked = serve(undefined, table);
     expect(await givesUp()).toBe(false);
-    table = () => new Response('[]', { headers: { ...mark, 'electric-handle': '1' } });
-    await ask();
+    // Once for each ten seconds without an answer, and never while the last is still open.
+    expect(asked.length).toBeGreaterThanOrEqual(1);
+    expect(asked.length).toBeLessThanOrEqual(6);
+    serve();
     expect(await givesUp()).toBe(true);
+  });
+
+  it('is given up although a proxy refuses another table', async () => {
+    const { compatibleShapeFetch } = await import('./compatibility');
+    serve(undefined, (path) =>
+      path.endsWith('/notes') ? rows() : new Response(null, { status: 401 }),
+    );
+    const tags = compatibleShapeFetch('https://catch.example/api/shapes/tags');
+    await expect(tags).rejects.toBeInstanceOf(TypeError);
+    expect(await givesUp()).toBe(true);
+  });
+
+  it('is not given up if it answers before the server says that it has the rows', async () => {
+    let answerTable = () => {};
+    const asked = serve(
+      undefined,
+      () =>
+        new Promise((resolve) => {
+          answerTable = () => resolve(rows());
+        }),
+    );
+    let answerFirst: (() => void) | undefined;
+    mocks.open.mockImplementation(async () => ({
+      execute: () =>
+        new Promise((resolve) => {
+          answerFirst ??= () => resolve([]);
+        }),
+    }));
+    const gaveUp = await read();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(asked).toHaveLength(1);
+    answerFirst?.();
+    await vi.advanceTimersByTimeAsync(100);
+    answerTable();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(gaveUp).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(asked).toHaveLength(2);
+    answerTable();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(gaveUp).toHaveBeenCalledOnce();
   });
 });
 
@@ -550,8 +661,12 @@ describe('once the server is back', () => {
     mocks.back();
     expect(changed).toHaveBeenCalledOnce();
     expect(connected).not.toHaveBeenCalled();
-    window.dispatchEvent(new Event('online'));
+    // As when an account stays after all.
+    detector.wakeOutbox();
     expect(changed).toHaveBeenCalledTimes(2);
+    expect(connected).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('online'));
+    expect(changed).toHaveBeenCalledTimes(3);
     expect(connected).toHaveBeenCalledOnce();
     stop();
     window.dispatchEvent(new Event('online'));
@@ -559,20 +674,7 @@ describe('once the server is back', () => {
     // As signing out does.
     detector.dispose();
     mocks.back();
-    expect(changed).toHaveBeenCalledTimes(3);
-  });
-
-  it('leaves alone what a sign-out is about to delete', () => {
-    let isSigningOut = true;
-    const detector = createOnlineDetector(() => isSigningOut);
-    const changed = vi.fn();
-    detector.subscribe(changed);
-    mocks.back();
-    expect(changed).not.toHaveBeenCalled();
-    isSigningOut = false;
-    mocks.back();
-    expect(changed).toHaveBeenCalledOnce();
-    detector.dispose();
+    expect(changed).toHaveBeenCalledTimes(4);
   });
 
   it('goes on after a listener that fails, in the middle of an answer', () => {

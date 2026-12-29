@@ -25,7 +25,13 @@ vi.mock('./noteHistory', () => ({ startHistory: async () => {} }));
 vi.mock('./localStore', async (original) => ({
   ...(await original<typeof import('./localStore')>()),
   openLocalDatabase: async () => null,
-  createOnlineDetector: (isSigningOut: () => boolean) => mocks.createOnlineDetector?.(isSigningOut),
+  createOnlineDetector: () => mocks.createOnlineDetector?.(),
+}));
+
+vi.mock('./attachmentFiles', async (original) => ({
+  ...(await original<typeof import('./attachmentFiles')>()),
+  getAttachmentBlob: async () => new Blob(['four']),
+  markAttachmentUploaded: async () => {},
 }));
 
 vi.mock('./api', async (original) => {
@@ -39,10 +45,26 @@ let closePage = () => {};
 async function newPage() {
   closePage();
   vi.resetModules();
+  // One that still holds changes for a sign-out would send them in a later test.
+  const listening: EventListenerOrEventListenerObject[] = [];
+  const listen = EventTarget.prototype.addEventListener.bind(window);
+  window.addEventListener = (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ) => {
+    if (type === 'storage') listening.push(listener);
+    listen(type, listener, options);
+  };
+  const stopListening = () => {
+    for (const listener of listening) window.removeEventListener('storage', listener);
+  };
+  closePage = stopListening;
   const store = await vi.importActual<typeof import('./localStore')>('./localStore');
-  mocks.createOnlineDetector = (isSigningOut) => {
-    const detector = store.createOnlineDetector(isSigningOut);
+  mocks.createOnlineDetector = () => {
+    const detector = store.createOnlineDetector();
     closePage = () => {
+      stopListening();
       detector.isOnline = () => false;
       detector.dispose();
     };
@@ -350,6 +372,12 @@ describe('a server that comes back while the device keeps its connection', {
     mocks.createTag.mockClear();
   }
 
+  /** As another tab marks the account, or takes the mark off. */
+  const mark = (value: string | null) => {
+    if (value === null) localStorage.removeItem(`removed:${USER}`);
+    else localStorage.setItem(`removed:${USER}`, value);
+    window.dispatchEvent(new StorageEvent('storage', { storageArea: localStorage }));
+  };
   /** From now on the server takes each change. */
   const takes = () => mocks.createTag.mockReset().mockResolvedValue({ txid: null });
 
@@ -829,11 +857,219 @@ describe('a server that comes back while the device keeps its connection', {
     await pass(1000);
     expect(sent()).toEqual([]);
 
-    localStorage.removeItem(`removed:${USER}`);
+    mark(null);
     void collections.resumeOutbox();
     await pass(100);
     expect(sent()).toEqual(['Kitchen', 'Garden']);
     expect(await stored()).toEqual([]);
+  });
+
+  describe('while its account signs out', () => {
+    /** Has the server take changes, each once `answer` is called. */
+    const holdAnswers = () => {
+      const answers: (() => void)[] = [];
+      mocks.createTag
+        .mockReset()
+        .mockImplementation(
+          () => new Promise((resolve) => answers.push(() => resolve({ txid: null }))),
+        );
+      return () => answers.shift()?.();
+    };
+
+    it('does not get the next change once the one on its way is through', async () => {
+      const answer = holdAnswers();
+      await create('Kitchen');
+      await create('Garden');
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen']);
+      mark('true');
+      answer();
+      await pass(60_000);
+      expect(sent()).toEqual(['Kitchen']);
+
+      // The account stays: at once, and no page has to load for it.
+      takes();
+      mark(null);
+      await pass(100);
+      expect(sent()).toEqual(['Garden']);
+      expect(await stored()).toEqual([]);
+    });
+
+    it('does not get a second try that was due, and gets all in order if it stays', async () => {
+      await waitLong();
+      takes();
+      mark('true');
+      await pass(180_000);
+      expect(sent()).toEqual([]);
+      expect(await stored()).toHaveLength(2);
+      mark(null);
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen', 'Garden']);
+      expect(await stored()).toEqual([]);
+    });
+
+    it('does not get one that waited for the compatibility check', async () => {
+      const posted: string[] = [];
+      let answerCheck = () => {};
+      vi.stubGlobal('fetch', async (url: string) => {
+        if (!url.endsWith('/compatibility')) {
+          posted.push(url);
+          return new Response('[]');
+        }
+        await new Promise<void>((resolve) => {
+          answerCheck = resolve;
+        });
+        return new Response(JSON.stringify(spoken));
+      });
+      mocks.createTag.mockReset().mockImplementation(request);
+      await create('Kitchen');
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen']);
+      mark('true');
+      answerCheck();
+      await pass(1000);
+      expect(posted).toEqual([]);
+      expect(await stored()).toHaveLength(1);
+      mark(null);
+      await pass(100);
+      expect(posted).toEqual(['https://catch.example/api/tags']);
+      expect(await stored()).toEqual([]);
+    });
+
+    it('does not get a file whose row it has taken', async () => {
+      const asked: string[] = [];
+      const row = Promise.withResolvers<void>();
+      vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/compatibility')) return new Response(JSON.stringify(spoken));
+        asked.push(`${init?.method} ${url.split('/').at(-1)}`);
+        if (asked.length === 1) await row.promise;
+        return new Response(JSON.stringify({ txid: null }));
+      });
+      const { uuidv7 } = await import('uuidv7');
+      collections.write(() =>
+        collections.attachmentsCollection.insert({
+          id: uuidv7(),
+          noteId: uuidv7(),
+          userId: USER,
+          name: 'receipt.pdf',
+          mimeType: 'application/pdf',
+          size: 4,
+          kind: 'file',
+          status: 'pending',
+          sourceId: null,
+          createdAt: new Date(),
+          deletedAt: null,
+        }),
+      );
+      await pass(100);
+      expect(asked).toEqual(['POST attachments']);
+      mark('true');
+      row.resolve();
+      await pass(60_000);
+      expect(asked).toEqual(['POST attachments']);
+      expect(await stored()).toHaveLength(1);
+      // The server knows the row it has by its id, so that is asked for once more.
+      mark(null);
+      await pass(100);
+      expect(asked).toEqual(['POST attachments', 'POST attachments', 'PUT content']);
+      expect(await stored()).toEqual([]);
+    });
+
+    it('does not count what was held as tried', async () => {
+      const answer = holdAnswers();
+      await create('Kitchen');
+      await create('Garden');
+      await pass(100);
+      mark('true');
+      answer();
+      await pass(60_000);
+      const { createOutboxStorage } = await import('./localStore');
+      const [key = ''] = await createOutboxStorage(USER).keys();
+      expect(await createOutboxStorage(USER).get(key)).toContain('"retryCount":0');
+      expect(status.getSyncStatus().offline).toBe(false);
+      takes();
+      mark(null);
+      await pass(100);
+      expect(sent()).toEqual(['Garden']);
+    });
+
+    it('gets nothing from a tab that takes the outbox over', async () => {
+      await waitLong();
+      vi.clearAllTimers();
+      isTaken = true;
+      await open();
+      takes();
+      mark('true');
+      isTaken = false;
+      inLine.shift()?.({});
+      await pass(90_000);
+      expect(sent()).toEqual([]);
+      mark(null);
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen', 'Garden']);
+    });
+
+    it('leaves no empty outbox in a tab that takes it over once the account has left', async () => {
+      isTaken = true;
+      await open();
+      mark('true');
+      indexedDB.deleteDatabase(`catch-outbox-${USER}`);
+      isTaken = false;
+      inLine.shift()?.({});
+      await pass(20_000);
+      const left = (await indexedDB.databases()).map(({ name }) => name);
+      expect(left).not.toContain(`catch-outbox-${USER}`);
+      mark(null);
+    });
+
+    it('gets nothing while the changes are counted, and all of them if it stays', async () => {
+      await waitLong();
+      takes();
+      mark('counting 1');
+      const { checkCompatibility } = await import('./compatibility');
+      await checkCompatibility(true);
+      await pass(90_000);
+      expect(sent()).toEqual([]);
+      // One made since is on the screen, but not among those that are counted.
+      await create('Attic');
+      await pass(100);
+      expect(await stored()).toHaveLength(2);
+      mark(null);
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen', 'Garden', 'Attic']);
+      expect(await stored()).toEqual([]);
+    });
+
+    it('gets what a tab without the outbox sends while they are counted', async () => {
+      isTaken = true;
+      await open();
+      takes();
+      mark('counting 1');
+      await create('Kitchen');
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen']);
+      mark(null);
+    });
+
+    it('gets nothing more of a change that a tab without the outbox sends', async () => {
+      isTaken = true;
+      await open();
+      const answer = holdAnswers();
+      const { uuidv7 } = await import('uuidv7');
+      const base = { userId: USER, parentId: null, icon: null, color: null };
+      collections.write(() => {
+        collections.tagsCollection.insert({ ...base, id: uuidv7(), name: 'Kitchen' });
+        collections.tagsCollection.insert({ ...base, id: uuidv7(), name: 'Garden' });
+      });
+      await pass(100);
+      mark('true');
+      answer();
+      await pass(1000);
+      expect(sent()).toEqual(['Kitchen']);
+      mark(null);
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen', 'Garden']);
+    });
   });
 
   it.each([
