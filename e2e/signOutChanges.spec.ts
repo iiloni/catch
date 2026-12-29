@@ -44,6 +44,14 @@ const outboxes = (page: Page) =>
       (await indexedDB.databases()).filter(({ name }) => name?.startsWith('catch-outbox-')).length,
   );
 
+/** Whether the page's account is marked as signing out, which keeps its changes from being sent. */
+const isLeaving = (page: Page) =>
+  page.evaluate(() =>
+    Object.entries(localStorage).some(
+      ([key, mark]) => key.startsWith('catch-account-removed:') && mark === 'true',
+    ),
+  );
+
 test('signing out asks again when another tab has saved more, and cancelling sends it all', async ({
   page,
 }) => {
@@ -159,15 +167,7 @@ test('what waits is not sent while another tab signs out, and is sent once if th
   const question = tab.getByRole('dialog', { name: 'Sign out?' });
   await question.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(question.getByRole('button', { name: 'Signing out…' })).toBeDisabled();
-  await expect
-    .poll(() =>
-      page.evaluate(() =>
-        Object.entries(localStorage).some(
-          ([key, mark]) => key.startsWith('catch-account-removed:') && mark === 'true',
-        ),
-      ),
-    )
-    .toBe(true);
+  await expect.poll(() => isLeaving(page)).toBe(true);
   letThrough();
   await expect.poll(() => answered).toBe(true);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
@@ -177,7 +177,15 @@ test('what waits is not sent while another tab signs out, and is sent once if th
 
   // No reload: this page goes on by itself.
   await tab.close();
-  await waitForSyncedRow(page, 'After that');
-  await waitForSyncedRow(page, 'Next');
+  // It looks once a second whether the tab is gone, and then gives it a second more (`settle` in
+  // `signOutLock.ts`). So this takes up to two of the five seconds that each wait here has.
+  await expect.poll(() => isLeaving(page)).toBe(false);
+  // Then all of it goes at once and in order. Each change waits until the one before it has streamed
+  // back, for which the development server is asked once a second (`shapeFetch.ts`). One wait for
+  // the last of them would have to cover all of that.
+  for (const title of ['Next', 'After that']) {
+    await expect.poll(() => sent(title)).toBe(1);
+    await waitForSyncedRow(page, title);
+  }
   expect(['On its way', 'Next', 'After that'].map(sent)).toEqual([1, 1, 1]);
 });
