@@ -43,8 +43,9 @@ const unanswered = () =>
     code: 'ECONNRESET',
   });
 
-/** A connection from when it is opened. Postgres has let it in once a query was sent on it. */
+/** A connection from when it is opened. */
 type Opened = {
+  /** Whether Postgres has let it in. It has once a query was sent on it. */
   isLetIn: boolean;
   /** Fails its first query, until that has an answer. */
   fail?: () => void;
@@ -56,8 +57,8 @@ class Sockets {
   /** Which host is used, of several in the URL: the first until one lets no connection in. */
   private at = 0;
   /**
-   * The connection whose events are being handled. The package sends the first query on one as it hears
-   * that Postgres has let it in, and does not say which connection a query went out on.
+   * With several hosts, the connection whose events are being handled. The package sends the first query
+   * on one as it hears that Postgres has let it in, and does not say which connection that went out on.
    */
   readonly current = new AsyncLocalStorage<Opened | undefined>();
 
@@ -67,7 +68,7 @@ class Sockets {
     const { at } = this;
     const opened: Opened = { isLetIn: false };
     // Also for what the package does next, which with TLS is to make another socket of it.
-    this.current.enterWith(opened);
+    if (port.length > 1) this.current.enterWith(opened);
     this.all.add(socket);
     // Not a listener: for TLS, the package takes them all away.
     const emit = socket.emit.bind(socket) as (event: string, ...args: unknown[]) => boolean;
@@ -96,6 +97,12 @@ class Sockets {
       else socket.connect(port[at]!, host[at]!);
     });
     return socket;
+  }
+
+  /** Notes that Postgres has let in the connection whose events are being handled. */
+  letIn() {
+    const opened = this.current.getStore();
+    if (opened) opened.isLetIn = true;
   }
 
   get closing() {
@@ -155,9 +162,15 @@ function holdWhileClosing(sql: postgres.Sql, sockets: Sockets) {
       answered();
       if (query.state) {
         used.add(query.state);
-      } else if (error instanceof postgres.PostgresError && used.size > 0) {
-        used.delete(used.values().next().value);
-        return send();
+      } else if (error instanceof postgres.PostgresError) {
+        // The package notes on an error the text of the first query that it fails with it. This query has
+        // none yet, as it was not sent. So a text is that of an older one, whose error the package kept
+        // until Postgres had let this connection in.
+        if ((error as { query?: string }).query !== undefined) sockets.letIn();
+        if (used.size > 0) {
+          used.delete(used.values().next().value);
+          return send();
+        }
       }
       reject(error);
     };
