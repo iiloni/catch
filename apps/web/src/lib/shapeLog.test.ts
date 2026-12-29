@@ -5,13 +5,15 @@ import { createCollection, type PendingMutation } from '@tanstack/react-db';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createCatchUp } from './catchUp';
 import { openLocalDatabase } from './localStore';
+import { shapeFetch } from './shapeFetch';
 import { ShapeLogs } from './shapeLog';
 import { retryingShape, tryAgainSoon } from './shapeRetry';
 import { type TakenStore, TakenWrites } from './takenWrites';
 
-const mocks = vi.hoisted(() => ({ open: vi.fn() }));
+const mocks = vi.hoisted(() => ({ open: vi.fn(), fetch: vi.fn<typeof fetch>() }));
 vi.mock('./compatibility', () => ({
   serverGivesRows: async () => online,
+  compatibleShapeFetch: mocks.fetch,
 }));
 vi.mock('@tanstack/browser-db-sqlite-persistence', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tanstack/browser-db-sqlite-persistence')>()),
@@ -75,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -107,14 +110,23 @@ const answer = (
   );
 
 /** Opens a page whose stream gets these answers, one after another. */
-async function openPage(answers: Array<Response | Promise<Response>>, logs = new ShapeLogs()) {
+async function openPage(
+  answers: Array<Response | Promise<Response>>,
+  logs = new ShapeLogs(),
+  isDevelopment = false,
+) {
   const asked: string[] = [];
+  /** Which of these had a mark that no cache knows. */
+  const marked: boolean[] = [];
   const catchUp = createCatchUp();
   catchUp.watch('notes', logs.of('notes'), true);
   const fetch = catchUp.follow(async (input) => {
-    asked.push(new URL(String(input)).searchParams.get('offset') ?? '');
+    const { searchParams } = new URL(String(input));
+    asked.push(searchParams.get('offset') ?? '');
+    marked.push(searchParams.has('cache-buster'));
     return answers.shift() ?? new Promise<Response>(() => {});
   });
+  mocks.fetch.mockImplementation(fetch);
   const local = await openLocalDatabase('stream-test', (id) => logs.of(id).startOver());
   if (!local) throw new Error('Database failed to open');
   const options = persistedCollectionOptions<Row, string>({
@@ -124,7 +136,7 @@ async function openPage(answers: Array<Response | Promise<Response>>, logs = new
         getKey: (row: Row) => row.id,
         shapeOptions: {
           url: shapeUrl,
-          fetchClient: logs.fetchFor('notes', fetch),
+          fetchClient: logs.fetchFor('notes', isDevelopment ? shapeFetch : fetch),
         },
       } as never),
     ) as object),
@@ -136,7 +148,7 @@ async function openPage(answers: Array<Response | Promise<Response>>, logs = new
   options.sync.sync = logs.startingOver('notes', sync as never) as never;
   const collection = createCollection(options);
   collection.subscribeChanges(() => {});
-  return { collection, local, asked, logs, catchUp };
+  return { collection, local, asked, marked, logs, catchUp };
 }
 
 /** The note's text in the device's database, and the offset it claims to be from. */
@@ -579,12 +591,111 @@ describe('a log that Electric’s client reads from its start again by itself', 
     await vi.waitFor(() => expect(saved().offset).toBe('20_0'));
   });
 
+  const gone = () => new Response('[]', { status: 409, headers: { 'electric-handle': 'next' } });
+
   it('is read as before when the server says that the log is gone', async () => {
     await visited();
-    const gone = new Response('[]', { status: 409, headers: { 'electric-handle': 'next' } });
-    const page = await openPage([gone, left('next')]);
+    const page = await openPage([gone(), left('next')]);
     await vi.waitFor(() => expect(rows(page)).toEqual(['b new']));
+    await vi.waitFor(() => expect(page.asked).toEqual(['10_0', '-1', '20_0']));
+    // It did not start over: Electric's client marks the request that follows a 409, and only that.
+    expect(page.marked).toEqual([false, true, false]);
+    expect(page.logs.of('notes').starts).toBe(1);
+  });
+
+  it('is read once too when that is said while the device is still reading its rows', async () => {
+    await visited();
+    const read = Promise.withResolvers<void>();
+    reading = read.promise;
+    const page = await openPage([gone(), left('next')]);
+    await vi.waitFor(() => expect(page.asked).toEqual(['10_0', '-1']));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    read.resolve();
+    await vi.waitFor(() => expect(rows(page)).toEqual(['b new']));
+    await vi.waitFor(() => expect(saved().offset).toBe('20_0'));
     expect(page.asked.filter((offset) => offset === '-1')).toHaveLength(1);
+    expect(page.logs.of('notes').starts).toBe(1);
+  });
+
+  it('leaves none when Electric had asked ahead, and passes over the answer that it is gone', async () => {
+    await visited();
+    // The last of these is asked for ahead of time, and is still unused as the client gives up.
+    const answers = [...Array.from({ length: 5 }, () => stuck('11_0')), gone()];
+    const page = await openPage([...answers, left('next'), left('next')]);
+    await vi.waitFor(() => expect(page.collection.get('b')?.text).toBe('new'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(rows(page)).toEqual(['b new']);
+    expect(page.asked.slice(0, 7)).toEqual(['10_0', ...Array(5).fill('11_0'), '-1']);
+    await vi.waitFor(() => expect(saved().offset).toBe('20_0'));
+  });
+
+  it('leaves none when Electric gives up on answers of a log that it knows is gone', async () => {
+    await visited();
+    // This page hears that the log is gone, and closes before it has saved that.
+    const hears = later(gone());
+    const before = await openPage([hears.waiting]);
+    await vi.waitFor(() => expect(before.asked).toEqual(['10_0']));
+    savesLeft = 0;
+    hears.arrive();
+    await vi.waitFor(() => expect(before.asked).toEqual(['10_0', '-1']));
+    await before.collection.cleanup();
+    savesLeft = Number.POSITIVE_INFINITY;
+    // A proxy still answers from the old log. Electric marks what it asks after such an answer too.
+    const page = await openPage([...loop(), left('next'), left('next')]);
+    await vi.waitFor(() => expect(page.collection.get('b')?.text).toBe('new'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(rows(page)).toEqual(['b new']);
+    expect(page.asked.slice(0, 5)).toEqual([...Array(LOOP).fill('10_0'), '-1']);
+    expect(page.marked.slice(0, 5)).toEqual([false, true, true, true, false]);
+  });
+
+  it('leaves none in development either, where live requests over HTTP have a mark of ours', async () => {
+    vi.stubEnv('DEV', true);
+    shapeUrl = shapeUrl.replace('https:', 'http:');
+    await visited();
+    const answers = [answer('10_0', [], 'update')];
+    const page = await openPage(answers, new ShapeLogs(), true);
+    await vi.waitFor(() => expect(page.marked).toEqual([false, true]), { timeout: 3000 });
+    await page.collection.cleanup();
+    answers.push(...loop(), left('log'));
+    page.collection.startSyncImmediate();
+    await vi.waitFor(() => expect(page.collection.get('b')?.text).toBe('new'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(rows(page)).toEqual(['b new']);
+    expect(page.marked[page.asked.indexOf('-1')]).toBe(false);
+  });
+
+  it('is read once when the server has moved, so that the saved place is not used', async () => {
+    await visited();
+    shapeUrl = shapeUrl.replace('catch.example', 'moved.example');
+    const page = await openPage([left('log')]);
+    await vi.waitFor(() => expect(rows(page)).toEqual(['b new']));
+    await vi.waitFor(() => expect(saved().offset).toBe('20_0'));
+    expect(page.asked.filter((offset) => offset === '-1')).toHaveLength(1);
+    expect(page.logs.of('notes').starts).toBe(1);
+  });
+
+  it('is looked at only once the request is made that is not called off', async () => {
+    const logs = new ShapeLogs();
+    const stream = logs.of('notes');
+    const place = { kind: 'resume', handle: 'log', offset: '10_0' };
+    stream.watch({
+      commit: () => true,
+      metadata: { row: {}, collection: { get: () => place, set: () => {} } },
+    });
+    stream.startOver = vi.fn();
+    const fetchShape = logs.fetchFor('notes', async (_, init) => {
+      init?.signal?.throwIfAborted();
+      return stuck();
+    });
+    await fetchShape(`${shapeUrl}?offset=10_0`);
+    // As when the tab is hidden just then. It is made again once the tab is back.
+    const off = fetchShape(`${shapeUrl}?offset=-1`, { signal: AbortSignal.abort() });
+    await expect(off).rejects.toThrow('aborted');
+    expect(stream.startOver).not.toHaveBeenCalled();
+    expect(stream.resumed).toBe(true);
+    await expect(fetchShape(`${shapeUrl}?offset=-1`)).rejects.toThrow('its start');
+    expect(stream.startOver).toHaveBeenCalledOnce();
   });
 });
 

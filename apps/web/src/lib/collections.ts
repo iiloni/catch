@@ -605,7 +605,7 @@ async function sendUnlessHeld<T>(id: string, isQueued: boolean, send: () => Prom
   for (;;) {
     if (mayNotSend(isQueued)) {
       // What is held has not been sent since the server was last back.
-      if (isQueued) hasSent = () => false;
+      if (isQueued) hasSent = NOT_SENT;
       await untilMaySend(isQueued);
       if (discarded.has(id)) throw new NonRetriableError('Discarded');
     }
@@ -639,7 +639,7 @@ async function pushWrites({
    * be sending a change from there, so what is noted of that one is left alone.
    */
   const isQueued = executor.isOfflineEnabled;
-  if (isQueued) hasSent = () => false;
+  if (isQueued) hasSent = NOT_SENT;
   /** What is not through yet. */
   let left: PendingMutation[] = [];
   await untilMaySend(isQueued);
@@ -685,14 +685,14 @@ async function pushWrites({
       left = requests.slice(index).flatMap((each) => each.mutations);
       const collection = writableOf(mutations[0]?.collection.id);
       const { sentAt, answer } = await sendUnlessHeld(transaction.id, isQueued, async () => {
-        const wasAway = watchWritesSent();
-        if (isQueued) hasSent = wasAway;
+        const sent = watchWritesSent();
+        if (isQueued) hasSent = sent;
         const place = await placeOf(collection);
         // What was sent directly is undone when it fails, so it is waited for.
         const sending = isQueued
           ? unlessUnanswered(
               `${transaction.id}:${mutations[0]?.globalKey}`,
-              wasAway,
+              sent.beforeBack,
               giveUp,
               request,
             )
@@ -1105,18 +1105,19 @@ function serverReason(body: string) {
   }
 }
 
-/** Whether the outbox's last try had sent the change it is at when the server was last back. */
-let hasSent = () => false;
+const NOT_SENT: ReturnType<typeof watchWritesSent> = { now: () => false, beforeBack: () => false };
+/** Whether the outbox's last try has sent the change it is at, and had when the server was last back. */
+let hasSent = NOT_SENT;
 
-/** Has the outbox try once more after the try under way, if that fails. */
-async function tryOnceMore() {
+/** Has the outbox try once more after the try under way, if that fails and this `isNeeded` then. */
+async function tryOnceMore(isNeeded = () => true) {
   // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to send before the wait is over.
   const sender = executor['executor'];
   const [trying] = queuedWrites(executor);
   // One that found the outbox gone has set no time for its next try either.
   await sender?.executeAll().catch(() => {});
   // The ones after it are first sent once it is through, to a server that is back.
-  if (queuedWrites(executor)[0]?.id !== trying?.id) return;
+  if (queuedWrites(executor)[0]?.id !== trying?.id || !isNeeded()) return;
   sender?.resetRetryDelays();
   await sender?.executeAll();
 }
@@ -1377,15 +1378,28 @@ if (user && isCounted() && !(await isSigningOutNow(user.id)))
     new Promise((resolve) => setTimeout(resolve, LEFT_SIGN_OUT_MS)),
   ]);
 
+/** Whether the outbox is trying a change, rather than waiting for its next try. */
+// biome-ignore lint/complexity/useLiteralKeys: private, and the only way to learn of it.
+const isTrying = () => Boolean(executor['executor']?.getRunningCount());
+
 // What a try has sent as the server comes back may have left before that, and fail. A change whose own
 // check found the server back has yet to leave, and needs no second try. Nor does the one that the
 // detector starts, so this comes before it.
 onServerBack(() => {
-  // biome-ignore lint/complexity/useLiteralKeys: private, and the only way to learn of it.
-  const isTrying = Boolean(executor['executor']?.getRunningCount());
-  if (isTrying && hasSent()) tryOnceMore().catch(() => {});
+  if (isTrying() && hasSent.beforeBack()) tryOnceMore().catch(() => {});
 });
 const onlineDetector = createOnlineDetector();
+// The same when the connection or the app comes back, which the outbox hears of only between tries. A
+// try also asks whether the server is there, before its request and after a refusal. If it had yet to
+// send that request, only one that then never left needs another try. This comes before the outbox
+// listens, or it would take the try that a return starts for one under way.
+onlineDetector.onConnection(() => {
+  if (!onlineDetector.isConnected() || !isTrying()) return;
+  const atReturn = hasSent;
+  const hadLeft = atReturn.now();
+  // Of a write with several requests, the one that fails can have left later than the one at the return.
+  tryOnceMore(() => (hadLeft ? hasSent === atReturn : !hasSent.now())).catch(() => {});
+});
 /** What the server has taken could not be read, as in a tab that opens while the account signs out. */
 let isTakenUnread = false;
 // The account stays after all: what was held goes at once.

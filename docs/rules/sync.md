@@ -88,6 +88,8 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
   next change, which it also does when the device cannot store how a try went (`keepTrying`). A return
   must not lead to `tryAgainSoon` or to `offline: false`: listen with `onConnection`
   (`lib/localStore.ts`) for those. `e2e/serverReturn.spec.ts` checks it.
+- The outbox's library hears of a return only between tries. `tryOnceMore` (`lib/collections.ts`) covers one
+  during a try. It has to listen before the library does, or it would repeat the try that a return starts.
 - Only a request that the server recognises by its operation id may be given up while it waits for an
   answer (`lib/unanswered.ts`, ADR 0007): the late copy of any other undoes a newer change. Before you
   pass `signalFor` to one more, show in `replays.integration.test.ts` that its late copy changes nothing.
@@ -95,8 +97,11 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
   those of the offset saved with them, which the taken writes rely on (ADR 0007). It marks that offset
   (`gapless`); one without a valid mark is not resumed from but downloaded anew. It needs every
   collection to sync eagerly and to fetch through `shapeLogs.fetchFor`, which also sees when Electric's
-  client reads a log from its start again by itself. An upgrade of `@electric-sql/client` or
-  `@tanstack/electric-db-collection` must pass the tests for that in `lib/shapeLog.test.ts`.
+  client reads a log from its start again by itself, without a 409 that its collection is told of. It
+  knows that by the `cache-buster` that `@electric-sql/client` adds to a request from the start
+  (`offset=-1`) only once it has told the collection. The one that `lib/shapeFetch.ts` adds in development
+  must stay further in, where `fetchFor` cannot see it. An upgrade of `@electric-sql/client` or
+  `@tanstack/electric-db-collection` must pass the tests for all this in `lib/shapeLog.test.ts`.
 - "Syncing…" goes by what each stream asks (`lib/catchUp.ts`, `docs/code/shell.md`), so a shape's
   requests must go through `shapeFetch`. A change to how a stream comes back after a pause or a lost
   connection changes what it shows.

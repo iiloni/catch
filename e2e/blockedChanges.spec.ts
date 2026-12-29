@@ -45,12 +45,15 @@ const pending = (page: Page) =>
 const allSent = (page: Page) =>
   expect.poll(() => pending(page), { timeout: APP_LOAD_TIMEOUT }).toBe(0);
 
-/** Has the outbox try again now, as returning to the app does, rather than after its wait. */
+/**
+ * Has the outbox try again now, as returning to the app does, rather than after its wait. While a try
+ * is under way it has one more follow if that fails, however often this is called.
+ */
 const retry = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event('online')));
 
 /**
- * How many tries of the change first in line have failed. One that is asked for while another is under
- * way comes to nothing, and a refused one ends only once the device has asked whether the server is there.
+ * How many tries of the change first in line have failed. A refused one ends only once the device has
+ * asked whether the server is there.
  */
 const failedTries = (page: Page) =>
   page.evaluate(async () => {
@@ -161,6 +164,53 @@ test('a change that a proxy refuses is kept, and sent once it lets it through', 
   await expect(blocked(page)).toBeHidden();
   await expect(unsaved(page)).toBeHidden();
 });
+
+for (const [end, sign] of [
+  ['refused', 'online'],
+  ['refused', 'visibilitychange'],
+  ['lost', 'online'],
+] as const)
+  test(`a change goes at once if ${sign} comes while a try is being ${end}`, async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(isMobile, NOT_LAYOUT);
+    await signUp(page);
+    await seedNotes(page, ['Bake bread']);
+    await waitForSyncedRow(page, 'Bake bread');
+    const FAILURES = 5;
+    let tries = 0;
+    let endedAt = 0;
+    let nextAt = 0;
+    await page.route('**/api/notes/*', async (route) => {
+      tries += 1;
+      if (tries < FAILURES) return route.fulfill(page403);
+      if (tries > FAILURES) {
+        nextAt ||= Date.now();
+        return route.continue();
+      }
+      // The request has left and has no answer yet.
+      await page.evaluate((sign) => {
+        const target = sign === 'online' ? window : document;
+        target.dispatchEvent(new Event(sign));
+      }, sign);
+      endedAt = Date.now();
+      return end === 'refused' ? route.fulfill(page403) : route.abort('connectionreset');
+    });
+    await retitle(page, 'Bake bread', 'Bake rye');
+    for (let count = 1; count < FAILURES; count += 1) {
+      await expect.poll(() => failedTries(page)).toBeGreaterThanOrEqual(count);
+      await retry(page);
+    }
+    // By itself the outbox would wait another 16 seconds or more.
+    await expect.poll(() => nextAt, { timeout: 12_000 }).toBeGreaterThan(0);
+    expect(nextAt - endedAt).toBeLessThan(5000);
+    await waitForSyncedRow(page, 'Bake rye');
+    await allSent(page);
+    expect(tries).toBe(FAILURES + 1);
+    await expect(blocked(page)).toBeHidden();
+    await expect(unsaved(page)).toBeHidden();
+  });
 
 for (const [name, answer] of [
   ['a sign-in page', { status: 200, contentType: 'text/html', body: '<h1>Welcome</h1>' }],
