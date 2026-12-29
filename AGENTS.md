@@ -6,6 +6,11 @@ web app (installable PWA) and a native Android app built from the same code.
 Read `docs/decisions/` before changing architecture. If a decision there no
 longer holds, update it in the same change rather than working around it.
 
+**If you orchestrate this project** instead of working on one task: at the
+start and after every compaction, when the conversation begins with a summary,
+read `PLAYBOOK.md`, `throw-mcp.md` and your project's file in the
+`orchestrator` repository beside this checkout before you do anything else.
+
 ## Layout
 
 | Path | What lives there |
