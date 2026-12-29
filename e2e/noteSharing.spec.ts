@@ -13,6 +13,7 @@ import {
   settledBox,
   signUp,
 } from './helpers';
+import { endOpenRequests } from './serverConnection';
 
 const shapeRows = z.array(
   z.object({
@@ -497,6 +498,8 @@ test('a shared note is read from its link and added to another gallery', async (
     await syncGate;
     await route.continue();
   });
+  // A production build asks again only once the open one ends.
+  await endOpenRequests(reader);
   await heldPoll;
   const acceptedResponse = reader.waitForResponse(
     (response) => response.url().includes('/accept') && response.request().method() === 'POST',

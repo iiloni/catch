@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { codeOf } from './builds';
 import { expect, type Locator, type Page, test } from './fixtures';
 import { caretToEnd, openNote, selectTextOf, signUp } from './helpers';
 
@@ -313,11 +314,14 @@ test('a language choice wins while automatic detection is loading', async ({ pag
   const requested = new Promise<void>((resolve) => {
     started = resolve;
   });
-  await page.route('**/src/lib/detectCodeLanguage.ts*', async (route) => {
-    started();
-    await held;
-    await route.continue();
-  });
+  await page.route(
+    codeOf('/src/lib/detectCodeLanguage.ts', 'detectCodeLanguage'),
+    async (route) => {
+      started();
+      await held;
+      await route.continue();
+    },
+  );
   try {
     await pasteSource(block.locator('pre > code'), 'def greet(name):\n    return True');
     await requested;

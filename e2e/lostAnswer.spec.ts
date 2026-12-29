@@ -9,6 +9,7 @@ import {
   waitForSavedVault,
   waitForSyncedRow,
 } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 // Changes that reached the server while its answer was lost. They are sent again, and the server
 // says that it has them (ADR 0007).
@@ -31,7 +32,7 @@ async function loseAnswer(page: Page, method: string, path: RegExp) {
   return answers;
 }
 
-const blockShapes = (page: Page) => page.route('**/api/shapes/**', (route) => route.abort());
+const blockShapes = (page: Page) => cutOffServer(page, '**/api/shapes/**');
 
 /** Waits until no change with this text is left to send. */
 const waitForSent = (page: Page, text: string) =>

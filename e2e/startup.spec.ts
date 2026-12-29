@@ -1,5 +1,6 @@
 import { expect, test } from './fixtures';
 import { card, createNote, reloadApp, seedNotes, signUp, waitForPageTransition } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 test('cold startup stays usable during sync and arriving notes enter progressively', async ({
   page,
@@ -87,7 +88,7 @@ test('cold startup stays usable during sync and arriving notes enter progressive
 test('reduced motion shows saved notes immediately on an offline cold load', async ({ page }) => {
   await signUp(page);
   await createNote(page, 'Online note');
-  await page.route('**/api/**', (route) => route.abort());
+  await cutOffServer(page);
   await createNote(page, 'Offline saved note');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.addInitScript(() => {

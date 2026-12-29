@@ -12,6 +12,7 @@ import {
   signUp,
   waitForSyncedRow,
 } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 // One tab signs the account out while another has it open (ADR 0019).
 
@@ -65,16 +66,6 @@ const stored = (page: Page) =>
     return (await queuedWriteIds(id)).length;
   });
 
-/** Cuts the server off, so that a change is only safe once it is stored on the device. */
-async function goOffline(page: Page) {
-  await page.route('**/api/**', (route) => route.abort());
-}
-
-async function goOnline(page: Page) {
-  await page.unroute('**/api/**');
-  await page.evaluate(() => window.dispatchEvent(new Event('online')));
-}
-
 test('an edit made after another tab closed while signing out is kept', async ({ page }) => {
   test.slow();
   await signUp(page);
@@ -86,7 +77,7 @@ test('an edit made after another tab closed while signing out is kept', async ({
   await expect(loaded).toBeHidden();
 
   const tab = await startSigningOut(page);
-  await goOffline(page);
+  const server = await cutOffServer(page);
   await tab.close();
 
   const dialog = await openNote(page, 'Shopping');
@@ -103,7 +94,7 @@ test('an edit made after another tab closed while signing out is kept', async ({
   await expect(card(page, 'Shopping and bread')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   await expect(card(page, 'Written after')).toBeVisible();
 
-  await goOnline(page);
+  await server.up({ online: true });
   await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
   await waitForSyncedRow(page, 'Shopping and bread');
   await waitForSyncedRow(page, 'Written after');
@@ -120,7 +111,7 @@ test('a note made while another tab signs out is kept if that is cut short', asy
   await waitForSyncedRow(page, 'Written before');
 
   const tab = await startSigningOut(page);
-  await goOffline(page);
+  const server = await cutOffServer(page);
   await createNote(page, 'Written meanwhile');
   expect(await marked(page)).toBe(true);
   await tab.close();
@@ -131,7 +122,7 @@ test('a note made while another tab signs out is kept if that is cut short', asy
 
   await reloadApp(page);
   await expect(card(page, 'Written meanwhile')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
-  await goOnline(page);
+  await server.up({ online: true });
   await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
   await waitForSyncedRow(page, 'Written meanwhile');
 });
@@ -145,7 +136,7 @@ test('an edit whose answer was lost stays after a sign-out that was cut short', 
   await signUp(page);
   await seedNotes(page, ['Shopping']);
   await waitForSyncedRow(page, 'Shopping');
-  await page.route('**/api/shapes/**', (route) => route.abort());
+  await cutOffServer(page, '**/api/shapes/**');
   const answers: unknown[] = [];
   await page.route(/\/api\/notes\/[^/]+$/, async (route) => {
     if (route.request().method() !== 'PATCH') return route.fallback();
@@ -166,7 +157,7 @@ test('an edit whose answer was lost stays after a sign-out that was cut short', 
 
   // The app opens again without a connection, before the edit has synced back.
   const reopened = await page.context().newPage();
-  await goOffline(reopened);
+  await cutOffServer(reopened);
   await page.close();
   await openApp(reopened, '/');
   await expect(card(reopened, 'Shopping and bread')).toBeVisible();
@@ -200,7 +191,7 @@ test('what an open tab has queued stays when signing its account out from anothe
   await other.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(avatar(email)).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
 
-  await goOffline(page);
+  const server = await cutOffServer(page);
   await createNote(page, 'Still queued');
   await expect(waiting(page)).toBeVisible();
   const outbox = () =>
@@ -231,7 +222,7 @@ test('what an open tab has queued stays when signing its account out from anothe
   await reloadApp(page);
   await expect(card(page, 'Still queued')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   await expect(card(page, 'Written after')).toBeVisible();
-  await goOnline(page);
+  await server.up({ online: true });
   await expect(waiting(page)).toBeHidden({ timeout: APP_LOAD_TIMEOUT });
   await waitForSyncedRow(page, 'Still queued');
   await waitForSyncedRow(page, 'Written after');
@@ -253,7 +244,7 @@ test('a sign-out that finishes stores nothing another open tab writes', async ({
   ).toBeFocused();
 
   const tab = await startSigningOut(page, { giveUp: true });
-  await goOffline(page);
+  await cutOffServer(page);
   await seedNotes(page, ['Too late']).catch(() => {});
   await expect(tab).toHaveURL(/\/login$/, { timeout: APP_LOAD_TIMEOUT });
   const outboxes = () =>
@@ -293,7 +284,7 @@ test('signing in again beside a tab with an open composer loads, and keeps what 
   await expect(tab).toHaveURL(/\/login$/, { timeout: APP_LOAD_TIMEOUT });
   await signIn(tab, email);
 
-  await goOffline(page);
+  await cutOffServer(page);
   await page.keyboard.type('Finished later');
   await page.getByRole('button', { name: 'Save note' }).click();
   await expect.poll(() => stored(tab)).toBeGreaterThan(0);

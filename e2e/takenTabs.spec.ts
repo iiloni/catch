@@ -1,5 +1,6 @@
 import { expect, type Page, type Route, test } from './fixtures';
 import { APP_LOAD_TIMEOUT, card, openApp, seedNotes, signUp, waitForSyncedRow } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 // A change the server has taken, followed by two tabs that read the log at different speeds (ADR 0007).
 
@@ -167,7 +168,7 @@ test('a change made while another tab compares its places is kept through a relo
   // It has no outbox, as the first tab keeps that.
   const other = await page.context().newPage();
   await openApp(other, '/');
-  await page.context().route('**/api/**', (route) => route.abort());
+  await cutOffServer(page.context());
 
   let hold = (_: Route) => {};
   const busy = new Promise<Route>((resolve) => {

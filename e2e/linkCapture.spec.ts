@@ -1,5 +1,6 @@
 import { expect, test } from './fixtures';
 import { bearerToken, card, openApp, signUp } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 const metadata = {
   title: 'Atuin — shell history',
@@ -109,7 +110,7 @@ test('an older server permits manual capture and the note survives an offline re
   );
   await expect(page.getByText(/Update your Catch server/)).toBeVisible();
   await page.getByLabel('Your notes').fill('Keep this for the train.');
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await page.getByRole('button', { name: 'Save link', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Link saved', exact: true })).toBeVisible();
   await openApp(page, '/');
@@ -124,7 +125,7 @@ test('an older server permits manual capture and the note survives an offline re
   await expect(page.getByRole('dialog', { name: 'Edit note' }).getByRole('textbox')).toContainText(
     'Keep this for the train.',
   );
-  await page.unroute('**/api/**');
+  await server.up();
 });
 
 test('the Settings bookmarklet opens a compact capture from another site', async ({

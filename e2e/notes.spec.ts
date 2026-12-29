@@ -17,6 +17,7 @@ import {
   settledBox,
   signUp,
 } from './helpers';
+import { answerEverySecond } from './serverConnection';
 
 test('notes are created, edited, and synced across tabs', async ({ page, context }) => {
   // Two copies of the app share the runner's CPU, and a second tab syncs through the first
@@ -57,6 +58,7 @@ test('a reload shows an edit that two tabs were saving at the same time', async 
       if (message?.payload?.type !== 'tx:committed') post.call(this, message);
     };
   });
+  await answerEverySecond(context, shape);
   /** Holds a tab's reads of the notes until it is released. */
   async function hold(tab: Page) {
     let release = () => {};

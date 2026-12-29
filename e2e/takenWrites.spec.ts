@@ -10,6 +10,7 @@ import {
   waitForSavedVault,
   waitForSyncedRow,
 } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 // Changes the server has taken, and whose rows the device has not saved yet (ADR 0007).
 
@@ -154,7 +155,7 @@ test('a change the server took is not sent again over a newer one after a restar
   const token = await page.evaluate(() => localStorage.getItem('catch-auth-token'));
 
   // The server takes the pin, whose stream does not bring it back.
-  await page.context().route('**/api/shapes/**', (route) => route.abort());
+  const streams = await cutOffServer(page.context(), '**/api/shapes/**');
   const taken = accepted(page, 'isPinned');
   await setPinned(page, true);
   await taken;
@@ -170,7 +171,7 @@ test('a change the server took is not sent again over a newer one after a restar
   expect(unpinned.ok()).toBe(true);
 
   const sent = watchWrites(reopened);
-  await reopened.context().unroute('**/api/shapes/**');
+  await streams.up();
   await reopened.goto('/');
   await expect(card(reopened, 'Pinned here')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
   await expect(pinnedHeading(reopened)).toBeHidden({ timeout: 15_000 });
@@ -260,7 +261,7 @@ for (const [device, statementMs] of [
     await waitForSyncedRow(page, 'Trip');
 
     // The server takes the edit, whose stream does not bring it back.
-    await page.route('**/api/shapes/**', (route) => route.abort());
+    await cutOffServer(page, '**/api/shapes/**');
     const before = await openNote(page, 'Trip');
     await caretToEnd(before.getByText('AAA'));
     const saved = accepted(page, 'BBB');
@@ -298,7 +299,7 @@ for (const [device, statementMs] of [
 
 test('a note made before the first sync is there after a restart offline', async ({ page }) => {
   // Nothing has streamed when the server takes the note, nor does it afterwards.
-  await page.route('**/api/shapes/**', (route) => route.abort());
+  await cutOffServer(page, '**/api/shapes/**');
   await signUp(page);
   await createNote(page, 'Made at once');
   await waitForTaken(page, 'Made at once');
@@ -320,7 +321,7 @@ test('a tag, a column and an edit made before the first sync show after a restar
   isMobile,
 }) => {
   test.skip(isMobile, NOT_LAYOUT);
-  await page.route('**/api/shapes/**', (route) => route.abort());
+  await cutOffServer(page, '**/api/shapes/**');
   await signUp(page);
   await page.evaluate(async () => {
     const collections = await import('/src/lib/collections.ts');
@@ -370,7 +371,7 @@ test('a change the server has is not sent again when its tab closes and another 
   await expect(card(tab, 'Pinned and unpinned')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
 
   // The server takes the first tab's change, whose stream does not bring it back.
-  await page.route('**/api/shapes/**', (route) => route.abort());
+  await cutOffServer(page, '**/api/shapes/**');
   await setPinned(page, true);
   await expect(pinnedHeading(tab)).toBeVisible({ timeout: 15_000 });
   await setPinned(tab, false);
@@ -405,7 +406,7 @@ test('a tag and a reminder the server has show after a restart offline', async (
     const later = { startsAt: '2036-05-05T09:30', timeZone: 'Europe/Helsinki' };
     await setReminder(note, { ...later, floating: false, recurrence: null }).isPersisted.promise;
   });
-  await page.route('**/api/shapes/**', (route) => route.abort());
+  await cutOffServer(page, '**/api/shapes/**');
   const startsAt = await page.evaluate(async () => {
     const { notesCollection, tagsCollection } = await import('/src/lib/collections.ts');
     const { setPrimaryTags } = await import('/src/lib/tags.ts');
@@ -521,7 +522,7 @@ test('a color takes the main tag off for good, and leaves one chosen later alone
   await expect(tagOn(page, 'Ideas')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
 
   // The app closes after the server took a color, before that streams back.
-  await page.route('**/api/shapes/**', (route) => route.abort());
+  await cutOffServer(page, '**/api/shapes/**');
   await setColor('green');
   await waitForQueue(page, 80_000);
   const reopened = await reopenOffline(page);
@@ -552,7 +553,7 @@ test('a vault note’s edit is kept sealed, and shows once unlocked after a rest
     }, title);
   await save('Sealed before');
   await expect(card(page, 'Sealed before')).toBeVisible();
-  await page.route('**/api/shapes/**', (route) => route.abort());
+  await cutOffServer(page, '**/api/shapes/**');
   await save('Sealed after');
   await expect(card(page, 'Sealed after')).toBeVisible();
   await waitForQueue(page, 80_000);

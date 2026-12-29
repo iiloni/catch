@@ -3,8 +3,8 @@
 Every checkout runs its own Docker Compose stack: the app container (API + Vite with hot
 reload), Postgres and Electric, each with its own volumes. Project names and host ports are
 generated per checkout, so several agents can work and run migrations without touching each
-other's data. With `flock` installed, `check`, `test`, `build` and `e2e` take turns so
-concurrent agents' runs do not overwhelm the machine:
+other's data. With `flock` installed, `check`, `test`, `build`, `e2e` and `e2e-production` take
+turns so concurrent agents' runs do not overwhelm the machine:
 
 - Each worktree runs one of these commands at a time (`e2e` recreates its app container).
   A second run in the same worktree waits for the first.
@@ -36,11 +36,12 @@ two exceptions: when Postgres or Electric reached theirs, and when Gradle reused
 earlier build. A stack that was already up gets its limits at the next `up`. On GitHub nothing
 waits for memory and nothing is limited.
 
-Only the app is published to the host, on one port per worktree. Postgres and Electric stay
-on the stack's private network. That Postgres doesn't wait for the disk (`fsync=off`), which keeps
-the integration tests quick on a busy machine: if the whole computer crashes, its data may be
-damaged, and `./scripts/dev.sh reset` starts anew. The pnpm download cache (`catch-pnpm-store`) is
-the only volume shared between worktrees.
+Only the app is published to the host, on one port per worktree. The stack that `e2e-production`
+starts for its run takes a free port from 8080 to 11999, a range none of the companion repos use.
+Postgres and Electric stay on the stack's private network. That Postgres doesn't wait for the disk
+(`fsync=off`), which keeps the integration tests quick on a busy machine: if the whole computer
+crashes, its data may be damaged, and `./scripts/dev.sh reset` starts anew. The pnpm download cache
+(`catch-pnpm-store`) is the only volume shared between worktrees.
 Each worktree also keeps its own pnpm metadata cache, so repeated `up` runs can reuse
 lockfile supply-chain verification results.
 
@@ -110,6 +111,7 @@ Run these from inside the worktree; they always target that worktree's stack.
 ./scripts/dev.sh check          # lint, typecheck, unit tests, build (in the container)
 ./scripts/dev.sh test           # unit tests only
 ./scripts/dev.sh e2e            # Playwright from the host against this stack
+./scripts/dev.sh e2e-production # the same against a production build, on a stack of its own
 ./scripts/dev.sh generate       # new migration from apps/server/src/db/schema.ts
 ./scripts/dev.sh migrate
 ./scripts/dev.sh psql
@@ -136,7 +138,7 @@ module timestamps so test imports share the app's state. The database and Electr
 CI splits each Playwright project over three runners (`--shard=1/3` to `--shard=3/3`), each
 with its own stack and two workers; the `api` project (tests that only call the server) runs
 whole, with one worker, beside Android's last shard. The job names say which shard failed. To
-reproduce it, run that shard the same way: `./scripts/dev.sh e2e --project=android --shard=2/3 --workers=2`.
+reproduce it, run that shard the same way: `./scripts/dev.sh e2e-production --project=android --shard=2/3 --workers=2`.
 
 ## Shared settings
 

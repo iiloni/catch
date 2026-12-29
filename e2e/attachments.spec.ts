@@ -1,3 +1,4 @@
+import { codeOf } from './builds';
 import { expect, type Page, test } from './fixtures';
 import {
   APP_LOAD_TIMEOUT,
@@ -12,6 +13,7 @@ import {
   signUp,
   waitForPageTransition,
 } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 test.use({
   launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] },
@@ -240,10 +242,15 @@ test('attachments open immediately and insert when a delayed editor loads', asyn
   const editorReady = new Promise<void>((resolve) => {
     releaseEditor = resolve;
   });
-  await page.route('**/src/components/NoteEditor/NoteEditor.tsx*', async (route) => {
-    await editorReady;
-    await route.continue();
-  });
+  let asked = false;
+  await page.route(
+    codeOf('/src/components/NoteEditor/NoteEditor.tsx', 'NoteEditor'),
+    async (route) => {
+      asked = true;
+      await editorReady;
+      await route.continue();
+    },
+  );
   try {
     await signUp(page);
     await seedNotes(page, ['Early attachment']);
@@ -255,6 +262,7 @@ test('attachments open immediately and insert when a delayed editor loads', asyn
     await upload(page);
     await expect(page.getByRole('region', { name: 'Media' }).getByRole('img')).toBeVisible();
     await expect(page.getByRole('dialog').getByRole('textbox')).toHaveCount(0);
+    expect(asked).toBe(true);
 
     releaseEditor();
     await expect(page.getByRole('dialog').getByRole('textbox')).toBeVisible();
@@ -481,7 +489,7 @@ test('an offline attachment survives reload and uploads on reconnect', async ({ 
   await seedNotes(page, ['Offline media']);
   await openNote(page, 'Offline media');
   await page.waitForTimeout(1000);
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   await upload(page);
   const media = page.getByRole('region', { name: 'Media' });
   await expect(media.getByRole('img')).toBeVisible();
@@ -495,7 +503,7 @@ test('an offline attachment survives reload and uploads on reconnect', async ({ 
   await openNote(page, 'Offline media');
   await expect(media.getByRole('img')).toBeVisible();
   await expect(page.locator('.note-editor [data-content-type="image"] img')).toBeVisible();
-  await page.unroute('**/api/**');
+  await server.up();
   await page.reload();
   await expect(media.getByText('Waiting to upload')).toBeHidden({ timeout: 30000 });
   const id = await media.locator('[data-attachment]').getAttribute('data-attachment');

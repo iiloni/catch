@@ -689,10 +689,13 @@ test('Docker runs server integrations once and includes API tests for mixed web 
   const api = workflow.match(/- if: (.+)\n +run: \.\/scripts\/dev\.sh e2e --project=api/);
   assert.ok(integrations && api);
   // The job that repeats failures runs the command that a failed step leaves behind.
-  assert.match(workflow, /echo '\.\/scripts\/dev\.sh test --integration' > .*\.failed"$/m);
+  assert.match(
+    workflow,
+    /echo 'CATCH_STACK=development \.\/scripts\/dev\.sh test --integration' > .*\.failed"$/m,
+  );
   for (const scope of ['web', 'server', 'site', 'full', 'specs']) {
     for (const specs of ['', 'e2e/notes.spec.ts']) {
-      for (const PROJECT of ['desktop', 'android', 'selected']) {
+      for (const PROJECT of ['desktop', 'android', 'development', 'selected']) {
         for (const shard of [1, 2, 3]) {
           const context = {
             env: { PROJECT },
@@ -702,7 +705,7 @@ test('Docker runs server integrations once and includes API tests for mixed web 
           const last = PROJECT === 'android' && shard === 3;
           assert.equal(
             runInNewContext(integrations[1].replace('strategy.job-total', '3'), context),
-            last && ['server', 'full'].includes(scope),
+            PROJECT === 'development' && ['server', 'full'].includes(scope),
           );
           assert.equal(
             runInNewContext(api[1].replace('strategy.job-total', '3'), context),
@@ -828,17 +831,26 @@ test('failures are repeated only once, on the first attempt of a full run on mai
     outputs?: object;
     result?: string;
     isCancelled?: boolean;
+    build?: string;
   }) =>
-    runInNewContext(guard.replace('needs.*.result', 'results'), {
-      cancelled: () => overrides.isCancelled ?? false,
-      contains: (values: string[], value: string) => values.includes(value),
-      results: ['success', overrides.result ?? 'failure'],
-      github: {
-        event_name: overrides.event_name ?? 'schedule',
-        run_attempt: overrides.run_attempt ?? '1',
+    runInNewContext(
+      guard
+        .replace('needs.*.result', 'results')
+        .replace('needs.e2e-build.result', "needs['e2e-build'].result"),
+      {
+        cancelled: () => overrides.isCancelled ?? false,
+        contains: (values: string[], value: string) => values.includes(value),
+        results: ['success', overrides.result ?? 'failure'],
+        github: {
+          event_name: overrides.event_name ?? 'schedule',
+          run_attempt: overrides.run_attempt ?? '1',
+        },
+        needs: {
+          reuse: { outputs: { run_checks: 'true', scope: 'full', ...overrides.outputs } },
+          'e2e-build': { result: overrides.build ?? 'success' },
+        },
       },
-      needs: { reuse: { outputs: { run_checks: 'true', scope: 'full', ...overrides.outputs } } },
-    });
+    );
   assert.equal(repeats({}), true);
   assert.equal(repeats({ event_name: 'workflow_dispatch', outputs: { on_main: 'true' } }), true);
   assert.equal(repeats({ event_name: 'workflow_dispatch' }), false);
@@ -847,6 +859,8 @@ test('failures are repeated only once, on the first attempt of a full run on mai
   }
   assert.equal(repeats({ run_attempt: '2' }), false);
   assert.equal(repeats({ isCancelled: true }), false);
+  // Without a build there is nothing to repeat the tests on.
+  assert.equal(repeats({ build: 'failure' }), false);
   assert.equal(repeats({ outputs: { run_checks: 'false' } }), false);
   for (const result of ['success', 'skipped', 'cancelled']) {
     assert.equal(repeats({ result }), false);

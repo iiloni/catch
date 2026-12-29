@@ -14,7 +14,7 @@ test('the workflow only starts by hand, reads only, and writes no cache', () => 
 
 test('inputs only reach the shell through the environment', () => {
   const lines = workflow.split('\n').filter((line) => line.includes('inputs.'));
-  for (const line of lines) assert.match(line, /^(run-name| {2}[A-Z]+): /, line);
+  for (const line of lines) assert.match(line, /^(run-name| {2}[A-Z_\d]+): /, line);
 });
 
 test('a machine runs as many tests at once as a CI shard', () => {
@@ -45,4 +45,61 @@ test('the build of chosen E2E tests writes no cache', () => {
   assert.match(ci, /--cache-to\b/);
   assert.match(workflow, /--cache-from\b/);
   assert.doesNotMatch(workflow, /--cache-to\b/);
+});
+
+const ciWorkflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+const ciSteps = ciWorkflow.split(/\n {6}- /);
+
+test('CI and chosen tests build the app once and start that build on every machine', () => {
+  for (const text of [ciWorkflow, workflow])
+    assert.equal(text.match(/--build-arg E2E_SOURCE=1 --tag catch:e2e/g)?.length, 1);
+  assert.match(ciWorkflow, /\n {10}CATCH_E2E_IMAGE: catch:e2e\n/);
+  assert.match(workflow, /CATCH_E2E_IMAGE: \$\{\{ .*'catch:e2e'/);
+  // Without the build, a job that tests it would be skipped, which `validation` does not accept.
+  for (const job of ['e2e-desktop', 'e2e-android', 'e2e-selected']) {
+    assert.match(
+      ciWorkflow,
+      new RegExp(`\\n {2}${job}:\\n {4}name: .+\\n {4}needs: \\[reuse, e2e-build\\]\\n`),
+    );
+  }
+});
+
+test('every browser step in CI says which build it tests', () => {
+  const steps = ciSteps.filter((step) => /dev\.sh e2e |repeat-failures\.ts/.test(step));
+  assert.equal(steps.length, 5);
+  for (const step of steps) {
+    const stack = step.includes('desktop-development') ? 'development' : 'production';
+    assert.match(step, new RegExp(`\\n {10}CATCH_STACK: ${stack}\\n`), step);
+  }
+});
+
+test('tests that need the development server run in CI, and both layouts wait for them', () => {
+  const steps = ciSteps.filter((step) => step.includes('--project=desktop-development'));
+  assert.equal(steps.length, 1);
+  assert.match(steps[0], / --project=android-development /);
+  // Failed integration tests on the same machine don't hide them.
+  assert.match(
+    steps[0],
+    /^if: \$\{\{ !cancelled\(\) && steps\.development\.outcome == 'success' && /,
+  );
+  assert.match(ciWorkflow, /\n {12}development\) development=true production=false ;;\n/);
+  for (const layout of ['desktop', 'android']) {
+    assert.match(
+      ciWorkflow,
+      new RegExp(`needs: \\[reuse, e2e-${layout}, e2e-development\\]\\n {4}if: always\\(\\)`),
+    );
+    assert.ok(
+      ciWorkflow.includes(
+        `"\${{ needs.e2e-${layout}.result }} \${{ needs.e2e-development.result }}" = 'success success'`,
+      ),
+    );
+  }
+});
+
+test('a release never gets the files that only tests need', () => {
+  const release = readFileSync(
+    new URL('../.github/workflows/release.yml', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(release, /E2E_SOURCE|e2e-image|catch:e2e/);
 });

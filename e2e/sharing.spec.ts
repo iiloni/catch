@@ -1,3 +1,4 @@
+import { isProductionBuild } from './builds';
 import { expect, type Page, test } from './fixtures';
 import { APP_LOAD_TIMEOUT, caretToEnd, openApp, signUp } from './helpers';
 
@@ -69,7 +70,7 @@ test('a share survives signup and its full reload', async ({ page }) => {
 
 test('an offline share is queued locally and survives reload', async ({ page }) => {
   await signUp(page);
-  // Development has no service worker: block the API while keeping Vite code reachable.
+  // No service worker keeps the app's code here, so only the API is gone.
   await page.route('**/api/**', (route) => route.abort());
   const id = await stageShare(page, true);
   await page.goto(`/share?id=${id}`);
@@ -84,11 +85,9 @@ test('an offline share is queued locally and survives reload', async ({ page }) 
 });
 
 test.describe('production PWA share target', () => {
-  test.use({ baseURL: process.env.E2E_PWA_BASE_URL });
-  test.skip(
-    !process.env.E2E_PWA_BASE_URL,
-    'Set E2E_PWA_BASE_URL to a production preview with an API proxy.',
-  );
+  // Every other test blocks it (playwright.config.ts).
+  test.use({ serviceWorkers: 'allow' });
+  test.skip(!isProductionBuild, 'The development server has no service worker.');
 
   test('receives a multipart POST offline through the real service worker', async ({
     page,

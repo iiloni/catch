@@ -1,5 +1,6 @@
 import { type BrowserContext, expect, type Page, test } from './fixtures';
 import { APP_LOAD_TIMEOUT, card, seedNotes, signUp, waitForSyncedRow } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 /** Opens the test's database in this tab, with the library the app keeps its rows in. */
 const openDatabase = (page: Page) =>
@@ -239,7 +240,7 @@ test('a device that missed an edit shows its notes offline, and the edit once it
   await expect.poll(() => withoutMark(page)).toEqual([]);
 
   // As two tabs of an older build left it: the saved offsets are past an edit the rows lack.
-  await page.route('**/api/**', (route) => route.abort());
+  const server = await cutOffServer(page);
   const [table] = await runOnRows(
     page,
     `SELECT table_name AS name FROM collection_registry WHERE collection_id = 'notes'`,
@@ -256,7 +257,7 @@ test('a device that missed an edit shows its notes offline, and the edit once it
   // It did not get its rows yet, so the next page has to try again.
   expect(await withoutMark(page)).not.toEqual([]);
 
-  await page.unroute('**/api/**');
+  await server.up();
   const starts: string[] = [];
   page.on('request', (request) => {
     const url = new URL(request.url());

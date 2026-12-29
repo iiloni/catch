@@ -30,6 +30,7 @@ import {
   settledBox,
   signUp,
 } from './helpers';
+import { cutOffServer } from './serverConnection';
 
 /** The dock's row while versions are reviewed: their list on a phone, and the actions. */
 const historyDock = (page: Page) => page.locator('[data-history-dock]');
@@ -395,7 +396,7 @@ test('closing offline preserves history across an immediate reload', async ({ pa
   await signUp(page);
   await seedNotes(page, ['Close history original']);
   const dialog = await openNote(page, 'Close history original');
-  await page.route('**/api/**', (route) => route.abort());
+  await cutOffServer(page);
   const editor = dialog.getByRole('textbox');
   await editor.click();
   await selectAll(editor);
@@ -499,6 +500,10 @@ test('history preview leaves the editor alone, restores online, and saves a cach
   await expect(history.getByRole('region', { name: 'Version preview' })).toContainText(
     'Changed title',
   );
+  // No code can load offline.
+  await page.evaluate(async () => {
+    await import('/src/lib/collections.ts');
+  });
   await page.context().setOffline(true);
   await expect(historyDock(page).getByRole('button', { name: 'Restore original' })).toBeDisabled();
   await historyDock(page).getByRole('button', { name: 'Save as new note' }).click();
@@ -1084,7 +1089,7 @@ for (const kind of ['ordinary', 'vault'] as const)
         return (await allHistoryRecords()).map((row) => `${row.capture?.reason} ${row.pending}`);
       });
 
-    await page.route('**/api/**', (route) => route.abort());
+    await cutOffServer(page);
     const left = await write(page, 'First words', 'Closed tab words');
     await expect(left.getByText('Saved on this device')).toBeVisible();
     // The first version is queued, and the last one stored just too late for that.
@@ -1229,7 +1234,7 @@ for (const kind of ['ordinary', 'vault'] as const)
         state('visible');
       });
     };
-    await tab.route('**/api/**', (route) => route.abort());
+    const server = await cutOffServer(tab);
     await write('Offline words', () => expect(dialog.getByText('Not saved')).toBeVisible());
     await expect.poll(versionsOnDevice).toEqual(['baseline waiting', 'edit waiting']);
     // Each is tried once. Back online before that, it would be sent before the note's next change.
@@ -1241,7 +1246,7 @@ for (const kind of ['ordinary', 'vault'] as const)
         }),
       )
       .toBe(0);
-    await tab.unroute('**/api/**');
+    await server.up();
     const saved = tab.waitForResponse(
       (response) => response.request().method() === 'PATCH' && response.ok(),
     );

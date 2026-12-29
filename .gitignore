@@ -17,3 +17,4 @@ apps/site/out/
 .source/
 next-env.d.ts
 apps/site/src/generated/
+.e2e/
