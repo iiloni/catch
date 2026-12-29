@@ -100,6 +100,8 @@ test('a closing note follows its card when the page scrolls under it', async ({ 
   const note = card(page, title);
   // Read before opening: the page behind an open note is inert.
   const id = await note.getAttribute('data-note-card');
+  // A click on a card that is still arriving is tried again, and scrolls the page for that.
+  await settledBox(note);
   await note.getByRole('button', { name: 'Open note' }).click();
   const dialog = page.getByRole('dialog', { name: 'Edit note' });
   await expect(dialog.getByRole('textbox')).toBeVisible();

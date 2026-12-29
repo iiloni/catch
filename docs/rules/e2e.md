@@ -21,6 +21,8 @@ paths:
   animation ends, so a raw pointer gesture (`page.mouse`, CDP touch) first waits for its target
   to arrive (`settledBox`, `openDeck`, `waitForPageTransition`). A CDP touch lifted while still
   moving is a fling to Chrome, which drops the click of the next tap; rest before `touchEnd`.
+  Playwright's own `click` waits by itself, but can scroll the page when it tries again. Use
+  `settledBox` before it too when the test depends on where the page is scrolled.
 - BlockNote is lazy-loaded (`LazyNoteEditor`). E2E tests must wait for the editor to be
   focused before typing.
 - `NoteGrid` renders only cards near the viewport, so a note's card may not be in the DOM.
