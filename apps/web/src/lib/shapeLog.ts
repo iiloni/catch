@@ -80,7 +80,8 @@ class Stream {
   startOver = () => {};
   /** It went on from the device's rows, and the server has not sent all rows since. */
   resumed = false;
-  private starts = 0;
+  /** Changes each time its collection starts or stops. */
+  starts = 0;
   private snapshotNext = false;
   /** Drops the rows that its collection has begun to commit, if there are any. */
   private dropUncommitted: (() => void) | null = null;
@@ -295,25 +296,29 @@ export class ShapeLogs {
    */
   fetchFor(collectionId: string, fetch: typeof globalThis.fetch): typeof globalThis.fetch {
     let caughtUp = false;
-    /** The server no longer has the log. Electric's collection hears of that, and drops its rows. */
-    let isGone = false;
+    /** The start of the collection in which its stream last asked for what came after a place. */
+    let wentOnIn: number | null = null;
     return async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input.toString(), location.href);
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
       caughtUp ||= url.searchParams.get('live') === 'true';
-      if (caughtUp) {
-        const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-        await settledOrAborted(this.of(collectionId).hydrated, signal);
-      }
+      if (caughtUp) await settledOrAborted(this.of(collectionId).hydrated, signal);
       const stream = this.of(collectionId);
-      if (stream.resumed && url.searchParams.get('offset') === '-1') {
-        if (!isGone) {
+      if (url.searchParams.get('offset') !== '-1') wentOnIn = stream.starts;
+      // One that is called off, as when the tab is hidden, is made again if the stream goes on.
+      else if (stream.resumed && !signal?.aborted) {
+        // When Electric's client hears that the server no longer has the log (409), it tells the collection
+        // to drop its rows, which that does only once it has them all, and marks its next request. The
+        // status alone does not say so: the client also asks ahead, and can pass over that answer. A
+        // collection that did not go on from the saved place, as after the server has moved, drops them too.
+        const isTold = url.searchParams.has('cache-buster') || wentOnIn !== stream.starts;
+        if (!isTold) {
           stream.takeSnapshot();
           throw new Error('The log is read from its start');
         }
         stream.resumed = false;
       }
       const response = await fetch(input, init);
-      isGone = response.status === 409;
       caughtUp ||= response.headers.has('electric-up-to-date');
       return response;
     };

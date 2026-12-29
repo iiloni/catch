@@ -114,8 +114,11 @@ when a few answers in a row get it no further, as with a proxy that repeats an o
 tell its collection. When the server says that the log is gone (409) the collection hears of it and drops
 its rows, but here the device's stayed among the server's, and a note deleted for good on another device
 came back until the next full snapshot. `fetchFor` therefore looks for a request from the start in a page
-that went on from saved rows, without a 409 before it. It has the collection take a full snapshot as above
-(`takeSnapshot` in `lib/shapeLog.ts`), so the saved rows show until all of the server's are there.
+that went on from saved rows, without the mark (`cache-buster`) that the client adds once it has told the
+collection of a 409. The 409 alone does not say so: the client also asks ahead, and can go back to the
+start without having used that answer. `fetchFor` has the collection take a full snapshot as above
+(`takeSnapshot` in `lib/shapeLog.ts`), so the saved rows show until all of the server's are there. A
+collection that does not use the saved place, as after the server has moved, takes one by itself.
 
 The mark is one more field of Electric's resume state, which older builds and Electric ignore, so no
 `schemaVersion` changes and going back to an older build works. Coming back from one downloads again
@@ -476,6 +479,10 @@ stop waiting once the device's copy has something to show, or when offline
 - Only one tab per user keeps the outbox (a Web Lock names the leader). Other tabs send
   their writes directly and need a connection; offline, the indicator says so, and their
   writes roll back with a toast. When the leader tab closes, the next in line for the lock
+- Electric's client can also go back to a log's start without a 409 in a page that did not go on from saved
+  rows, or that has taken all rows since. No snapshot is taken then. A row that was deleted between the two
+  readings stays on the screen, and during a first download in several parts it is saved too. That takes
+  answers that bring the client no further, as from a proxy that keeps old ones.
   takes over (`lib/outboxLeader.ts`; the library's own election asks for it only once). It
   waits 10 seconds first, so a leader that only reloads has its outbox back, and starts the
   wait over if that tab was back in between. A tab with a change of its own does not wait: it

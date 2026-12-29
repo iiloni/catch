@@ -63,6 +63,8 @@ describe('development shape transport', () => {
     expect(request.headers.get('Authorization')).toBe('Bearer token');
     expect(init?.headers).toEqual({ 'x-test': 'override' });
     expect(new URL(input.url).searchParams.get('live')).toBe('true');
+    // `fetchFor` in `shapeLog.ts` would take it for that of Electric's client.
+    expect(new URL(input.url).searchParams.has('cache-buster')).toBe(false);
     controller.abort();
     expect(request.signal.aborted).toBe(true);
   });
