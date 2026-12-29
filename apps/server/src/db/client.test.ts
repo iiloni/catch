@@ -439,8 +439,9 @@ describe('with several hosts', () => {
   const sockets = new Set<Socket>();
   /** Whether the first host turns connections away, as while it starts. */
   let refuses = false;
-  /** Whether it is cut off at each query. */
+  /** Whether it is cut off at each query, and what it says before that. */
   let isCut = false;
+  let farewell = '';
   /** Whether it has vanished: it closes nothing, and answers nobody. */
   let isSilent = false;
   /** The connections with a query that it left without an answer. */
@@ -459,7 +460,7 @@ describe('with several hosts', () => {
           (query, on) => {
             asked.push(name);
             if (name === 'first' && isSilent) return void waiting.push(on);
-            if (name === 'first' && isCut) on.destroy();
+            if (name === 'first' && isCut) on.end(farewell, 'latin1');
             else answer(query, on);
           },
           (on) => {
@@ -493,6 +494,7 @@ describe('with several hosts', () => {
     asked.length = 0;
     refuses = false;
     isCut = false;
+    farewell = '';
     isSilent = false;
     waiting.length = 0;
     lastWords = '';
@@ -532,6 +534,25 @@ describe('with several hosts', () => {
     expect(uncaught).toEqual([]);
   });
 
+  it('stays with the first when connections close that were made after it had stopped', async () => {
+    const { sql } = await connectToBoth({ max: 2 });
+    const askBoth = () =>
+      Promise.allSettled([sql.unsafe('SELECT one'), sql.unsafe('SELECT two')]).then((outcomes) =>
+        outcomes.map(({ status }) => status),
+      );
+    isCut = true;
+    farewell = error('FATAL', '57P01');
+    expect(await askBoth()).toEqual(['rejected', 'rejected']);
+    isCut = false;
+    // What was said to those before is kept for the next. So these are sent again, maybe both on one.
+    expect(await askBoth()).toEqual(['fulfilled', 'fulfilled']);
+    cut();
+    await settled();
+    expect(await askBoth()).toEqual(['fulfilled', 'fulfilled']);
+    expect(new Set(asked)).toEqual(new Set(['first']));
+    expect(uncaught).toEqual([]);
+  });
+
   it.each([
     ['', ''],
     [' after a few words', WELCOME.slice(0, 9)],
@@ -564,6 +585,22 @@ describe('with several hosts', () => {
     },
     15_000,
   );
+
+  it('uses the next once the first is full, though an older connection to it still works', async () => {
+    const { sql } = await connectToBoth({ max: 2 });
+    await sql.unsafe('SELECT one');
+    refuses = true;
+    // One of them needs another connection. It is refused that, and sent on the older one.
+    await Promise.all([sql.unsafe('SELECT two'), sql.unsafe('SELECT three')]);
+    expect(asked).toEqual(['first', 'first', 'first']);
+    await settled();
+    refuses = false;
+    cut();
+    await settled();
+    await sql.unsafe('SELECT again');
+    expect(asked.at(-1)).toBe('second');
+    expect(uncaught).toEqual([]);
+  });
 
   it('uses the next while the first turns connections away', async () => {
     refuses = true;
