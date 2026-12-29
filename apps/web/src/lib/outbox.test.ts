@@ -1072,6 +1072,255 @@ describe('a server that comes back while the device keeps its connection', {
     });
   });
 
+  describe('and the connection or the app comes back during a try', () => {
+    const online = () => window.dispatchEvent(new Event('online'));
+    const shown = () => document.dispatchEvent(new Event('visibilitychange'));
+    const refused = async () => {
+      const { ApiError } = await import('./api');
+      throw new ApiError(403, 'Forbidden');
+    };
+    /** How often a change has left, and how often the server was asked whether it is there. */
+    let left = 0;
+    let checks = 0;
+    /** What the check waits for. */
+    let checking: Promise<unknown>;
+
+    beforeEach(async () => {
+      checking = Promise.resolve();
+      vi.stubGlobal('fetch', async (url: string) => {
+        if (url.endsWith('/tags')) left += 1;
+        if (!url.endsWith('/compatibility'))
+          return failing.has(url.split('/').at(-1) ?? '')
+            ? lost()
+            : new Response('[]', { headers: { 'electric-handle': 'log' } });
+        checks += 1;
+        await checking;
+        return new Response(JSON.stringify(spoken));
+      });
+      await waitLong();
+      left = 0;
+      checks = 0;
+    });
+
+    /** Has the next try end only when it is told to, and every later change get through. */
+    function holdTry(end: () => Promise<unknown>) {
+      const held = Promise.withResolvers<void>();
+      takes()
+        .mockImplementation(request)
+        .mockImplementationOnce(async () => {
+          await request();
+          await held.promise;
+          return end();
+        });
+      return held.resolve;
+    }
+    /** Holds the next check, until it is told how to end. */
+    function holdCheck() {
+      const held = Promise.withResolvers<void>();
+      checking = held.promise;
+      checking.catch(() => {});
+      return held;
+    }
+    const until = async (happens: () => boolean) => {
+      while (!happens()) await pass(1000);
+    };
+
+    it.each([
+      ['is refused', 'the connection', refused, online],
+      ['is refused', 'the app', refused, shown],
+      ['is lost', 'the connection', lost, online],
+      ['is lost', 'the app', lost, shown],
+    ])('gets the change at once if that try %s (%s)', async (_, __, end, comesBack) => {
+      const finish = holdTry(end);
+      await until(() => left === 1);
+      comesBack();
+      await pass(100);
+      expect(left).toBe(1);
+      finish();
+      await pass(200);
+      expect(sent()).toEqual(['Kitchen', 'Kitchen', 'Garden']);
+      expect(await stored()).toEqual([]);
+      expect(status.getSyncStatus()).toMatchObject({ pending: 0, offline: false, blocked: null });
+    });
+
+    it('gets it at once if that try asks whether the server is there, after a refusal', async () => {
+      const finish = holdTry(refused);
+      await until(() => left === 1);
+      const check = holdCheck();
+      finish();
+      await pass(100);
+      online();
+      await pass(100);
+      expect(left).toBe(1);
+      check.resolve();
+      await pass(200);
+      expect(sent()).toEqual(['Kitchen', 'Kitchen', 'Garden']);
+    });
+
+    it('gets it at once if that try finds no server before it can send it', async () => {
+      takes().mockImplementation(request);
+      const check = holdCheck();
+      await until(() => checks === 1);
+      online();
+      online();
+      checking = Promise.resolve();
+      check.reject(new TypeError('Failed to fetch'));
+      await pass(200);
+      expect(sent()).toEqual(['Kitchen', 'Kitchen', 'Garden']);
+      expect(left).toBe(2);
+    });
+
+    it.each([
+      ['refused', refused],
+      ['lost', lost],
+    ])('gets it once more at most, however often they do so (%s)', async (_, end) => {
+      const finish = holdTry(end);
+      await until(() => left === 1);
+      for (let count = 0; count < 5; count += 1) {
+        online();
+        shown();
+        await pass(100);
+      }
+      mocks.createTag.mockImplementation(async () => {
+        await request();
+        return end();
+      });
+      finish();
+      await pass(20_000);
+      expect(left).toBe(2);
+    });
+
+    it.each([
+      ['is refused', () => Promise.resolve(), 1],
+      ['finds no server', lost, 0],
+    ])(
+      'gets only the try that this starts if none is under way, and that %s',
+      async (_, check, count) => {
+        mocks.createTag.mockReset().mockImplementation(async () => {
+          await request();
+          return refused();
+        });
+        checking = check();
+        checking.catch(() => {});
+        online();
+        await pass(20_000);
+        expect(sent()).toEqual(['Kitchen']);
+        expect(left).toBe(count);
+      },
+    );
+
+    it('gets no second try of a change that had yet to leave', async () => {
+      // The longest wait, after which the server is asked again whether it is there.
+      vi.spyOn(Math, 'random').mockReturnValue(1);
+      mocks.createTag.mockReset().mockImplementation(async () => {
+        await request();
+        return lost();
+      });
+      await until(() => left === 1);
+      const check = holdCheck();
+      const asked = checks;
+      await until(() => checks > asked);
+      online();
+      await pass(100);
+      expect(left).toBe(1);
+      check.resolve();
+      await pass(20_000);
+      expect(left).toBe(2);
+    });
+
+    it('gets no second try of a write whose first change left before that, and got through', async () => {
+      takes();
+      online();
+      await pass(200);
+      expect(await stored()).toEqual([]);
+      const first = Promise.withResolvers<void>();
+      left = 0;
+      mocks.createTag.mockReset().mockImplementation(async () => {
+        await request();
+        if (left > 1) return lost();
+        await first.promise;
+        return { txid: null };
+      });
+      const { uuidv7 } = await import('uuidv7');
+      const base = { userId: USER, parentId: null, icon: null, color: null };
+      vi.spyOn(Math, 'random').mockReturnValue(1);
+      collections
+        .write(() => {
+          for (const name of ['Attic', 'Cellar'])
+            collections.tagsCollection.insert({ ...base, id: uuidv7(), name });
+        })
+        .isPersisted.promise.catch(() => {});
+      await vi.waitFor(() => expect(left).toBe(1));
+      online();
+      first.resolve();
+      // The outbox itself tries again after a second or more.
+      await pass(700);
+      expect(sent()).toEqual(['Attic', 'Cellar']);
+    });
+
+    it('gets no second try when the connection is only lost', async () => {
+      const finish = holdTry(lost);
+      await until(() => left === 1);
+      const connected = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      // The Android app tells of either.
+      online();
+      connected.mockReturnValue(true);
+      finish();
+      await pass(20_000);
+      expect(left).toBe(1);
+    });
+
+    it('gets no second try of a blocked change when only a table comes back', async () => {
+      holdTry(refused)();
+      mocks.createTag.mockImplementation(refused);
+      await until(() => status.getSyncStatus().blocked !== null);
+      left = 0;
+      const finish = holdTry(refused);
+      await until(() => left === 1);
+      await comesBack('notes');
+      await comesBack('notes');
+      finish();
+      await pass(20_000);
+      expect(left).toBe(1);
+    });
+
+    it('gets nothing more once the account is signing out by the time the try fails', async () => {
+      const finish = holdTry(lost);
+      await until(() => left === 1);
+      online();
+      mark('true');
+      finish();
+      await pass(60_000);
+      expect(left).toBe(1);
+      expect(await stored()).toHaveLength(2);
+      mark(null);
+      await pass(100);
+      expect(sent()).toEqual(['Kitchen', 'Kitchen', 'Garden']);
+    });
+
+    it.each([
+      ['is stored', true],
+      ['is being stored', false],
+    ])('does not get a change whose discard %s by then, but the next', async (_, isStored) => {
+      const finish = holdTry(refused);
+      await until(() => left === 1);
+      const { createOutboxStorage } = await import('./localStore');
+      const outbox = createOutboxStorage(USER);
+      const ids = await stored();
+      const writes = await Promise.all(ids.map((each) => outbox.get(`tx:${each}`)));
+      const id = ids[writes.findIndex((write) => write?.includes('Kitchen'))] ?? '';
+      online();
+      const discarding = collections.discardBlockedWrite(id);
+      if (isStored) await vi.waitFor(() => expect(collections.isDiscardedWrite(id)).toBe(true));
+      online();
+      finish();
+      await expect(discarding).resolves.toBe('discarded');
+      await pass(200);
+      expect(sent()).toEqual(['Kitchen', 'Garden']);
+      expect(await stored()).toEqual([]);
+    });
+  });
+
   it.each([
     ['always', () => true],
     ['now and then', (second: number) => second % 2 === 0],

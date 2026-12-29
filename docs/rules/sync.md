@@ -88,6 +88,8 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
   next change, which it also does when the device cannot store how a try went (`keepTrying`). A return
   must not lead to `tryAgainSoon` or to `offline: false`: listen with `onConnection`
   (`lib/localStore.ts`) for those. `e2e/serverReturn.spec.ts` checks it.
+- The outbox's library hears of a return only between tries. `tryOnceMore` (`lib/collections.ts`) covers one
+  during a try. It has to listen before the library does, or it would repeat the try that a return starts.
 - Only a request that the server recognises by its operation id may be given up while it waits for an
   answer (`lib/unanswered.ts`, ADR 0007): the late copy of any other undoes a newer change. Before you
   pass `signalFor` to one more, show in `replays.integration.test.ts` that its late copy changes nothing.

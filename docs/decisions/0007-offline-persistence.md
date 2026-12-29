@@ -329,6 +329,11 @@ random, so devices do not all return at once. A server that is still away gets n
   left before that, so if the try fails there is one more of the same change at once. One that left
   after the return gets no second try, also when that return counts only later. Nor does a change whose
   own check found the server back, which has not left yet.
+- The same goes for the connection or the app coming back during a try, which includes the questions before
+  the request and after a refusal whether the server is there. The outbox itself hears of those only
+  between tries, and the change would wait up to 78 seconds. However often they come back during one try,
+  there is one more, and none if the request left after the return. A table or the server alone does not
+  count here, or a blocked change would be sent over and over.
 - A device that is full, or whose storage fails, may be unable to store that a try failed. The change is
   tried again all the same, after the same wait (`keepTrying` in `lib/outboxLeader.ts`): the library
   would set no time for it, and it would hold up all that wait behind it. Nor does the outbox stop when a
@@ -474,15 +479,15 @@ stop waiting once the device's copy has something to show, or when offline
 
 ## Consequences
 
+- Electric's client can also go back to a log's start without a 409 in a page that did not go on from saved
+  rows, or that has taken all rows since. No snapshot is taken then. A row that was deleted between the two
+  readings stays on the screen, and during a first download in several parts it is saved too. That takes
+  answers that bring the client no further, as from a proxy that keeps old ones.
 - A page in the background streams nothing, so it does not notice that the server is back. If it has the
   outbox, what waits there goes out at the outbox's own next try, or when the page is shown.
 - Only one tab per user keeps the outbox (a Web Lock names the leader). Other tabs send
   their writes directly and need a connection; offline, the indicator says so, and their
   writes roll back with a toast. When the leader tab closes, the next in line for the lock
-- Electric's client can also go back to a log's start without a 409 in a page that did not go on from saved
-  rows, or that has taken all rows since. No snapshot is taken then. A row that was deleted between the two
-  readings stays on the screen, and during a first download in several parts it is saved too. That takes
-  answers that bring the client no further, as from a proxy that keeps old ones.
   takes over (`lib/outboxLeader.ts`; the library's own election asks for it only once). It
   waits 10 seconds first, so a leader that only reloads has its outbox back, and starts the
   wait over if that tab was back in between. A tab with a change of its own does not wait: it
