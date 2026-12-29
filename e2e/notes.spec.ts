@@ -166,8 +166,8 @@ test('swiping the quick-note handle up expands after the release threshold', asy
   const handle = page.getByTestId('quick-note-handle');
   const touch = await page.context().newCDPSession(page);
   async function pullUp(distance: number, checkCap = false) {
-    const box = await handle.boundingBox();
-    if (!box) throw new Error('Missing quick-note handle');
+    // The window springs open past its place, and typing can end before it is back.
+    const box = await settledBox(handle);
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     await touch.send('Input.dispatchTouchEvent', {
@@ -335,8 +335,7 @@ test('holding a formatting button on Android shows its label', async ({ page, is
     name: 'Bold',
   });
   await expect(bold).toBeEnabled();
-  const box = await bold.boundingBox();
-  if (!box) throw new Error('Missing formatting button layout');
+  const box = await settledBox(bold);
   const touch = await page.context().newCDPSession(page);
   const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   await touch.send('Input.dispatchTouchEvent', {
