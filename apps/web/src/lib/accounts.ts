@@ -394,10 +394,10 @@ const TRY_AGAIN_MS = [100, 400, 1500];
 export async function finishSignOuts() {
   for (const userId of unfinishedSignOuts()) {
     // It may be signing in now, which then waits until this is done.
-    await whileSigningOut(userId, async () => {
+    await whileSigningOut(userId, async (goesOn) => {
       for (const wait of [...TRY_AGAIN_MS, null]) {
         // One that signed in again uses that data, also after its session has ended.
-        const isBack = isListed(userId) || !isLeaving(userId);
+        const isBack = !(await goesOn()) || isListed(userId);
         const left = isBack ? [] : await deleteAccountData(userId);
         if (left.length === 0) return forgetUnfinished(userId);
         if (wait === null || !left.some(isInUse)) return reportLeft(left);

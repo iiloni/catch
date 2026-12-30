@@ -459,6 +459,25 @@ describe('a database that a closing tab still has open', () => {
     expect(unfinishedSignOuts()).toEqual([]);
   });
 
+  it('is kept when this tab slept while its account signed in again', async () => {
+    rememberUnfinished('bob');
+    mocks.deleteDatabase.mockRejectedValue(inUse());
+    // As Chromium does when a tab wakes: its overdue timers run before it hears of other tabs, and what
+    // those did arrives right before the browser's answer.
+    const request = async (name: string, _: LockOptions, run: (lock: object) => unknown) => {
+      if (name === 'catch-hearing:bob') signInAgain('bob');
+      return run({});
+    };
+    vi.stubGlobal('navigator', { locks: { request } });
+    void finishSignOuts();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(mocks.deleteOutbox).toHaveBeenCalledOnce();
+    vi.setSystemTime(Date.now() + 60_000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.deleteOutbox).toHaveBeenCalledOnce();
+    expect(unfinishedSignOuts()).toEqual([]);
+  });
+
   it('is deleted after another account signed out, which does not wait for that', async () => {
     mocks.accounts = [account('ada'), account('bob')];
     vi.stubGlobal('fetch', async () => ({}));

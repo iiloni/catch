@@ -130,6 +130,30 @@ describe('a count of the changes that a sign-out would delete', () => {
     expect(mark()).toBeNull();
   });
 
+  it('signs nobody out who signed in again while this tab slept', async () => {
+    const { request } = navigator.locks;
+    // As Chromium does when a tab wakes: its overdue timers run before it hears of other tabs, and what
+    // those did arrives right before the browser's answer.
+    vi.spyOn(navigator.locks, 'request').mockImplementation((async (
+      name: string,
+      options: LockOptions,
+      run: (lock: Lock | null) => unknown,
+    ) => {
+      if (name === 'catch-hearing:ada') {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        localStorage.removeItem(KEY);
+      }
+      return request.call(navigator.locks, name, options, run);
+    }) as typeof request);
+    const counting = here.countHeld('ada', 0, async () => {
+      vi.setSystemTime(Date.now() + 60_000);
+      return 0;
+    });
+    await pass(1001);
+    expect(await stateOf(counting)).toEqual({ pending: 0 });
+    expect(mark()).toBeNull();
+  });
+
   it('does not wait for tabs without Web Locks', async () => {
     Reflect.deleteProperty(navigator, 'locks');
     expect(await stateOf(here.countHeld('ada', 0, async () => 0))).toBeNull();

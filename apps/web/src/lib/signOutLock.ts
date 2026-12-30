@@ -1,7 +1,7 @@
 // `auth.ts` imports this file too. Neither may use the other while it loads.
 import { getAccounts } from './auth';
 import { waitsForSignOut } from './signInWait';
-import { callOffSignOut, isLeaving, SETTLE_MS } from './signOutMark';
+import { callOffSignOut, hearOthers, isLeaving, SETTLE_MS } from './signOutMark';
 
 /** Held while a tab signs the account out. The browser lets go of it when the tab closes. */
 const lockName = (userId: string) => `catch-signing-out:${userId}`;
@@ -40,11 +40,14 @@ export async function whileSigningOut<T>(
     let looked = start;
     let isOver = false;
     const goesOn = async () => {
-      // No sign-in goes ahead before the limit or the end, so there is nothing to have missed. After
-      // either, this tab may just have woken up.
+      // Before the limit or the end, only a sign-in that has waited since before this began goes ahead,
+      // which is rare. After either, this tab may just have woken up.
       const now = Date.now();
       const isAlone = !isOver && now - start < SIGN_OUT_LIMIT_MS;
-      if (!isAlone && now - looked >= SETTLE_MS) await wait(SETTLE_MS);
+      const isLate = now - looked >= SETTLE_MS;
+      if (!isAlone && isLate) await wait(SETTLE_MS);
+      // It may have slept through that wait, or for less than would have led to one.
+      if (!isAlone || isLate) await hearOthers(userId);
       looked = Date.now();
       return isLeaving(userId);
     };
@@ -63,6 +66,7 @@ export async function whileSigningOut<T>(
     // Behind a sign-in, whose new session this tab may not see yet.
     return navigator.locks.request(lockName(userId), { mode }, async () => {
       await wait(SETTLE_MS);
+      await hearOthers(userId);
       return run();
     });
   }
@@ -138,6 +142,8 @@ export async function afterSignOut(userId: string, store: () => void) {
       release = await signOutOver(userId);
       // At once if it is stuck: another one that waited behind this begins now.
       if (release || !navigator.locks) await wait(SETTLE_MS);
+      // The list of accounts that `store` adds to may have changed while this tab was asleep.
+      await hearOthers(userId);
     }
     store();
   } finally {
