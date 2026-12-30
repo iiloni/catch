@@ -25,7 +25,7 @@ vi.mock('./api', () => ({
   },
 }));
 
-import { leavePush, syncPush } from './push';
+import { dropPushSubscription, leavePush, syncPush } from './push';
 
 /** A browser's push manager, holding at most one subscription as a real one does. */
 function browser() {
@@ -44,6 +44,7 @@ function browser() {
     };
     return self;
   }
+  const shown: { data: { userId: string }; close: () => void }[] = [];
   const pushManager = {
     getSubscription: async () => current,
     subscribe: vi.fn(async () => {
@@ -53,13 +54,16 @@ function browser() {
   };
   vi.stubGlobal('navigator', {
     ...navigator,
-    serviceWorker: { getRegistration: async () => ({ pushManager }) },
+    serviceWorker: {
+      getRegistration: async () => ({ pushManager, getNotifications: async () => shown }),
+    },
   });
   vi.stubGlobal('PushManager', class {});
   vi.stubGlobal('Notification', { permission: 'granted' });
-  return { pushManager, endpoint: () => current?.endpoint ?? null };
+  return { pushManager, shown, endpoint: () => current?.endpoint ?? null };
 }
 
+const goesOn = async () => true;
 const savedFor = () => mocks.save.mock.calls.map(([, token]) => token);
 
 beforeEach(() => {
@@ -134,7 +138,7 @@ describe('notifications for every account on the device', () => {
     const { endpoint } = browser();
     localStorage.setItem('catch-push:ada', 'true');
     await syncPush();
-    await leavePush(bob);
+    await leavePush(bob, goesOn);
     expect(mocks.remove).toHaveBeenCalledWith('https://push.example/1', 'b', expect.anything());
     expect(endpoint()).toBe('https://push.example/1');
     expect(localStorage.getItem('catch-push:bob')).not.toBe('true');
@@ -148,7 +152,7 @@ describe('notifications for every account on the device', () => {
     const { endpoint } = browser();
     localStorage.setItem('catch-push:ada', 'true');
     // Bob has not been saved yet, so only Ada carries the device's choice.
-    await leavePush(ada);
+    await leavePush(ada, goesOn);
     mocks.accounts = [bob];
     await syncPush();
     expect(endpoint()).not.toBeNull();
@@ -173,11 +177,47 @@ describe('notifications for every account on the device', () => {
     localStorage.setItem('catch-push:ada', 'true');
     await syncPush();
     mocks.remove.mockRejectedValue(new Error('offline'));
-    await leavePush(bob);
+    await leavePush(bob, goesOn);
     expect(endpoint()).toBeNull();
     // The account that stays subscribes again.
     mocks.accounts = [ada];
     await syncPush();
     expect(endpoint()).toBe('https://push.example/2');
   });
+});
+
+describe('an account that signs in again while a tab is stuck signing it out', () => {
+  /** Bob is leaving a browser that rings for him and Ada, and shows a reminder of his. */
+  async function ringing() {
+    const device = browser();
+    localStorage.setItem('catch-push:ada', 'true');
+    await syncPush();
+    const close = vi.fn();
+    device.shown.push({ data: { userId: 'bob' }, close });
+    return { ...device, close };
+  }
+
+  it.each([
+    ['its reminders are taken away', 0],
+    ['the server is told', 1],
+    ['the browser drops the subscription', 2],
+  ])('keeps its notifications from right before %s', async (_, steps) => {
+    const { endpoint, close } = await ringing();
+    mocks.remove.mockRejectedValue(new Error('offline'));
+    let left = steps;
+    await leavePush(bob, async () => left-- > 0);
+    expect(close).toHaveBeenCalledTimes(steps > 0 ? 1 : 0);
+    expect(mocks.remove).toHaveBeenCalledTimes(steps > 1 ? 1 : 0);
+    expect(endpoint()).toBe('https://push.example/1');
+  });
+
+  it.each([true, false])(
+    'has the browser drop its subscription only if the sign-out goes on (%s)',
+    async (isGoingOn) => {
+      const { endpoint } = await ringing();
+      await dropPushSubscription(async () => isGoingOn);
+      expect(endpoint()).toBe(isGoingOn ? null : 'https://push.example/1');
+      expect(localStorage.getItem('catch-push-owners') === null).toBe(isGoingOn);
+    },
+  );
 });

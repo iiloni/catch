@@ -205,6 +205,10 @@ same user id, so that sign-out would delete its data, its unsent changes and the
   would otherwise wait for that collection's rows until the stuck tab is closed. Its database can save
   nothing more by then. If it has not closed after five seconds the sign-out goes on, but the turn is kept
   until it has.
+- *Its notifications too.* What takes the account off the browser's notifications (`leavePush` and
+  `dropPushSubscription` in `lib/push.ts`) can still be at it once nobody waits for it, and the
+  subscription can be the new session's by then. So it looks for the mark before each step as well,
+  and waits that second first once the sign-out is over.
 - *Other tabs of the account* hold the same lock while they delete what the sign-out could not, and
   so does a later page that finishes one (`finishSignOuts`). A tab that finds its account back deletes
   nothing and loads again as it, once its note or composer is closed and what was written there is
@@ -216,6 +220,9 @@ same user id, so that sign-out would delete its data, its unsent changes and the
   data gone and lost what it wrote. A changed password also gives a new token, and must not call a
   sign-out off.
 - A tab still open on a build from before this neither waits nor looks.
+- What is left: a step that a stuck tab had already begun cannot be called back. One that is stuck while
+  it changes the browser's notifications keeps other tabs from changing them until it is closed (`inTurn`
+  in `lib/push.ts`).
 
 A tab lets go of the outbox when another one deletes it. Otherwise a tab kept open by a note or
 composer would hold the deletion up, and signing in again would wait for it and never load.

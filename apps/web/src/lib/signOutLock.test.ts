@@ -380,6 +380,21 @@ it('gives a stuck sign-out time to hear of the sign-in that went ahead', async (
   expect(await asked).toBe(false);
 });
 
+it('gives what outlives a sign-out time to hear of a sign-in after it', async () => {
+  let ask = never as () => Promise<boolean>;
+  await whileSigningOut('ada', async (goesOn) => {
+    mark('ada');
+    ask = goesOn;
+  });
+  // Not long after, so the sign-in did not have to wait.
+  await vi.advanceTimersByTimeAsync(5000);
+  const asked = ask();
+  await vi.advanceTimersByTimeAsync(500);
+  localStorage.removeItem('catch-account-removed:ada');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await asked).toBe(false);
+});
+
 it('has a sign-out that begins during a sign-in wait until the new session is stored', async () => {
   const order: string[] = [];
   void lock.afterSignOut('ada', () => void order.push('in'));

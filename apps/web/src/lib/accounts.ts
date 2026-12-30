@@ -117,10 +117,14 @@ const after = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * a token of its own, to ring with the app closed. It only holds them back for now: if the
  * sign-out is cut short, nobody else could give it those of an account that is not in use.
  */
-async function stopRinging(userId: string | undefined, account: Account | undefined) {
+async function stopRinging(
+  userId: string | undefined,
+  account: Account | undefined,
+  goesOn: GoesOn,
+) {
   const left = account
     ? await Promise.race([
-        leavePush(account).then(
+        leavePush(account, goesOn).then(
           () => true,
           () => false,
         ),
@@ -128,7 +132,7 @@ async function stopRinging(userId: string | undefined, account: Account | undefi
       ])
     : false;
   await Promise.allSettled([
-    left ? undefined : dropPushSubscription(),
+    left ? undefined : dropPushSubscription(goesOn),
     userId ? nativeReminders.hold(userId) : undefined,
   ]);
 }
@@ -153,12 +157,13 @@ async function clearPhone(userId: string | undefined) {
 async function leaveServer(
   userId: string | undefined,
   account: Account | undefined,
+  goesOn: GoesOn,
   endSession: () => Promise<unknown>,
 ) {
   const timeUp = after(SERVER_WAIT_MS);
   // A server that does not answer takes up all the time, and the browser and the phone then
   // need a moment for their part.
-  await Promise.race([stopRinging(userId, account), after(SERVER_WAIT_MS + 1000)]);
+  await Promise.race([stopRinging(userId, account, goesOn), after(SERVER_WAIT_MS + 1000)]);
   await Promise.race([endSession().catch(() => undefined), timeUp]);
 }
 
@@ -419,7 +424,7 @@ export async function signOutAccount(
 }
 
 async function leaveOther(account: Account, goesOn: GoesOn) {
-  await leaveServer(account.user.id, account, () =>
+  await leaveServer(account.user.id, account, goesOn, () =>
     fetch(`${getServerUrl()}/api/auth/sign-out`, {
       method: 'POST',
       // The browser's own cookie is another account's session.
@@ -477,7 +482,7 @@ async function leaveCurrent(
 ) {
   // Read now: by the time a late request is sent, this device can have forgotten it.
   const token = getAuthToken() ?? '';
-  await leaveServer(user?.id, account, () =>
+  await leaveServer(user?.id, account, goesOn, () =>
     authClient.signOut({ fetchOptions: { auth: { type: 'Bearer', token }, keepalive: true } }),
   );
   // Nothing is deleted yet, and this page can go on as the account's new session.

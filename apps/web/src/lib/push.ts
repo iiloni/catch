@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { api } from './api';
 import { type Account, getAccounts, getSignedInUser } from './auth';
 import { nativeReminders } from './nativeReminders';
-import { isSigningOut } from './signOutLock';
+import { type GoesOn, isSigningOut } from './signOutLock';
 import { createStore } from './store';
 
 /**
@@ -281,9 +281,11 @@ export async function pausePush(userId?: string) {
  * reminders, while the session still stands. Not for long, though: a connection that never
  * answers must not hold up leaving. The accounts that stay keep ringing.
  *
- * What it had is remembered until the sign-out is over (`forgetPush`, `resumePush`).
+ * What it had is remembered until the sign-out is over (`forgetPush`, `resumePush`). Nobody waits for
+ * this for long, so it can go on after that. Once the sign-out no longer `goesOn`, the account has
+ * signed in again, and what is here is the new session's.
  */
-export async function leavePush(account: Account) {
+export async function leavePush(account: Account, goesOn: GoesOn) {
   const { id } = account.user;
   // The phone turns reminders off with its last account (`ReminderAlarms.clear`).
   if (nativeReminders.available) return rememberOn(id);
@@ -302,6 +304,7 @@ export async function leavePush(account: Account) {
     const worker = await registration();
     // Its reminders already showing would open an account that is no longer here.
     const shown = (await worker?.getNotifications?.().catch(() => [])) ?? [];
+    if (!(await goesOn())) return;
     for (const notification of shown) {
       const data: unknown = notification.data;
       if (data && typeof data === 'object' && 'userId' in data && data.userId === id) {
@@ -309,7 +312,7 @@ export async function leavePush(account: Account) {
       }
     }
     const subscription = await worker?.pushManager.getSubscription();
-    if (!subscription) return;
+    if (!subscription || !(await goesOn())) return;
     const told = await api
       .deletePushSubscription(subscription.endpoint, account.token, AbortSignal.timeout(5000))
       .then(
@@ -326,6 +329,7 @@ export async function leavePush(account: Account) {
       }
       return;
     }
+    if (!(await goesOn())) return;
     // The server could not be told, so the browser drops the subscription itself and the
     // push service refuses whatever is still sent. The accounts that stay subscribe again
     // at the next launch.
@@ -355,9 +359,13 @@ export async function resumePush(userId: string) {
   await syncPush();
 }
 
-/** For a sign-out that knows no account to leave: the browser stops taking anyone's pushes. */
-export async function dropPushSubscription() {
+/**
+ * The browser stops taking anyone's pushes: for a sign-out that knows no account to leave, or whose
+ * account could not be taken off in time. Not once the sign-out no longer `goesOn` (`leavePush`).
+ */
+export async function dropPushSubscription(goesOn: GoesOn) {
   const subscription = await (await registration())?.pushManager.getSubscription();
+  if (!(await goesOn())) return;
   await subscription?.unsubscribe().catch(() => {});
   localStorage.removeItem(OWNERS_KEY);
 }

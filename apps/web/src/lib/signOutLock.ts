@@ -38,14 +38,19 @@ export async function whileSigningOut<T>(
   const run = () => {
     const start = Date.now();
     let looked = start;
-    return leave(async () => {
-      // No sign-in goes ahead before the limit, so there is nothing to have missed. After it, this tab
-      // may just have woken up.
+    let isOver = false;
+    const goesOn = async () => {
+      // No sign-in goes ahead before the limit or the end, so there is nothing to have missed. After
+      // either, this tab may just have woken up.
       const now = Date.now();
-      if (now - start >= SIGN_OUT_LIMIT_MS && now - looked >= SETTLE_MS) await wait(SETTLE_MS);
+      const isAlone = !isOver && now - start < SIGN_OUT_LIMIT_MS;
+      if (!isAlone && now - looked >= SETTLE_MS) await wait(SETTLE_MS);
       looked = Date.now();
       return isLeaving(userId);
-    }, isJoined);
+    };
+    return leave(goesOn, isJoined).finally(() => {
+      isOver = true;
+    });
   };
   if (navigator.locks) {
     const mode = 'shared';
