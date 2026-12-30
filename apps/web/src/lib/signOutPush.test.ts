@@ -161,13 +161,14 @@ function closeTabs() {
 
 async function signIn(user: typeof ada) {
   await load();
-  await mocks.success?.({
+  const stored = mocks.success?.({
     response: new Response(null, { headers: { 'set-auth-token': `${user.id}-token` } }),
     request: { url: 'http://server/api/auth/sign-in/email' },
     data: { user },
   });
-  // The page that follows frees the account's lock.
-  await vi.advanceTimersByTimeAsync(1000);
+  // It can wait for a sign-out first, and the page that follows frees the account's lock.
+  await vi.advanceTimersByTimeAsync(2000);
+  await stored;
 }
 
 /** Signs out, and closes the tab while the server has yet to end the session. */
@@ -527,6 +528,79 @@ describe('notifications while another tab signs an account out', () => {
     expect(savedFor()).not.toContain('ada-token');
     expect(localStorage.getItem('catch-push:ada')).toBeNull();
   });
+});
+
+describe('notifications turned on after signing in again, with a tab stuck in the sign-out', () => {
+  /**
+   * `goOn` ends what the stuck tab's notifications wait for, once its sign-out has been called off and
+   * the new session has turned them on. The sign-out waited for them for six seconds only.
+   */
+  async function turnOnBefore(goOn: () => void) {
+    const awake = Promise.withResolvers<void>();
+    mocks.clearLocal.mockImplementationOnce(() => awake.promise);
+    void tab.accounts.signOutCurrentAccount(null);
+    await vi.advanceTimersByTimeAsync(25_000);
+    await signIn(ada);
+    awake.resolve();
+    await vi.advanceTimersByTimeAsync(5000);
+    await tab.push.enablePush();
+    expect(savedFor()).toEqual(['ada-token']);
+    const endpoint = subscribed;
+    goOn();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(subscribed).toBe(endpoint);
+    expect(localStorage.getItem('catch-push-owners')).toContain('ada');
+  }
+  beforeEach(async () => {
+    vi.stubGlobal('Notification', {
+      permission: 'granted',
+      requestPermission: async () => 'granted',
+    });
+    await signIn(ada);
+    await start();
+  });
+
+  it('stay on when it had yet to get its turn', async () => {
+    const turn = Promise.withResolvers<void>();
+    const { request } = navigator.locks;
+    let isWaiting = false;
+    vi.spyOn(navigator.locks, 'request').mockImplementation(async (name: string, ...rest) => {
+      // Only the first: another tab has it, and the new session comes before this one.
+      if (name === 'catch-push' && !isWaiting) {
+        isWaiting = true;
+        await turn.promise;
+      }
+      return Reflect.apply(request, navigator.locks, [name, ...rest]);
+    });
+    await turnOnBefore(turn.resolve);
+    expect(isWaiting).toBe(true);
+  });
+
+  it('stay on when it had yet to have the browser drop its subscription', async () => {
+    const worker = await navigator.serviceWorker.getRegistration();
+    const found = Promise.withResolvers<typeof worker>();
+    const getSubscription = () => Promise.reject(new Error('The browser does not say'));
+    const find = vi
+      .spyOn(navigator.serviceWorker, 'getRegistration')
+      // The account cannot be taken off.
+      .mockResolvedValueOnce({ pushManager: { getSubscription } } as never)
+      .mockReturnValueOnce(found.promise);
+    await turnOnBefore(() => found.resolve(worker));
+    expect(find.mock.calls.length).toBeGreaterThan(2);
+  });
+});
+
+it('stops notifications in five seconds when the server does not answer', async () => {
+  await ringing();
+  mocks.remove.mockImplementation(never);
+  mocks.serverSignOut.mockImplementation(never);
+  void tab.accounts.signOutCurrentAccount(null);
+  await vi.advanceTimersByTimeAsync(4900);
+  expect(subscribed).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(subscribed).toBeNull();
+  expect(listed()).toEqual([]);
 });
 
 describe('notifications after a sign-out that finished', () => {
