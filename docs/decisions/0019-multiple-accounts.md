@@ -200,6 +200,11 @@ same user id, so that sign-out would delete its data, its unsent changes and the
   (`goesOn`). A sign-out that has taken that long first gives other tabs' changes to local storage a
   second to arrive. Without its mark it deletes nothing more and leaves the account signed in.
   The phone forgets the account only after the last look.
+- *Its rows on the device.* A tab that has closed its database gives up its turn to save (`inTurn` in
+  `lib/localStore.ts`), also in the middle of a read or a save, which then never ends. The new session
+  would otherwise wait for that collection's rows until the stuck tab is closed. Its database can save
+  nothing more by then. If it has not closed after five seconds the sign-out goes on, but the turn is kept
+  until it has.
 - *Other tabs of the account* hold the same lock while they delete what the sign-out could not, and
   so does a later page that finishes one (`finishSignOuts`). A tab that finds its account back deletes
   nothing and loads again as it, once its note or composer is closed and what was written there is
