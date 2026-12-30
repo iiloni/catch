@@ -205,9 +205,10 @@ same user id, so that sign-out would delete its data, its unsent changes and the
   Lock first (`hearOthers` in `lib/signOutMark.ts`), which adds no timer. In Chromium the answer came
   after what other tabs did each time it was measured, though no standard promises that. A sign-out asks
   before a look once it has taken those 20 seconds or is over, and before that if its last look is a
-  second old: a sign-in that had waited since before the sign-out began can go ahead sooner. So do the
-  end of a count, a sign-out that waited behind a sign-in, and `finishSignOuts` between its tries. A
-  sign-in that waited asks as well, or it could write an old list of accounts over a newer one.
+  second old: a sign-in that had waited since before the sign-out began can go ahead sooner.
+  `finishSignOuts` looks in the same way before each try. A sign-out that waited behind a sign-in asks
+  too, and so does one before it marks the account and at the end of a count. A sign-in that waited asks
+  as well, or it could write an old list of accounts over a newer one.
 - *Its rows on the device.* A tab that has closed its database gives up its turn to save (`inTurn` in
   `lib/localStore.ts`), also in the middle of a read or a save, which then never ends. The new session
   would otherwise wait for that collection's rows until the stuck tab is closed. Its database can save
@@ -230,8 +231,8 @@ same user id, so that sign-out would delete its data, its unsent changes and the
 - A tab still open on a build from before this neither waits nor looks.
 - What is left: a step that a stuck tab had already begun cannot be called back. One that is stuck while
   it changes the browser's notifications keeps other tabs from changing them until it is closed (`inTurn`
-  in `lib/push.ts`). A tab that is frozen right after it looked goes by what it read. Without Web Locks
-  a tab that wakes late cannot ask, and can still go by the old mark.
+  in `lib/push.ts`). A tab that is frozen between asking and the answer, or right after it looked,
+  can still go by the old mark. So can one that wakes late without Web Locks, as it cannot ask.
 
 A tab lets go of the outbox when another one deletes it. Otherwise a tab kept open by a note or
 composer would hold the deletion up, and signing in again would wait for it and never load.

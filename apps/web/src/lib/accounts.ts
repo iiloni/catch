@@ -38,6 +38,7 @@ import { type GoesOn, signOutSettled, whileSigningOut } from './signOutLock';
 import {
   callOffSignOut,
   countHeld,
+  hearOthers,
   isHeld,
   isLeaving,
   markLeaving,
@@ -216,6 +217,8 @@ async function signingOut(
   try {
     return await whileSigningOut(userId, async (goesOn, isJoined) => {
       const unsent = await oneAtATime(userId, async () => {
+        // This tab may have slept until its turn. A new session must not be marked as leaving.
+        await hearOthers(userId);
         if (!isSame()) return null;
         // Another tab was told to as well, and has begun: nothing is stored or sent any more.
         if (isLeaving(userId) && (await isJoined())) return null;

@@ -266,6 +266,19 @@ describe('an account that signs in again before its sign-out is through', () => 
     expect(mocks.accounts).toEqual([newSession]);
   });
 
+  it('is not marked as leaving by a tab that slept before it began', async () => {
+    const request = async (name: string, _: LockOptions, run: (lock: object) => unknown) => {
+      if (name === 'catch-hearing:ada') signInAgain('ada');
+      return run({});
+    };
+    vi.stubGlobal('navigator', { locks: { request } });
+    await signOutCurrentAccount(null);
+    vi.unstubAllGlobals();
+    expect(localStorage.getItem('catch-account-removed:ada')).toBeNull();
+    expect(mocks.clearLocal).not.toHaveBeenCalled();
+    expect(mocks.accounts).toEqual([{ ...account('ada'), token: 'ada-again' }]);
+  });
+
   it('is left alone when another account is in use', async () => {
     mocks.accounts = [account('ada'), account('bob')];
     vi.stubGlobal('fetch', async () => signInAgain('bob'));
