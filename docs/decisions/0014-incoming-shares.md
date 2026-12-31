@@ -19,6 +19,17 @@ the page. The page acknowledges native staging only after storing the payload in
 No broad storage permission is needed. Only content URIs are accepted for files, with the
 existing 100 MiB limit per file and a maximum of 20 files per share.
 
+**A share that Android delivers again.** Android keeps the intent that started the app, and
+delivers its own copy again when it restores the app from Recents, or recreates the activity. The
+app can't mark that copy, so `ShareJournal` recognizes a repeat by a hash of its content, and looks
+only when Android says that it may be one: the activity is restored, or opened from Recents. The
+same thing shared twice stays two notes. A repeat is ignored only if its share was saved. Saving
+files takes time, and if Android ends the app before it is done, the repeat is what completes the
+share, under its first id. Without a repeat, the next start says that the share was not saved.
+The page asks for such failures along with the saved shares, so none depends on it listening at the
+time. Each share is saved on a thread of its own: an app that never hands over its file holds up no
+other share. The hashes of the last 200 shares stay on the device, outside its backup.
+
 The installed Android PWA declares a POST multipart `share_target` at `/share`. Its service
 worker stores the request body locally before redirecting to `/share?id=<uuidv7>`. The worker
 uses Vite PWA's injectManifest strategy, preserving app precaching, update activation and

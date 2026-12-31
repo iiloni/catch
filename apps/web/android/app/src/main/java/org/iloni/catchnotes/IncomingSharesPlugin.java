@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
-import androidx.core.content.IntentCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -14,121 +13,136 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.FileInputStream;
-import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import org.json.JSONObject;
 
 @CapacitorPlugin(name = "IncomingShares")
 public class IncomingSharesPlugin extends Plugin {
     private static final long MAX_BYTES = 100L * 1024 * 1024;
-    static final String RECEIPT = "org.iloni.catchnotes.shareId";
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // All outlive the activity: one that Android recreates while a share is still being saved
+    // gets that share again, and has to leave it alone rather than save it a second time.
+    /** A thread for each share, as an app that never hands over its file must not hold up others. */
+    private static final ExecutorService savers = Executors.newCachedThreadPool();
+    /** For what is quick. In order, so a repeat is taken up before the page asks what was cut off. */
+    private static final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private static ShareJournal journal;
+    /** The plugin whose page is open now. */
+    private static volatile IncomingSharesPlugin current;
+    private Intent received;
 
     @Override
-    public void load() { receive(getActivity().getIntent()); }
+    public void load() {
+        if (journal == null) {
+            journal = new ShareJournal(new File(getContext().getFilesDir(), "incoming-shares"),
+                    new File(getContext().getNoBackupFilesDir(), "saved-shares"));
+        }
+        current = this;
+        receive(getActivity().getIntent());
+    }
 
     @Override
     protected void handleOnNewIntent(Intent intent) { receive(intent); }
 
-    private File directory() {
-        File directory = new File(getContext().getFilesDir(), "incoming-shares");
-        directory.mkdirs();
-        return directory;
-    }
+    @Override
+    protected void handleOnDestroy() { if (current == this) current = null; }
 
-    private static String uuidv7() {
-        SecureRandom random = new SecureRandom();
-        long most = (System.currentTimeMillis() << 16) | 0x7000L | (random.nextInt(4096));
-        long least = (random.nextLong() & 0x3fffffffffffffffL) | 0x8000000000000000L;
-        return new UUID(most, least).toString();
-    }
-
-    private static String text(Intent intent, String key) {
-        CharSequence value = intent.getCharSequenceExtra(key);
-        return value == null ? "" : value.toString();
+    /** Has the page look at what is pending. One that opens later does that by itself. */
+    private static void tell() {
+        IncomingSharesPlugin plugin = current;
+        if (plugin != null) plugin.notifyListeners("shareAvailable", new JSObject());
     }
 
     private void receive(Intent intent) {
-        if (intent == null || (!Intent.ACTION_SEND.equals(intent.getAction())
-                && !Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction()))) return;
-        String existing = intent.getStringExtra(RECEIPT);
-        String id = existing != null && existing.matches("[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}") ? existing : uuidv7();
-        intent.putExtra(RECEIPT, id);
-        worker.execute(() -> {
-            File folder = new File(directory(), id);
-            File metadata = new File(folder, "share.json");
-            try {
-                if (metadata.isFile()) { notifyListeners("shareAvailable", new JSObject()); return; }
-                folder.mkdirs();
-                JSObject share = new JSObject();
-                share.put("id", id);
-                String title = text(intent, Intent.EXTRA_SUBJECT);
-                share.put("title", title.isEmpty() ? text(intent, Intent.EXTRA_TITLE) : title);
-                String caption = text(intent, Intent.EXTRA_TEXT);
-                if (caption.isEmpty()) caption = text(intent, Intent.EXTRA_HTML_TEXT);
-                JSArray files = new JSArray();
-                try {
-                    List<Uri> uris = new ArrayList<>();
-                    if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
-                        ArrayList<Uri> streams = IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri.class);
-                        if (streams != null) uris.addAll(streams);
-                    } else {
-                        Uri stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri.class);
-                        if (stream != null) uris.add(stream);
-                    }
-                    // Some senders provide only ClipData, or repeat EXTRA_STREAM in it.
-                    ClipData clip = intent.getClipData();
-                    if (clip != null) {
-                        for (int i = 0; i < clip.getItemCount(); i++) {
-                            ClipData.Item item = clip.getItemAt(i);
-                            Uri uri = item.getUri();
-                            if (uri != null && !uris.contains(uri)) uris.add(uri);
-                            if (caption.isEmpty() && item.getText() != null) caption = item.getText().toString();
-                        }
-                    }
-                    if (uris.size() > 20) throw new Exception("Share up to 20 files at a time.");
-                    for (Uri uri : uris) files.put(copy(uri, folder, intent.getType()));
-                    if (caption.trim().isEmpty() && title.trim().isEmpty() && files.length() == 0)
-                        throw new Exception("The other app did not send any content.");
-                } catch (Exception error) {
-                    deleteContents(folder);
-                    files = new JSArray();
-                    share.put("error", error.getMessage() == null ? "Could not read the shared content." : error.getMessage());
-                }
-                share.put("text", caption);
-                share.put("files", files);
-                File temporary = new File(folder, "share.tmp");
-                try (FileOutputStream output = new FileOutputStream(temporary)) {
-                    output.write(share.toString().getBytes(StandardCharsets.UTF_8));
-                    output.getFD().sync();
-                }
-                if (!temporary.renameTo(metadata)) throw new Exception("Could not save the shared content.");
-                // Preserve the native receipt across activity recreation; normal launches
-                // must not capture the same payload again after it has been acknowledged.
-                getActivity().runOnUiThread(() -> {
-                    if (getActivity().getIntent() == intent) {
-                        getActivity().setIntent(new Intent(getActivity(), MainActivity.class).setAction(Intent.ACTION_MAIN));
-                    }
-                });
-                notifyListeners("shareAvailable", new JSObject());
-            } catch (Exception error) {
-                android.util.Log.e("CatchShares", "Could not stage incoming share", error);
-                deleteContents(folder);
-                folder.delete();
-                JSObject failure = new JSObject();
-                failure.put("error", "Could not store the shared content on this device. Share it from the other app again.");
-                notifyListeners("shareAvailable", failure, true);
+        // BridgeActivity delivers the first intent twice.
+        if (!ShareJournal.isShare(intent) || intent == received) return;
+        received = intent;
+        String fingerprint = ShareJournal.fingerprint(intent);
+        if (ShareJournal.isRepeat(intent)) {
+            worker.execute(() -> {
+                String id = journal.resume(fingerprint);
+                if (id != null) savers.execute(() -> save(id, intent, true));
+            });
+        } else {
+            String id = journal.begin(fingerprint);
+            savers.execute(() -> save(id, intent, false));
+        }
+        // For an activity that is recreated with this same intent.
+        intent.putExtra(ShareJournal.RECEIPT, true);
+    }
+
+    private void save(String id, Intent intent, boolean repeated) {
+        try {
+            stage(id, intent, repeated);
+        } catch (Exception error) {
+            android.util.Log.e("CatchShares", "Could not stage incoming share", error);
+            journal.fail(id, "Could not store the shared content on this device. Share it from the other app again.");
+        }
+        tell();
+        // Normal launches must not look at the same payload again.
+        getActivity().runOnUiThread(() -> {
+            if (getActivity().getIntent() == intent) {
+                getActivity().setIntent(new Intent(getActivity(), MainActivity.class).setAction(Intent.ACTION_MAIN));
             }
         });
+    }
+
+    private void stage(String id, Intent intent, boolean repeated) throws IOException {
+        File folder = journal.folder(id);
+        folder.mkdirs();
+        JSObject share = new JSObject();
+        share.put("id", id);
+        String title = ShareJournal.text(intent, Intent.EXTRA_SUBJECT);
+        share.put("title", title.isEmpty() ? ShareJournal.text(intent, Intent.EXTRA_TITLE) : title);
+        String caption = ShareJournal.text(intent, Intent.EXTRA_TEXT);
+        if (caption.isEmpty()) caption = ShareJournal.text(intent, Intent.EXTRA_HTML_TEXT);
+        JSArray files = new JSArray();
+        try {
+            ClipData clip = intent.getClipData();
+            for (int i = 0; clip != null && caption.isEmpty() && i < clip.getItemCount(); i++) {
+                CharSequence text = clip.getItemAt(i).getText();
+                if (text != null) caption = text.toString();
+            }
+            List<Uri> uris = ShareJournal.files(intent);
+            if (uris.size() > 20) throw new Exception("Share up to 20 files at a time.");
+            for (Uri uri : uris) files.put(copy(uri, folder, intent.getType()));
+            if (caption.trim().isEmpty() && title.trim().isEmpty() && files.length() == 0)
+                throw new Exception("The other app did not send any content.");
+        } catch (Exception error) {
+            journal.clear(id);
+            files = new JSArray();
+            // The other app's permission to read its files can be gone by the time of a repeat.
+            boolean unreadable = error instanceof SecurityException || error instanceof UnreadableException;
+            String message = repeated && unreadable ? ShareJournal.CUT_OFF : error.getMessage();
+            share.put("error", message == null ? "Could not read the shared content." : message);
+        }
+        share.put("text", caption);
+        share.put("files", files);
+        journal.save(id, share.toString());
+    }
+
+    /** The other app did not hand over its file. Not that this device could not keep it. */
+    private static final class UnreadableException extends Exception {
+        UnreadableException(IOException cause) { super(cause.getMessage(), cause); }
+    }
+
+    private InputStream open(Uri uri) throws UnreadableException {
+        try {
+            return getContext().getContentResolver().openInputStream(uri);
+        } catch (IOException error) {
+            throw new UnreadableException(error);
+        }
+    }
+
+    private static int read(InputStream input, byte[] buffer) throws UnreadableException {
+        try {
+            return input.read(buffer);
+        } catch (IOException error) {
+            throw new UnreadableException(error);
+        }
     }
 
     private JSObject copy(Uri uri, File folder, String fallbackType) throws Exception {
@@ -148,12 +162,12 @@ public class IncomingSharesPlugin extends Plugin {
         }
         File file = new File(folder, UUID.randomUUID().toString());
         long size = 0;
-        try (InputStream input = getContext().getContentResolver().openInputStream(uri);
+        try (InputStream input = open(uri);
                 FileOutputStream output = new FileOutputStream(file)) {
             if (input == null) throw new Exception("Could not read the shared file.");
             byte[] buffer = new byte[64 * 1024];
             int read;
-            while ((read = input.read(buffer)) != -1) {
+            while ((read = read(input, buffer)) != -1) {
                 size += read;
                 if (size > MAX_BYTES) throw new Exception("Share files smaller than 100 MB.");
                 output.write(buffer, 0, read);
@@ -172,26 +186,7 @@ public class IncomingSharesPlugin extends Plugin {
     public void getPending(PluginCall call) {
         worker.execute(() -> {
             try {
-                JSArray shares = new JSArray();
-                File[] folders = directory().listFiles();
-                if (folders != null) {
-                    List<File> ordered = new ArrayList<>();
-                    Collections.addAll(ordered, folders);
-                    ordered.sort((a, b) -> a.getName().compareTo(b.getName()));
-                    for (File folder : ordered) {
-                        File metadata = new File(folder, "share.json");
-                        if (metadata.isFile()) {
-                            try (FileInputStream input = new FileInputStream(metadata);
-                                    ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-                                byte[] buffer = new byte[8192];
-                                int read;
-                                while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
-                                shares.put(new JSONObject(output.toString("UTF-8")));
-                            }
-                        }
-                    }
-                }
-                JSObject result = new JSObject(); result.put("shares", shares); call.resolve(result);
+                JSObject result = new JSObject(); result.put("shares", journal.pending()); call.resolve(result);
             } catch (Exception error) { call.reject("Could not read pending shares.", error); }
         });
     }
@@ -199,22 +194,12 @@ public class IncomingSharesPlugin extends Plugin {
     @PluginMethod
     public void acknowledge(PluginCall call) {
         String id = call.getString("id", "");
-        if (!id.matches("[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")) {
+        if (!ShareJournal.isId(id)) {
             call.reject("Invalid share id."); return;
         }
         worker.execute(() -> {
-            File folder = new File(directory(), id);
-            deleteContents(folder);
-            folder.delete();
+            journal.remove(id);
             call.resolve();
         });
     }
-
-    private static void deleteContents(File directory) {
-        File[] files = directory.listFiles();
-        if (files != null) for (File file : files) file.delete();
-    }
-
-    @Override
-    protected void handleOnDestroy() { worker.shutdown(); }
 }
