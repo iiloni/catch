@@ -145,7 +145,10 @@ The server gets five seconds in all to stop the account's reminders and end its 
 then removes the account's data all the same, and the request to end the session goes on in the
 background. If it never arrives, as when signing out offline, the session stays valid on that server
 until it expires. A push subscription the server was not told about in time is dropped by the
-browser, which gets one second more.
+browser, which gets one second more. One that another tab has renewed meanwhile for the accounts that
+stay is left alone: right before it unsubscribes, the sign-out reads in the device's record of the
+subscription's owners whether it still rings for the account that leaves. It deletes that record only
+if no other tab has written a new one since.
 
 A database that does not close holds a sign-out up for five seconds at most. The account then leaves
 all the same, `catch-unfinished-sign-outs` remembers it, and the pages that load after it delete the

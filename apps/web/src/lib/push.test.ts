@@ -38,7 +38,8 @@ function browser() {
       options: { applicationServerKey: new Uint8Array([1, 2, 3]).buffer },
       toJSON: () => ({ endpoint, keys: { p256dh: 'p', auth: 'a' } }),
       unsubscribe: vi.fn(async () => {
-        if (current === self) current = null;
+        // A browser has one subscription, which an old object of it drops as well.
+        current = null;
         return true;
       }),
     };
@@ -220,4 +221,124 @@ describe('an account that signs in again while a tab is stuck signing it out', (
       expect(localStorage.getItem('catch-push-owners') === null).toBe(isGoingOn);
     },
   );
+});
+
+describe('a subscription that another tab renews during a sign-out', () => {
+  const record = () => localStorage.getItem('catch-push-owners');
+
+  /** The browser rings for Ada and Bob, who is leaving. */
+  async function ringing() {
+    const device = browser();
+    localStorage.setItem('catch-push:ada', 'true');
+    await syncPush();
+    return device;
+  }
+
+  /** Another tab has seen Bob leave, and renews the subscription for Ada alone. */
+  async function renew() {
+    mocks.accounts = [ada];
+    await syncPush();
+  }
+
+  it.each([['bob'], [undefined]])(
+    'stays when it is renewed before the old one is dropped (%s)',
+    async (userId) => {
+      const { endpoint } = await ringing();
+      await dropPushSubscription(async () => {
+        await renew();
+        return true;
+      }, userId);
+      expect(endpoint()).toBe('https://push.example/2');
+      expect(record()).toContain('https://push.example/2');
+    },
+  );
+
+  it('keeps its record when it is made while the old one is dropped', async () => {
+    const { endpoint, pushManager } = await ringing();
+    const old = await pushManager.getSubscription();
+    old?.unsubscribe.mockImplementationOnce(async () => {
+      // This makes a new one, for the old one rings for Bob.
+      await renew();
+      return true;
+    });
+    await dropPushSubscription(goesOn, 'bob');
+    expect(endpoint()).toBe('https://push.example/2');
+    expect(record()).toContain('https://push.example/2');
+  });
+
+  it('keeps its record when the browser had none before', async () => {
+    const { endpoint, pushManager } = browser();
+    localStorage.setItem('catch-push:ada', 'true');
+    vi.spyOn(pushManager, 'getSubscription').mockImplementationOnce(async () => {
+      await renew();
+      return null;
+    });
+    await dropPushSubscription(goesOn, 'bob');
+    expect(endpoint()).toBe('https://push.example/1');
+    expect(record()).toContain('https://push.example/1');
+  });
+
+  it('stays when the sign-out gets its turn only after that, and the server refuses', async () => {
+    const { endpoint } = await ringing();
+    await renew();
+    // By then the session has ended.
+    mocks.remove.mockRejectedValue(new Error('401'));
+    await leavePush(bob, goesOn);
+    expect(endpoint()).toBe('https://push.example/2');
+    expect(record()).toContain('https://push.example/2');
+  });
+
+  it('is dropped when it rings for the account that leaves too', async () => {
+    const { endpoint } = await ringing();
+    await dropPushSubscription(async () => {
+      // Without its record, the other tab has to renew it. Bob is still listed.
+      localStorage.removeItem('catch-push-owners');
+      await syncPush();
+      expect(endpoint()).toBe('https://push.example/2');
+      return true;
+    }, 'bob');
+    expect(endpoint()).toBeNull();
+    expect(record()).toBeNull();
+  });
+
+  it.each([['bob'], [undefined]])(
+    'is dropped with its record when nobody renewed it (%s)',
+    async (userId) => {
+      const { endpoint } = await ringing();
+      await dropPushSubscription(goesOn, userId);
+      expect(endpoint()).toBeNull();
+      expect(record()).toBeNull();
+    },
+  );
+
+  it.each([['bob'], [undefined]])(
+    'is dropped when the device has no record of whom it rings for (%s)',
+    async (userId) => {
+      const { endpoint } = await ringing();
+      localStorage.removeItem('catch-push-owners');
+      await dropPushSubscription(goesOn, userId);
+      expect(endpoint()).toBeNull();
+    },
+  );
+
+  it('rings for nobody whom the device had no room to record', async () => {
+    browser();
+    localStorage.setItem('catch-push:ada', 'true');
+    await renew();
+    expect(savedFor()).toEqual(['a']);
+    mocks.accounts = [ada, bob];
+    const { setItem } = Storage.prototype;
+    const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key === 'catch-push-owners') throw new DOMException('', 'QuotaExceededError');
+      setItem.call(this, key, value);
+    });
+    await syncPush();
+    full.mockRestore();
+    // A sign-out goes by the record, so the server must never know of more accounts than it does.
+    expect(savedFor()).not.toContain('b');
+  });
 });

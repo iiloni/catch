@@ -591,6 +591,64 @@ describe('notifications turned on after signing in again, with a tab stuck in th
   });
 });
 
+describe('notifications that another tab renews while an account signs out', () => {
+  /** Bob signs out in this tab, whose turn to change the notifications comes only with `turn`. */
+  async function leaveWaiting() {
+    await signIn(bob);
+    await ringing();
+    mocks.remove.mockRejectedValue(new Error('offline'));
+    vi.stubGlobal('fetch', async () => new Response('{}'));
+    const turn = Promise.withResolvers<void>();
+    const { request } = navigator.locks;
+    let isWaiting = false;
+    vi.spyOn(navigator.locks, 'request').mockImplementation(async (name: string, ...rest) => {
+      if (name === 'catch-push' && !isWaiting) {
+        isWaiting = true;
+        await turn.promise;
+      }
+      return Reflect.apply(request, navigator.locks, [name, ...rest]);
+    });
+    void tab.accounts.signOutAccount(accountOf('bob'), null);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(isWaiting).toBe(true);
+    return turn;
+  }
+
+  it('stay on for the account that stays when that turn comes after it', async () => {
+    const turn = await leaveWaiting();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(listed()).toEqual(['ada']);
+    const { push } = await load();
+    await push.syncPush();
+    const endpoint = subscribed;
+    expect(endpoint).not.toBeNull();
+    turn.resolve();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.remove).toHaveBeenCalledOnce();
+    expect(subscribed).toBe(endpoint);
+    expect(localStorage.getItem('catch-push-owners')).toContain(endpoint);
+  });
+
+  it('are dropped when they ring for the account that leaves too', async () => {
+    await leaveWaiting();
+    const { push } = await load();
+    const worker = await navigator.serviceWorker.getRegistration();
+    const old = await worker?.pushManager.getSubscription();
+    let renewed: string | null = null;
+    // The sign-out gives up on its turn, and finds the subscription right before it is renewed.
+    vi.spyOn(navigator.serviceWorker, 'getRegistration').mockImplementationOnce(async () => {
+      localStorage.removeItem('catch-push-owners');
+      await push.syncPush();
+      renewed = subscribed;
+      return { pushManager: { getSubscription: async () => old } } as never;
+    });
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(renewed).not.toBeNull();
+    expect(renewed).not.toBe(old?.endpoint);
+    expect(subscribed).toBeNull();
+  });
+});
+
 it('stops notifications in five seconds when the server does not answer', async () => {
   await ringing();
   mocks.remove.mockImplementation(never);

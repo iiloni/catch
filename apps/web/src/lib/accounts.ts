@@ -133,7 +133,7 @@ async function stopRinging(
       ])
     : false;
   await Promise.allSettled([
-    left ? undefined : dropPushSubscription(goesOn),
+    left ? undefined : dropPushSubscription(goesOn, userId),
     userId ? nativeReminders.hold(userId) : undefined,
   ]);
 }
