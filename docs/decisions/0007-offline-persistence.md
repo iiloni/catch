@@ -142,6 +142,14 @@ shape request answered with a 429, or an error with a `Retry-After`, is left to 
 server asks. A 4xx without the server's mark (ADR 0013) is a proxy's: it neither ends the stream nor
 says that the server is back.
 
+A stream that is up to date asks with `live`, which the server holds for some 20 seconds while nothing
+changes. Tried again like that, it would hear of the return only then, and so would the outbox (below)
+when the check had worked all along. So the first request after a failure asks for what is there now,
+without `live`, until one gets through (`canTellOfReturn`, `lib/shapeFetch.ts`). The next is held as usual,
+and for 30 seconds, or until the outbox is done with a change, a new failure does not lead to another such
+request: if only the live ones failed, each answer would end the wait between tries. A request without an answer does not count as a return: while its database is away, the server too can
+take some 20 seconds to say so.
+
 `fetchFor` stays around all of this, so a stream that is held until its rows are there sends nothing,
 whoever comes back. The outbox has its own waits, which `tryAgainSoon` does not shorten. A server that is
 back does (below).
@@ -320,7 +328,7 @@ random, so devices do not all return at once. A server that is still away gets n
   the check wakes it, since tables can also fail now and then. For a change that the server itself fails
   on, tables wake it every 30 seconds at most.
 - Nor does the check wake it more often than that, for a server that comes and goes. A return too soon
-  after the last counts once the 30 seconds are over, if the server is still there. Only a return while
+  after the last, of the check or of a table, counts once the 30 seconds are over, if it still stands. Only a return while
   changes waited starts either limit, and the outbox being done with a change ends both, with a return
   that waits to count. Otherwise an earlier return could delay what is sent after the next outage.
 - That does not make the other tables try again, for the same reason. The check does so itself, once.

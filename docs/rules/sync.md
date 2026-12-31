@@ -81,6 +81,9 @@ dev server that only reloaded has not run it: use `./scripts/dev.sh migrate`.
 - A new collection takes its shape's options from `streamOf`, which has a stream that failed try again
   (`shapeRetry.ts`, ADR 0007). Only a connection, the compatibility check or a stream that was away
   itself may call `tryAgainSoon`: a table that syncs must not hurry one that keeps failing.
+- After a failure a stream asks without `live` until it gets through (`canTellOfReturn`), or the server
+  would hold the request that tells of its return. It does so once in 30 seconds, or a table whose live
+  requests alone fail would be asked without end. Never take a request that is held for a return.
 - `onServerBack` (`lib/compatibility.ts`) ends the outbox's wait. Call it only for a return: the check
   works after it had not, or a table that had itself failed gets through, and for each of the two every
   30 seconds at most while nothing gets through. Anything more would have a change that cannot get

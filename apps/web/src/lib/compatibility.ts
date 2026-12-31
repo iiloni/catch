@@ -67,6 +67,8 @@ let tableReturnedAt = Number.NEGATIVE_INFINITY;
 let checkReturnedAt = Number.NEGATIVE_INFINITY;
 /** Tells of a return by the check that came too soon after the last. */
 let heldBack: ReturnType<typeof setTimeout> | undefined;
+/** The same for a return that a table told of too soon. */
+let tableHeldBack: ReturnType<typeof setTimeout> | undefined;
 /** The requests that may change something and have left, past the check before them. */
 let writesSent = 0;
 /** How many of them had left when the server was last back, also if that is yet to be told of. */
@@ -98,8 +100,10 @@ export function watchWritesSent() {
  */
 export function noteWriteDone() {
   clearTimeout(heldBack);
+  clearTimeout(tableHeldBack);
   for (const [table, sentBefore] of awayTables)
     if (sentBefore !== undefined) awayTables.delete(table);
+  gotThroughAt.clear();
   tableReturnedAt = checkReturnedAt = Number.NEGATIVE_INFINITY;
 }
 
@@ -109,18 +113,39 @@ export function noteWriteDone() {
  * then must not hurry it.
  */
 function tableIsBack(table: string) {
+  if (canTellOfReturn(table)) gotThroughAt.set(table, performance.now());
   if (getSyncStatus().blocked) awayTables.delete(table);
   if (!awayTables.has(table)) return;
-  const sentBefore = awayTables.get(table) ?? writesSent;
-  if (performance.now() < tableReturnedAt + RETURNS_APART_MS) {
-    // Still counted as away, so that its next answer tells once the time is over.
-    awayTables.set(table, sentBefore);
-    return;
-  }
+  awayTables.set(table, awayTables.get(table) ?? writesSent);
+  clearTimeout(tableHeldBack);
+  const wait = tableReturnedAt + RETURNS_APART_MS - performance.now();
+  if (wait <= 0) return tellOfTables();
+  // Still counted as away, and told of once the time is over: its next request can be held for long.
+  tableHeldBack = setTimeout(() => {
+    // If any is away again, the next return tells.
+    const isAway = unreachable || [...awayTables.values()].includes(undefined);
+    if (!isAway && awayTables.size > 0 && !getSyncStatus().blocked) tellOfTables();
+  }, wait);
+}
+
+function tellOfTables() {
   if (getSyncStatus().pending > 0) tableReturnedAt = performance.now();
-  sentBeforeBack = Math.max(sentBeforeBack, sentBefore);
+  for (const sentBefore of awayTables.values())
+    sentBeforeBack = Math.max(sentBeforeBack, sentBefore ?? 0);
   awayTables.clear();
   serverIsBack();
+}
+
+/** When each table last got through after a failure, by path, since the outbox last went on. */
+const gotThroughAt = new Map<string, number>();
+
+/**
+ * Whether the next answer to a table can tell of a return: its last request failed, and it has not just
+ * been back. Otherwise one whose live requests alone fail would be asked for its rows over and over.
+ */
+export function canTellOfReturn(table: string) {
+  const at = gotThroughAt.get(table) ?? Number.NEGATIVE_INFINITY;
+  return awayTables.has(table) && performance.now() >= at + RETURNS_APART_MS;
 }
 
 const answerListeners = new Set<() => void>();
