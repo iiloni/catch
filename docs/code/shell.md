@@ -25,7 +25,8 @@ from when their rows are on screen (`Stream.shown` in `lib/shapeLog.ts`):
 - Electric's client asks without `live` until a stream has everything, and once more on a return from
   the background. Requests with `live`, and the changes they bring, do not count.
 - After a lost connection it asks with `live`, which the server answers at once if it has a change and
-  holds if not. Four seconds of silence count as "nothing new", from when the request has left
+  holds if not. A table that failed is first asked for without it, mostly (`lib/shapeFetch.ts`), and says
+  at once how far it is. Four seconds of silence count as "nothing new", from when the request has left
   (`sent`, from `lib/compatibility.ts`).
 - Notes count from the start. Every other table counts from its first request, as pages start them when
   they need them, and no longer once its collection is cleaned up (`Stream.onStopped`) or the server

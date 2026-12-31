@@ -1,4 +1,5 @@
 import { API_PROTOCOL_HEADER } from '../packages/shared/src/protocol';
+import { isProductionBuild } from './builds';
 import { expect, type Page, type Request, type Route, test } from './fixtures';
 import { APP_LOAD_TIMEOUT, card, openApp, seedNotes, signUp, waitForSyncedRow } from './helpers';
 import { answerEverySecond, endOpenRequests } from './serverConnection';
@@ -67,6 +68,30 @@ async function start(page: Page) {
   await waitForSyncedRow(page, 'Bake bread');
 }
 
+/** How many tables a page reads, the last of them a second or more after it has opened. */
+const TABLES = 10;
+
+/**
+ * Follows what a page asks for its tables, from before it opens. The result waits until the server holds
+ * a request for each. One that is cut off before it has all its rows asks for those again, which is
+ * answered at once, so without this the test would only sometimes be about a page that is up to date.
+ */
+function followTables(page: Page) {
+  const isHeld = new Map<string, boolean>();
+  page.on('request', (request) => {
+    const { pathname, searchParams } = new URL(request.url());
+    if (pathname.startsWith('/api/shapes/')) isHeld.set(pathname, searchParams.has('live'));
+  });
+  return async () => {
+    // The development server's app has none held (ADR 0007).
+    if (!isProductionBuild) return;
+    const held = () => [...isHeld.values()].filter(Boolean).length;
+    await expect
+      .poll(() => held() >= TABLES && held() === isHeld.size, { timeout: APP_LOAD_TIMEOUT })
+      .toBe(true);
+  };
+}
+
 test.beforeEach(() => test.slow());
 
 type Case = {
@@ -114,12 +139,14 @@ for (const { name, away, back } of cases)
       if (sent.length > 0) firstSentAt ||= Date.now();
       return back ? back(route) : route.fallback();
     });
+    const tablesHeld = followTables(page);
     await start(page);
     // A tab without the outbox, which must not send what waits in it.
     const second = await context.newPage();
     await openApp(second, '/');
     await expect(card(second, 'Bake bread')).toBeVisible({ timeout: APP_LOAD_TIMEOUT });
     await page.bringToFront();
+    await tablesHeld();
     isAway = true;
     await endOpenRequests(context);
     await retitle(page, 'Bake bread', 'Bake rye');
