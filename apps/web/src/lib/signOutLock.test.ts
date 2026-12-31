@@ -395,6 +395,92 @@ it('gives what outlives a sign-out time to hear of a sign-in after it', async ()
   expect(await asked).toBe(false);
 });
 
+describe('a tab that wakes late, and hears of a sign-in only after its overdue timers', () => {
+  let asks: number;
+  beforeEach(() => {
+    asks = 0;
+    // As Chromium does: what other tabs did arrives right before the browser's answer.
+    const { request } = navigator.locks;
+    vi.spyOn(navigator.locks, 'request').mockImplementation((async (
+      name: string,
+      options: LockOptions,
+      run: (lock: unknown) => unknown,
+    ) => {
+      if (name === 'catch-hearing:ada') {
+        asks += 1;
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        localStorage.removeItem('catch-account-removed:ada');
+      }
+      return request.call(navigator.locks, name, options, run);
+    }) as typeof request);
+  });
+  const pass = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('deletes nothing more after it slept through its wait', async () => {
+    let asked = never() as Promise<boolean>;
+    void whileSigningOut('ada', async (goesOn) => {
+      mark('ada');
+      await pass(25_000);
+      asked = goesOn();
+      await asked;
+    });
+    await vi.advanceTimersByTimeAsync(25_999);
+    expect(asks).toBe(0);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(await stateOf(asked)).toBe(false);
+  });
+
+  it('deletes nothing more after a sleep too short to wait for', async () => {
+    const goesOn: boolean[] = [];
+    void whileSigningOut('ada', async (ask) => {
+      await pass(25_000);
+      await ask();
+      mark('ada');
+      await pass(500);
+      goesOn.push(await ask());
+    });
+    await vi.advanceTimersByTimeAsync(27_000);
+    expect(goesOn).toEqual([false]);
+  });
+
+  it('deletes nothing more when the sign-in had waited since before it began', async () => {
+    const goesOn: boolean[] = [];
+    void whileSigningOut('ada', async (ask) => {
+      mark('ada');
+      goesOn.push(await ask());
+      expect(asks).toBe(0);
+      await pass(5000);
+      goesOn.push(await ask());
+    });
+    // Without a wait: a server that is slow to answer takes as long.
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(goesOn).toEqual([true, false]);
+  });
+
+  it('begins no sign-out behind the sign-in before it has heard of it', async () => {
+    mark('ada');
+    await lock.afterSignOut('ada', () => {});
+    const seen: boolean[] = [];
+    void whileSigningOut('ada', async () => void seen.push(isLeaving('ada')));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(seen).toEqual([false]);
+  });
+
+  it.each(['finished', 'stuck'])(
+    'stores no session before it has heard, after a %s sign-out',
+    async (end) => {
+      const other = signOutElsewhere('ada');
+      await vi.advanceTimersByTimeAsync(0);
+      const seen: boolean[] = [];
+      void lock.afterSignOut('ada', () => void seen.push(isLeaving('ada')));
+      await vi.advanceTimersByTimeAsync(0);
+      if (end === 'finished') void other.finish();
+      await vi.advanceTimersByTimeAsync(22_000);
+      expect(seen).toEqual([false]);
+    },
+  );
+});
+
 it('has a sign-out that begins during a sign-in wait until the new session is stored', async () => {
   const order: string[] = [];
   void lock.afterSignOut('ada', () => void order.push('in'));

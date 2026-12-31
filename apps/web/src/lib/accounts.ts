@@ -38,6 +38,7 @@ import { type GoesOn, signOutSettled, whileSigningOut } from './signOutLock';
 import {
   callOffSignOut,
   countHeld,
+  hearOthers,
   isHeld,
   isLeaving,
   markLeaving,
@@ -216,6 +217,8 @@ async function signingOut(
   try {
     return await whileSigningOut(userId, async (goesOn, isJoined) => {
       const unsent = await oneAtATime(userId, async () => {
+        // This tab may have slept until its turn. A new session must not be marked as leaving.
+        await hearOthers(userId);
         if (!isSame()) return null;
         // Another tab was told to as well, and has begun: nothing is stored or sent any more.
         if (isLeaving(userId) && (await isJoined())) return null;
@@ -394,10 +397,10 @@ const TRY_AGAIN_MS = [100, 400, 1500];
 export async function finishSignOuts() {
   for (const userId of unfinishedSignOuts()) {
     // It may be signing in now, which then waits until this is done.
-    await whileSigningOut(userId, async () => {
+    await whileSigningOut(userId, async (goesOn) => {
       for (const wait of [...TRY_AGAIN_MS, null]) {
         // One that signed in again uses that data, also after its session has ended.
-        const isBack = isListed(userId) || !isLeaving(userId);
+        const isBack = !(await goesOn()) || isListed(userId);
         const left = isBack ? [] : await deleteAccountData(userId);
         if (left.length === 0) return forgetUnfinished(userId);
         if (wait === null || !left.some(isInUse)) return reportLeft(left);

@@ -37,6 +37,17 @@ export const SETTLE_MS = 1000;
 const COUNT_LIMIT_MS = 5000;
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Lets in what other tabs did while this one was asleep. A timer that is overdue as a tab wakes can run
+ * before the tab hears of that. The browser's answer to this waits for no timer, and came after it
+ * whenever that was measured in Chromium, though no standard promises it. Nobody holds this lock alone,
+ * so it is free at once.
+ */
+export async function hearOthers(userId: string) {
+  const mode = 'shared';
+  await navigator.locks?.request(`catch-hearing:${userId}`, { mode }, () => {}).catch(() => {});
+}
+
 /** Held, shared with the others, by each tab that may store a change for the account. */
 const savingLock = (userId: string) => `catch-saving:${userId}`;
 
@@ -92,6 +103,7 @@ export async function countHeld(
   } finally {
     // This tab was asleep: a sign-in may have gone ahead, which it has yet to see.
     if (Date.now() - start > 3 * SETTLE_MS + COUNT_LIMIT_MS) await wait(SETTLE_MS);
+    await hearOthers(userId);
     if (readMark(userId) === mark) {
       const leaves = pending !== null && pending <= agreed;
       setMark(userId, leaves ? LEAVING : null);
