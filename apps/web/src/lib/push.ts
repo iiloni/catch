@@ -43,13 +43,17 @@ const deviceWantsPush = () => getAccounts().some(({ user }) => isEnabled(user.id
 const OWNERS_KEY = 'catch-push-owners';
 const ownersSchema = z.object({ endpoint: z.string(), users: z.array(z.string()) });
 
-function owners(endpoint: string): string[] | null {
+function ownersRecord() {
   try {
-    const parsed = ownersSchema.safeParse(JSON.parse(localStorage.getItem(OWNERS_KEY) ?? ''));
-    return parsed.success && parsed.data.endpoint === endpoint ? parsed.data.users : null;
+    return ownersSchema.safeParse(JSON.parse(localStorage.getItem(OWNERS_KEY) ?? '')).data ?? null;
   } catch {
     return null;
   }
+}
+
+function owners(endpoint: string): string[] | null {
+  const record = ownersRecord();
+  return record?.endpoint === endpoint ? record.users : null;
 }
 
 function setOwners(endpoint: string, users: string[]) {
@@ -144,7 +148,8 @@ async function subscribe(worker: ServiceWorkerRegistration) {
   });
   const { endpoint, keys } = subscription.toJSON();
   if (!endpoint || !keys?.p256dh || !keys.auth) throw new Error('The browser gave no push keys.');
-  // Recorded before asking: a request can reach the server and still fail here.
+  // Recorded before asking: a request can reach the server and still fail here. If it cannot be
+  // recorded nobody is saved, so the server never rings for someone the record lacks.
   setOwners(endpoint, ids);
   const current = getSignedInUser()?.id;
   // The account in use goes last: a server from before accounts shared a browser gives the
@@ -329,13 +334,30 @@ export async function leavePush(account: Account, goesOn: GoesOn) {
       }
       return;
     }
-    if (!(await goesOn())) return;
     // The server could not be told, so the browser drops the subscription itself and the
     // push service refuses whatever is still sent. The accounts that stay subscribe again
     // at the next launch.
-    await subscription.unsubscribe().catch(() => {});
-    localStorage.removeItem(OWNERS_KEY);
+    if (await goesOn()) await unsubscribeFor(id, subscription);
   });
+}
+
+/**
+ * Drops the subscription for a sign-out, unless it no longer rings for the account that leaves:
+ * another tab can have renewed it for those that stay since it was read, and an old
+ * `PushSubscription` drops the new one too. The record of its owners tells, as asking the browser
+ * again would be one more wait. Where nobody knows who leaves, any renewed one stays.
+ */
+async function unsubscribeFor(userId: string | undefined, subscription: PushSubscription) {
+  const record = ownersRecord();
+  const stays =
+    record !== null &&
+    (userId === undefined
+      ? record.endpoint !== subscription.endpoint
+      : !record.users.includes(userId));
+  if (stays) return;
+  await subscription.unsubscribe().catch(() => {});
+  // Another tab can have made a new one meanwhile, whose record this is by now.
+  if (ownersRecord()?.endpoint === record?.endpoint) localStorage.removeItem(OWNERS_KEY);
 }
 
 /** The account has left: signing in again starts with notifications off. */
@@ -361,13 +383,13 @@ export async function resumePush(userId: string) {
 
 /**
  * The browser stops taking anyone's pushes: for a sign-out that knows no account to leave, or whose
- * account could not be taken off in time. Not once the sign-out no longer `goesOn` (`leavePush`).
+ * account could not be taken off in time. Not once the sign-out no longer `goesOn` (`leavePush`), nor
+ * one that another tab renewed for the accounts that stay (`unsubscribeFor`).
  */
-export async function dropPushSubscription(goesOn: GoesOn) {
+export async function dropPushSubscription(goesOn: GoesOn, userId?: string) {
   const subscription = await (await registration())?.pushManager.getSubscription();
-  if (!(await goesOn())) return;
-  await subscription?.unsubscribe().catch(() => {});
-  localStorage.removeItem(OWNERS_KEY);
+  // Without one, a record still here rings for nobody, or is that of one made just now.
+  if (subscription && (await goesOn())) await unsubscribeFor(userId, subscription);
 }
 
 /**
