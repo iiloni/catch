@@ -101,6 +101,10 @@ describe.skipIf(!serverUrl)('stopping the server as Docker does', () => {
           },
         )
         .toBe(true);
+      // Or the server closes an idle connection just as a proxy sends a request on it. Caddy keeps one
+      // for 120 seconds.
+      const kept = (await fetch(`${base}/api/health`)).headers.get('keep-alive');
+      expect(Number(kept?.match(/^timeout=(\d+)/)?.[1])).toBeGreaterThan(120);
       const signUp = await fetch(`${base}/api/auth/sign-up/email`, {
         method: 'POST',
         headers: { Origin: base, 'Content-Type': 'application/json' },
