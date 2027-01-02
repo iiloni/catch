@@ -30,8 +30,9 @@ paths:
   `xmin` (`lib/lastWriter.ts`). So never write a synced row, or one of `history_origins`, inside a
   savepoint (a nested `tx.transaction`), and skip a write to one that changes none of its synced
   columns (`differs`): neither streams (ADR 0007). Add a new route that names one to `routes/replays.integration.test.ts`.
-- Server-side page fetches must go through `safeFetch`, which blocks private addresses. A push
-  subscription's endpoint must pass `isPushEndpoint` before the server posts to it.
+- Server-side fetches of an address that somebody else chose must go through `safeFetch`, which blocks
+  private addresses. A push subscription's endpoint must pass `isPushEndpoint` before the server posts
+  to it.
 - The server stores only ciphertext of a vault note. Never add a route, log or column that takes
   its content, links, text or file names (`vault.md` here).
 - The production server sends a content security policy (`lib/securityHeaders.ts`, ADR 0015)

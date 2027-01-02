@@ -11,6 +11,7 @@ import * as schema from './db/schema';
 import { env, NATIVE_APP_ORIGINS } from './env';
 import { CLIENT_IP_HEADER } from './lib/clientIp';
 import { claimInvite, recordInvitedUser } from './lib/invites';
+import { endGrantsOf } from './oauth/tokens';
 
 type HookContext = { request?: Request; headers?: Headers } | null | undefined;
 const inviteToken = (context: HookContext) =>
@@ -104,17 +105,28 @@ export const auth = betterAuth({
           if (!verified || !userId) throw passwordReplaced();
           // Better Auth would write over whatever is there now, such as the password an admin's
           // reset has put in since this one was verified.
-          const changed = await db
-            .update(schema.account)
-            .set({ password: changes.password })
-            .where(and(credentialOf(userId), eq(schema.account.password, verified)))
-            .returning({ id: schema.account.id });
-          if (!changed.length) throw passwordReplaced();
+          // All at once, or a failure could leave a stranger's app in under the new password.
+          await db.transaction(async (tx) => {
+            // Keeps a sign-in from adding a session, and an app from being let in, until this is done.
+            await tx
+              .select({ id: schema.user.id })
+              .from(schema.user)
+              .where(eq(schema.user.id, userId))
+              .for('update');
+            const changed = await tx
+              .update(schema.account)
+              .set({ password: changes.password })
+              .where(and(credentialOf(userId), eq(schema.account.password, verified)))
+              .returning({ id: schema.account.id });
+            if (!changed.length) throw passwordReplaced();
+            // Better Auth ended the other sessions before this. A sign-in with the old password can
+            // have come in between; from now on one is refused.
+            if (context.body?.revokeOtherSessions) {
+              await tx.delete(schema.session).where(eq(schema.session.userId, userId));
+              await endGrantsOf(tx, userId);
+            }
+          });
           await verifiedCredential.set(changes.password);
-          // Better Auth ended the other sessions before this. A sign-in with the old password can
-          // have come in between; from now on one is refused.
-          if (context.body?.revokeOtherSessions)
-            await db.delete(schema.session).where(eq(schema.session.userId, userId));
           // Written above. Better Auth must not write it again, over a reset made since.
           return false;
         },

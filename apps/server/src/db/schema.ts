@@ -554,3 +554,66 @@ export const historyRestores = pgTable(
     }).onDelete('cascade'),
   ],
 );
+
+/**
+ * An app that someone let into their account through MCP (ADR 0026), and what it may do there.
+ * This table and the three below are server state: never synced, and left out of backups.
+ */
+export const mcpGrants = pgTable(
+  'mcp_grants',
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: text()
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    /** What its owner calls the connection. */
+    name: text().notNull(),
+    clientId: text().notNull(),
+    clientName: text().notNull(),
+    access: text({ enum: ['read', 'write'] }).notNull(),
+    createdAt: createdAt(),
+    lastUsedAt: timestamp({ withTimezone: true }),
+  },
+  (table) => [index().on(table.userId), index().on(table.clientId)],
+);
+
+/** The codes and tokens of a grant, as digests. Spent ones stay until they expire, to tell a reuse. */
+export const oauthTickets = pgTable(
+  'oauth_tickets',
+  {
+    digest: text().primaryKey(),
+    grantId: uuid()
+      .notNull()
+      .references(() => mcpGrants.id, { onDelete: 'cascade' }),
+    kind: text({ enum: ['code', 'access', 'refresh'] }).notNull(),
+    /** A code's alone: where it was sent, and what its verifier must match. */
+    redirect: text(),
+    challenge: text(),
+    used: boolean().notNull().default(false),
+    expiresAt: timestamp({ withTimezone: true }).notNull(),
+  },
+  (table) => [index().on(table.grantId), index().on(table.expiresAt)],
+);
+
+/** An app that registered itself, which anyone on the internet can do. */
+export const oauthClients = pgTable('oauth_clients', {
+  id: text().primaryKey(),
+  name: text().notNull(),
+  redirects: jsonb().$type<string[]>().notNull(),
+  createdAt: createdAt(),
+  /** When someone last let it in. One that nobody did is the first to go. */
+  approvedAt: timestamp({ withTimezone: true }),
+});
+
+/** An app waiting for someone to let it in, in the one browser that holds `browserDigest`'s key. */
+export const oauthRequests = pgTable('oauth_requests', {
+  id: uuid().primaryKey(),
+  browserDigest: text().notNull(),
+  clientId: text().notNull(),
+  clientName: text().notNull(),
+  redirect: text().notNull(),
+  challenge: text().notNull(),
+  state: text(),
+  createdAt: createdAt(),
+  expiresAt: timestamp({ withTimezone: true }).notNull(),
+});

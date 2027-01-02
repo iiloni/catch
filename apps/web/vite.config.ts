@@ -136,7 +136,11 @@ export default defineConfig(({ command }) => ({
     allowedHosts: process.env.CATCH_DEV_ALLOWED_HOSTS?.split(','),
     // Vite answers preflights before the API proxy; native auth sends credentials.
     cors: { origin: [defaultAllowedOrigins, 'capacitor://localhost'], credentials: true },
-    proxy: { '/api': 'http://localhost:3000' },
+    // The second is where an app that connects looks for how to sign in (ADR 0026).
+    proxy: {
+      '/api': 'http://localhost:3000',
+      '/.well-known/oauth-': 'http://localhost:3000',
+    },
   },
   test: {
     environment: 'jsdom',

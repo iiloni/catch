@@ -23,10 +23,10 @@ change their own role, reset their own password through admin controls, or delet
 together these rules preserve at least one admin.
 
 An admin password reset generates a cryptographically random temporary password, hashes it
-with Better Auth's configured password hasher, and revokes the target's sessions in the same
-transaction. The password is returned with `Cache-Control: no-store` and stays only in the
+with Better Auth's configured password hasher, and revokes the target's sessions and connected apps
+(ADR 0026) in the same transaction. The password is returned with `Cache-Control: no-store` and stays only in the
 open result dialog, where the admin can copy it. It does not expire automatically; the user
-can replace it through Account > Change password, which revokes other sessions.
+can replace it through Account > Change password, which revokes other sessions and connected apps.
 
 A reset wins over what the target has under way. A password change replaces only the password it
 verified, and a sign-in or change whose password was reset meanwhile is refused and leaves no session

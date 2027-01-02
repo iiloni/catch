@@ -10,6 +10,7 @@ import type { AppEnv } from '../context';
 import { db } from '../db/client';
 import { account, attachments, invites, session, user } from '../db/schema';
 import { lockAdminMutation, requireAdmin } from '../lib/requireAdmin';
+import { endGrantsOf } from '../oauth/tokens';
 import { backupRoutes } from './backups';
 import { inviteRoutes } from './invites';
 
@@ -106,6 +107,7 @@ export const adminRoutes = new Hono<AppEnv>()
         .returning({ id: account.id });
       if (!changed.length) return 'no-password';
       await tx.delete(session).where(eq(session.userId, id));
+      await endGrantsOf(tx, id);
       return 'reset';
     });
     if (result === 'forbidden') return c.json({ error: 'Admin access required' }, 403);

@@ -5,9 +5,9 @@ import { BlockList, isIP } from 'node:net';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 
 /**
- * Fetching pages for link previews on behalf of users. Anyone who can write a note can
- * make the server request a URL, so every request (and every redirect) must resolve to a
- * public address, and bodies and time are capped. The address is checked in the socket's
+ * Fetching public URLs that the server was given: the pages of link previews, which anyone who
+ * can write a note can name, and what an app says about itself, which anyone at all can
+ * (`oauth/clients.ts`). So every request (and every redirect) must resolve to a public address, and bodies and time are capped. The address is checked in the socket's
  * own DNS lookup, so a hostname cannot resolve to a public address for the check and a
  * private one for the connection.
  */
@@ -35,15 +35,17 @@ for (const [network, prefix] of [
   blocked.addSubnet(network, prefix, 'ipv4');
 }
 for (const [network, prefix] of [
-  ['::', 128],
-  ['::1', 128],
+  // Unspecified, loopback, and IPv4 addresses in an old notation.
+  ['::', 96],
   // NAT64 and 6to4 embed IPv4 addresses, which could be private ones.
   ['64:ff9b::', 96],
   ['64:ff9b:1::', 48],
   ['2002::', 16],
   ['100::', 64],
-  ['2001::', 32],
+  // Set aside for protocols, Teredo among them, which embeds an IPv4 address too.
+  ['2001::', 23],
   ['2001:db8::', 32],
+  ['3fff::', 20],
   ['fc00::', 7],
   ['fe80::', 10],
   ['fec0::', 10],
@@ -93,6 +95,7 @@ export type FetchedResponse = {
   /** The URL after redirects. */
   url: string;
   contentType: string;
+  cacheControl: string;
   body: Buffer;
 };
 
@@ -105,6 +108,8 @@ type Options = {
   timeoutMs?: number;
   /** Stop at `maxBytes` instead of failing: a page's head is enough for a preview. */
   truncate?: boolean;
+  /** How many redirects to follow. */
+  maxRedirects?: number;
 };
 
 const MAX_REDIRECTS = 5;
@@ -187,7 +192,8 @@ export async function safeFetch(input: string, options: Options): Promise<Fetche
     const location = response.headers.location;
     if (status >= 300 && status < 400 && location) {
       response.resume();
-      if (redirects >= MAX_REDIRECTS) throw new FetchError('Too many redirects');
+      if (redirects >= (options.maxRedirects ?? MAX_REDIRECTS))
+        throw new FetchError('Too many redirects');
       url = new URL(location, url);
       continue;
     }
@@ -207,6 +213,7 @@ export async function safeFetch(input: string, options: Options): Promise<Fetche
       throw new FetchError('Response too large');
     }
     const body = await readBody(response, options.maxBytes, options.truncate ?? false);
-    return { url: url.href, contentType, body };
+    const cacheControl = (response.headers['cache-control'] ?? '').toLowerCase();
+    return { url: url.href, contentType, cacheControl, body };
   }
 }

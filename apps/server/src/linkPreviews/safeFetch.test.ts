@@ -17,14 +17,22 @@ describe('isBlockedAddress', () => {
     '::ffff:127.0.0.1',
     '::ffff:7f00:1',
     '64:ff9b::a00:1',
+    '::7f00:1',
+    '::127.0.0.1',
+    '2001::1',
+    '2001:10::1',
+    '2001:db8::1',
     'not an ip',
   ])('blocks %s', (address) => {
     expect(isBlockedAddress(address)).toBe(true);
   });
 
-  it.each(['93.184.215.14', '1.1.1.1', '2606:4700:4700::1111'])('allows %s', (address) => {
-    expect(isBlockedAddress(address)).toBe(false);
-  });
+  it.each(['93.184.215.14', '1.1.1.1', '2606:4700:4700::1111', '2001:4860:4860::8888'])(
+    'allows %s',
+    (address) => {
+      expect(isBlockedAddress(address)).toBe(false);
+    },
+  );
 });
 
 describe('safeFetch', () => {

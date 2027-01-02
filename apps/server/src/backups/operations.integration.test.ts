@@ -60,6 +60,8 @@ const NOTE = '0199a0a0-0000-7000-8000-00000000000a';
 const ROOT = '0199a0a0-0000-7000-8000-00000000000c';
 const CHILD = '0199a0a0-0000-7000-8000-00000000000d';
 const FILE = '0199a0a0-0000-7000-8000-00000000000b';
+/** What lets someone in, which a backup must not hold and a restore must not bring back. */
+const WAYS_IN = ['session', 'mcp_grants', 'oauth_tickets', 'oauth_clients', 'oauth_requests'];
 const connect = (url: string) => postgres(url, { max: 1, onnotice: () => {} });
 
 describe.skipIf(!available)('backing up and restoring a database', () => {
@@ -106,6 +108,16 @@ describe.skipIf(!available)('backing up and restoring a database', () => {
     await sql`
       INSERT INTO session (id, expires_at, token, user_id)
       VALUES ('session', now() + interval '1 day', 'a-way-in', 'ada')`;
+    await sql`
+      INSERT INTO mcp_grants (id, user_id, name, client_id, client_name, access)
+      VALUES (${NOTE}, 'ada', 'App', 'client', 'App', 'write')`;
+    await sql`
+      INSERT INTO oauth_tickets (digest, grant_id, kind, expires_at)
+      VALUES ('a-way-in', ${NOTE}, 'access', now() + interval '1 day')`;
+    await sql`INSERT INTO oauth_clients (id, name, redirects) VALUES ('client', 'a-way-in', '[]')`;
+    await sql`
+      INSERT INTO oauth_requests (id, browser_digest, client_id, client_name, redirect, challenge, expires_at)
+      VALUES (${NOTE}, 'a-way-in', 'client', 'App', '', '', now() + interval '1 day')`;
     await sql`INSERT INTO tags (id, user_id, name, color, icon) VALUES (${ROOT}, 'ada', 'Work', 'blue', 'briefcase')`;
     await sql`INSERT INTO tags (id, user_id, name, parent_id) VALUES (${CHILD}, 'ada', 'Catch', ${ROOT})`;
     await sql`INSERT INTO note_tags (id, user_id, primary_tag_id, secondary_tag_ids) VALUES (${NOTE}, 'ada', ${CHILD}, ${JSON.stringify([ROOT])}::jsonb)`;
@@ -157,7 +169,8 @@ describe.skipIf(!available)('backing up and restoring a database', () => {
     expect(await readFile(join(config.attachmentsDir, FILE), 'utf8')).toBe('photo');
     expect(outcome.missingAttachments).toBe(0);
     // Sessions are not in the backup, so the ones from before the restore are gone too.
-    expect(await sql`SELECT id FROM session`).toHaveLength(0);
+    for (const table of WAYS_IN)
+      expect(await sql`SELECT 1 FROM ${sql(table)}`, table).toHaveLength(0);
     // The role that loaded the dump goes with its scratch database.
     expect(
       await admin`SELECT rolname FROM pg_roles WHERE rolname LIKE 'catch_restore_%'`,
