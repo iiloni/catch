@@ -35,8 +35,9 @@ display, so new tables are covered without touching it.
 session is a way into an account, so the dump carries the session table without its rows.
 A restore skips them in backups made before this too, and therefore signs everyone out.
 A restore started in the app puts back the session of the admin who asked for it, provided
-the backup has that account; one from the command line keeps none. This is the one table the backup code names for a reason
-other than display.
+the backup has that account; one from the command line keeps none. What lets connected apps in
+(ADR 0026) is left out and skipped the same way, and is never put back. These are the only tables the
+backup code names for a reason other than display.
 
 **An uploaded dump runs without the server's powers.** A dump is SQL, and the server's
 database role is usually the cluster's superuser, which can run programs on the database

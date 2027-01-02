@@ -2,6 +2,7 @@ export * from './attachments';
 export * from './backups';
 export * from './board';
 export * from './colors';
+export * from './connectedApps';
 export * from './content';
 export * from './history';
 export * from './historyCanonical';

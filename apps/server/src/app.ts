@@ -10,10 +10,13 @@ import type { AppEnv } from './context';
 import { env, NATIVE_APP_ORIGINS } from './env';
 import { CLIENT_IP_HEADER, clientIp, proxyList } from './lib/clientIp';
 import { markAnswer, requireCompatibleProtocol } from './lib/protocol';
+import { mcpRoutes } from './mcp/endpoint';
+import { publicOauthRoutes } from './oauth/public';
 import { adminRoutes } from './routes/admin';
 import { attachmentRoutes } from './routes/attachments';
 import { backupDownloadRoutes } from './routes/backups';
 import { boardColumnRoutes } from './routes/boardColumns';
+import { connectedAppRoutes } from './routes/connectedApps';
 import { historyRoutes } from './routes/history';
 import { linkPreviewRoutes } from './routes/linkPreviews';
 import { notesRoutes } from './routes/notes';
@@ -43,16 +46,21 @@ export function isStreamedUpload(method: string, path: string) {
 
 const trustedProxies = proxyList(env.TRUSTED_PROXIES);
 
-/** The request as Better Auth should see it: with the address it really came from. */
-function withClientIp(c: Context) {
+/** The address a request really came from, or null when there is none to trust. */
+function addressOf(c: Context) {
   let peer: string | undefined;
   try {
     peer = getConnInfo(c).remote.address;
   } catch {
     // No socket: a request made in a test.
   }
+  return clientIp(peer, c.req.header('x-forwarded-for'), trustedProxies);
+}
+
+/** The request as Better Auth should see it: with the address it really came from. */
+function withClientIp(c: Context) {
   const headers = new Headers(c.req.raw.headers);
-  const ip = clientIp(peer, headers.get('x-forwarded-for') ?? undefined, trustedProxies);
+  const ip = addressOf(c);
   headers.delete(CLIENT_IP_HEADER);
   if (ip) headers.set(CLIENT_IP_HEADER, ip);
   return new Request(c.req.raw, { headers });
@@ -68,6 +76,8 @@ export function createApp() {
           ...messages.map((message) =>
             message
               .replace(/([?&]access=)[^&\s]+/g, '$1[redacted]')
+              // What an app and its sign-in agreed on is theirs (ADR 0026).
+              .replace(/(\/api\/oauth\/[^?\s]*\?)\S+/g, '$1[redacted]')
               // A share link's token is all it takes to read the note (ADR 0021).
               .replace(/(\/(?:api\/shares|s)\/)[A-Za-z0-9_-]{43}/g, '$1[redacted]'),
           ),
@@ -109,6 +119,17 @@ export function createApp() {
     await next();
   });
 
+  // Connected apps (ADR 0026) come with tokens of their own and know nothing of Catch's protocol,
+  // so they are answered ahead of everything that is for its devices.
+  const connectedApp = /^\/(?:api\/(?:mcp|oauth|connected-apps)|\.well-known)(?:\/|$)/;
+  app.use(async (c, next) => {
+    if (!env.MCP_SERVER && connectedApp.test(c.req.path))
+      return c.json({ error: 'Not found' }, 404);
+    await next();
+  });
+  app.route('/', publicOauthRoutes(addressOf));
+  app.route('/', mcpRoutes(addressOf));
+
   app.use('/api/*', requireCompatibleProtocol);
 
   app.use('/api/*', (c, next) =>
@@ -117,7 +138,7 @@ export function createApp() {
 
   app.get('/api/compatibility', (c) => {
     c.header('Cache-Control', 'no-store');
-    return c.json(SUPPORTED_API_PROTOCOLS);
+    return c.json({ ...SUPPORTED_API_PROTOCOLS, ...(env.MCP_SERVER && { mcp: true }) });
   });
 
   app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(withClientIp(c)));
@@ -142,6 +163,7 @@ export function createApp() {
     .route('/note-tags', noteTagRoutes)
     .route('/attachments', attachmentRoutes)
     .route('/board-columns', boardColumnRoutes)
+    .route('/connected-apps', connectedAppRoutes)
     .route('/link-previews', linkPreviewRoutes)
     .route('/reminders', reminderRoutes)
     .route('/note-shares', noteShareRoutes)

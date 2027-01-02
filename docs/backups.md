@@ -167,7 +167,8 @@ user's rights, and a file written to do harm could change or destroy the live da
 anything is checked.
 
 A backup from an older Catch is migrated to the current schema as it is restored. One made
-before sessions were left out restores without them.
+before sessions were left out restores without them. Connected AI apps are left out too, and have to
+be connected again after a restore.
 After restoring a database-only backup, notes can list attachments whose files are not on the
 server; the result says how many.
 

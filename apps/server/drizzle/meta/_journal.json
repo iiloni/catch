@@ -127,6 +127,13 @@
       "when": 1791754621636,
       "tag": "0017_open_crusher_hogan",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798875640084,
+      "tag": "0018_milky_viper",
+      "breakpoints": true
     }
   ]
 }

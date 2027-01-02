@@ -10,6 +10,13 @@ export const protocolRangeSchema = z
   .refine(({ min, max }) => min <= max, 'Invalid protocol range');
 export type ProtocolRange = z.infer<typeof protocolRangeSchema>;
 
+/**
+ * What else the answer with the range says: whether the server takes connected apps (ADR 0026).
+ * A server from before them, or one with them turned off, leaves it out.
+ */
+export const serverFeaturesSchema = z.object({ mcp: z.boolean().default(false) });
+export type ServerFeatures = z.infer<typeof serverFeaturesSchema>;
+
 // Protocols 3 and 4 added reminders (ADR 0018) and shared notes (ADR 0021), and changed
 // nothing a protocol 2 client uses. Protocol 5 adds explicit card preview choices;
 // older requests retain their format and leave those choices alone. Protocol 6 adds

@@ -24,6 +24,8 @@ services:
       CATCH_SEED_PROFILE: ${CATCH_SEED_PROFILE:-demo}
       # Seeding and the E2E tests make accounts of their own.
       REGISTRATION: open
+      # Off in a release until the app has the page to let an app in (ADR 0026).
+      MCP_SERVER: 'true'
       CATCH_DEV_HOST: 0.0.0.0
       CATCH_DEV_ALLOWED_HOSTS: ${CATCH_PUBLIC_HOST:-localhost},.ts.net
       PNPM_CONFIG_STORE_DIR: /pnpm-store

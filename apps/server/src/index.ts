@@ -11,6 +11,7 @@ import { appContentSecurityPolicy, securityHeaders } from './lib/securityHeaders
 import { onStopSignal, requestStopper } from './lib/shutdown';
 import { closeSlowRequests, UPLOAD_TIMEOUT_MS } from './lib/slowRequests';
 import { resumePendingPreviews } from './linkPreviews';
+import { startPruning } from './oauth/prune';
 import { startReminderSchedule } from './reminders/scheduler';
 
 // Until any work starts there is nothing to wait for.
@@ -40,13 +41,17 @@ if (webDist && indexHtml !== null) {
   });
   app.use('/*', serveStatic({ root: webDist }));
   // Client-side routes fall back to the SPA shell.
-  app.get('*', (c) => (c.req.path.startsWith('/api/') ? c.notFound() : c.html(indexHtml)));
+  app.get('*', (c) =>
+    // A program that looks for a well-known address must not take the app's page for its answer.
+    /^\/(?:api|\.well-known)\//.test(c.req.path) ? c.notFound() : c.html(indexHtml),
+  );
 }
 
 // Nothing below waits, so that no signal comes between the start of any work and the `stop` that
 // ends it.
 const backupSchedule = startBackupSchedule();
 const reminderSchedule = startReminderSchedule();
+const stopPruning = startPruning();
 resumePendingPreviews().catch((error: unknown) => {
   console.error('Could not resume link previews', error);
 });
@@ -71,6 +76,7 @@ const stopRequests = requestStopper(server, { cut: (path) => path.startsWith('/a
 
 stop = async () => {
   backupSchedule.startNoMore();
+  stopPruning();
   // Link previews are not waited for: one that is not saved is fetched at the next start.
   await Promise.allSettled([
     // No request hands it anything, so it has all of the time for a slow push service.

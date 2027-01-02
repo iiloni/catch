@@ -21,8 +21,8 @@ Read ADR 0012 first; `docs/backups.md` is the operator's guide.
   check answers 503.
 - A restore loads the dump as a throwaway role with no powers (ADR 0012), so a migration must
   not need a superuser.
-- The backup code names no tables beyond counting rows for display and leaving sessions out,
-  so a new table needs no change there.
+- The backup code names no tables beyond counting rows for display and leaving out the ways into an
+  account (`WITHOUT_WAYS_IN`), so a new table needs a change there only if it is one.
 - Backups are admin-only server state, not a synced collection: `lib/serverBackups.ts` makes
   plain requests. Their routes sit in the admin routes behind `requireAdmin`, except the
   download link, which carries a ticket and is mounted ahead of that guard in `app.ts`.

@@ -1,6 +1,12 @@
-import { API_PROTOCOL_HEADER, API_PROTOCOL_VERSION, SUPPORTED_API_PROTOCOLS } from '@catch/shared';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  API_PROTOCOL_HEADER,
+  API_PROTOCOL_VERSION,
+  SUPPORTED_API_PROTOCOLS,
+  serverFeaturesSchema,
+} from '@catch/shared';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createApp } from './app';
+import { env } from './env';
 
 vi.mock('./auth', () => ({
   auth: {
@@ -177,6 +183,50 @@ describe('API compatibility gate', () => {
     expect((await app.request('/api/shares/short', { headers: supportedHeaders })).status).toBe(
       400,
     );
+  });
+
+  it('has nothing of connected apps while they are turned off (ADR 0026)', async () => {
+    const id = '0199a0a0-0000-7000-8000-000000000000';
+    for (const [path, method] of [
+      ['/.well-known/oauth-protected-resource', 'GET'],
+      ['/.well-known/oauth-protected-resource/api/mcp', 'GET'],
+      ['/.well-known/oauth-authorization-server', 'GET'],
+      ['/api/oauth/register', 'POST'],
+      ['/api/oauth/authorize', 'GET'],
+      ['/api/oauth/token', 'POST'],
+      ['/api/oauth/revoke', 'POST'],
+      ['/api/mcp', 'POST'],
+      ['/api/mcp', 'GET'],
+      ['/api/connected-apps', 'GET'],
+      [`/api/connected-apps/${id}`, 'DELETE'],
+      [`/api/connected-apps/requests/${id}`, 'GET'],
+      [`/api/connected-apps/requests/${id}/approve`, 'POST'],
+      [`/api/connected-apps/requests/${id}/deny`, 'POST'],
+    ] as const) {
+      const response = await app.request(path, { method, headers: supportedHeaders });
+      expect(response.status, path).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Not found' });
+    }
+  });
+
+  it('tells devices once apps can connect, and gates only what is for devices', async () => {
+    env.MCP_SERVER = true;
+    onTestFinished(() => {
+      env.MCP_SERVER = false;
+    });
+    const compatibility = await app.request('/api/compatibility');
+    const answer: unknown = await compatibility.json();
+    expect(answer).toEqual({ ...SUPPORTED_API_PROTOCOLS, mcp: true });
+    expect(serverFeaturesSchema.parse(answer)).toEqual({ mcp: true });
+    // What a server from before this says.
+    expect(serverFeaturesSchema.parse(SUPPORTED_API_PROTOCOLS)).toEqual({ mcp: false });
+
+    expect((await app.request('/api/connected-apps')).status).toBe(426);
+    expect((await app.request('/api/connected-apps', { headers: supportedHeaders })).status).toBe(
+      401,
+    );
+    expect((await app.request('/.well-known/oauth-authorization-server')).status).toBe(200);
+    expect((await app.request('/api/mcp', { method: 'POST' })).status).toBe(401);
   });
 
   it('allows Android CORS preflights to declare the protocol', async () => {

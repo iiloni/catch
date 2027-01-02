@@ -48,6 +48,14 @@ const envSchema = z.object({
     .default('true')
     .transform((value) => value === 'true'),
   /**
+   * Let AI apps ask for access to an account through MCP (ADR 0026). Off, the server answers as
+   * if it had no such thing. Off by default until the app has the page to let one in.
+   */
+  MCP_SERVER: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
+  /**
    * Who push services may contact about this server's notifications: a `mailto:` or
    * `https:` address. Defaults to the server's own URL when it is served over HTTPS.
    */
