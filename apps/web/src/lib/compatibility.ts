@@ -52,10 +52,13 @@ let checking: Promise<void> | null = null;
 /** The last check got no answer it could use. */
 let unreachable = false;
 /**
- * The tables whose last request failed, by path, unless the server has come back since. With each, how
- * many changes had left when it got through after that, if this came too soon to be told of.
+ * The tables whose last request failed, by path, unless the server has come back since. With each, the
+ * number of that request, and how many changes had left when it got through after that, if this came too
+ * soon to be told of.
  */
-const awayTables = new Map<string, number | undefined>();
+const awayTables = new Map<string, { failed: number; sentBefore?: number }>();
+/** How many requests for tables have left, which numbers them. */
+let tableRequests = 0;
 /**
  * The least between two returns that tables tell of, and between two that the check does. A change
  * that cannot get through would otherwise be sent again each time that a server which comes and goes
@@ -101,9 +104,9 @@ export function watchWritesSent() {
 export function noteWriteDone() {
   clearTimeout(heldBack);
   clearTimeout(tableHeldBack);
-  for (const [table, sentBefore] of awayTables)
+  for (const [table, { sentBefore }] of awayTables)
     if (sentBefore !== undefined) awayTables.delete(table);
-  gotThroughAt.clear();
+  gotThrough.clear();
   tableReturnedAt = checkReturnedAt = Number.NEGATIVE_INFINITY;
 }
 
@@ -113,39 +116,53 @@ export function noteWriteDone() {
  * then must not hurry it.
  */
 function tableIsBack(table: string) {
-  if (canTellOfReturn(table)) gotThroughAt.set(table, performance.now());
-  if (getSyncStatus().blocked) awayTables.delete(table);
-  if (!awayTables.has(table)) return;
-  awayTables.set(table, awayTables.get(table) ?? writesSent);
+  const isBlocked = getSyncStatus().blocked !== null;
+  if (canTellOfReturn(table))
+    gotThrough.set(table, { at: performance.now(), whileBlocked: isBlocked });
+  if (isBlocked) awayTables.delete(table);
+  const away = awayTables.get(table);
+  if (!away) return;
+  away.sentBefore ??= writesSent;
   clearTimeout(tableHeldBack);
   const wait = tableReturnedAt + RETURNS_APART_MS - performance.now();
   if (wait <= 0) return tellOfTables();
   // Still counted as away, and told of once the time is over: its next request can be held for long.
+  const madeBefore = tableRequests;
   tableHeldBack = setTimeout(() => {
-    // If any is away again, the next return tells.
-    const isAway = unreachable || [...awayTables.values()].includes(undefined);
-    if (!isAway && awayTables.size > 0 && !getSyncStatus().blocked) tellOfTables();
+    // If any is away again, the next return tells. Only a request made since then can say so: the server
+    // can hold that of a table that failed before, for it asks with `live` (`canTellOfReturn`).
+    const tables = [...awayTables.values()];
+    const isAway = unreachable || tables.some(({ failed }) => failed > madeBefore);
+    // Unless the check has told of it meanwhile.
+    const isUntold = tables.some(({ sentBefore }) => sentBefore !== undefined);
+    if (!isAway && isUntold && !getSyncStatus().blocked) tellOfTables();
   }, wait);
 }
 
 function tellOfTables() {
   if (getSyncStatus().pending > 0) tableReturnedAt = performance.now();
-  for (const sentBefore of awayTables.values())
+  for (const { sentBefore } of awayTables.values())
     sentBeforeBack = Math.max(sentBeforeBack, sentBefore ?? 0);
   awayTables.clear();
   serverIsBack();
 }
 
-/** When each table last got through after a failure, by path, since the outbox last went on. */
-const gotThroughAt = new Map<string, number>();
+/**
+ * When each table last got through after a failure, by path, since the outbox last went on, and whether
+ * a change was blocked then.
+ */
+const gotThrough = new Map<string, { at: number; whileBlocked: boolean }>();
 
 /**
  * Whether the next answer to a table can tell of a return: its last request failed, and it has not just
  * been back. Otherwise one whose live requests alone fail would be asked for its rows over and over.
+ * What it said while a change was blocked told the outbox nothing, so it no longer counts once none is.
  */
 export function canTellOfReturn(table: string) {
-  const at = gotThroughAt.get(table) ?? Number.NEGATIVE_INFINITY;
-  return awayTables.has(table) && performance.now() >= at + RETURNS_APART_MS;
+  if (!awayTables.has(table)) return false;
+  const last = gotThrough.get(table);
+  if (!last || (last.whileBlocked && !getSyncStatus().blocked)) return true;
+  return performance.now() >= last.at + RETURNS_APART_MS;
 }
 
 const answerListeners = new Set<() => void>();
@@ -240,16 +257,17 @@ export const isServerThere = () =>
 /**
  * Asks whether the server still answers after a shape request failed. Writes cannot tell while
  * the one ahead of them waits for this stream to bring it back (`pushWrites`), and the stream's
- * next request cannot either: a live one is only answered once something changes.
+ * next request cannot either: a live one is only answered once something changes. `request` is the
+ * number of the one that failed.
  */
-function recheckServer(table: string) {
+function recheckServer(table: string, request: number) {
   // Otherwise a check has just failed or is on its way, or the next request makes one.
   if (Date.now() < checkedUntil) {
     checkedUntil = 0;
     checkCompatibility().catch(() => {});
   }
   // After that check has begun, so that its answer does not count for this table.
-  awayTables.set(table, undefined);
+  awayTables.set(table, { failed: request });
 }
 
 export async function ensureCompatible() {
@@ -460,13 +478,17 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
   for (;;) {
     signal?.throwIfAborted();
     await waitForSync(() => !getSyncStatus().signedOut, signal);
+    let request = tableRequests;
     try {
       await ensureCompatible();
+      // Only now, as another table can get through while this one waits for the check.
+      tableRequests += 1;
+      request = tableRequests;
       const response = await tableFetch(table, input, init);
       // Electric makes a 401 terminal. Keep its local collection alive until reauthentication.
       if (response.status === 401) continue;
       // A proxy in front of a server that is down, or only Electric being down.
-      if (response.status >= 500) recheckServer(table);
+      if (response.status >= 500) recheckServer(table, request);
       // Electric's client ends the stream for good over an answer that is not Electric's, such as a
       // captive portal's page or a proxy's 404, and `retryingShape` would take it for the server
       // being back. After an error the stream tries again.
@@ -492,7 +514,7 @@ export const compatibleShapeFetch: typeof fetch = async (input, init) => {
             refusedTables.set(table, signal);
             updateSyncStatus({ offline: true });
           }
-          recheckServer(table);
+          recheckServer(table, request);
         }
         throw error;
       }

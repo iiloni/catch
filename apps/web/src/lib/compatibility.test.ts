@@ -406,6 +406,171 @@ describe('client compatibility transport', () => {
       expect(back).toHaveBeenCalledTimes(3);
     });
 
+    describe('a second time within 30 seconds', () => {
+      /** Like `listen`, on a clock of its own and with a change that waits. */
+      async function listenLonger() {
+        vi.useFakeTimers();
+        const listened = await listen();
+        const { updateSyncStatus, addPendingWrite } = await import('./syncStatus');
+        const { canTellOfReturn } = await import('./compatibility');
+        addPendingWrite('queued');
+        const { answers, ask } = listened;
+        /** Ends the request that the server holds for the table of notes. */
+        let answer = (_: Response) => {};
+        const held: Answer = () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          });
+        const fail = async () => {
+          Object.assign(answers, { notes: serverError, tags: serverError });
+          await Promise.all([ask(NOTES), ask(TAGS)]);
+        };
+        /** The table of notes tells of a first return, and is held after the second. */
+        const comeBackTwice = async () => {
+          await fail();
+          Object.assign(answers, { notes: works, tags: works });
+          await Promise.all([ask(NOTES), ask(TAGS)]);
+          await vi.advanceTimersByTimeAsync(10_000);
+          await fail();
+          await vi.advanceTimersByTimeAsync(5000);
+          Object.assign(answers, { notes: held, tags: works });
+        };
+        const block = (isBlocked: boolean) =>
+          updateSyncStatus({ blocked: isBlocked ? { id: 'queued', label: '', lost: '' } : null });
+        return {
+          ...listened,
+          answerNotes: (response: Response) => answer(response),
+          held,
+          fail,
+          comeBackTwice,
+          block,
+          canTell: () => canTellOfReturn(new URL(NOTES).pathname),
+        };
+      }
+
+      it('once those are over, though it holds the request of a table that had failed', async () => {
+        const { answerNotes, back, ask, comeBackTwice } = await listenLonger();
+        await comeBackTwice();
+        const notes = ask(NOTES);
+        await ask(TAGS);
+        await vi.advanceTimersByTimeAsync(14_000);
+        expect(back).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(back).toHaveBeenCalledTimes(2);
+        // The answer that it held says nothing new.
+        answerNotes(rows());
+        await notes;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(back).toHaveBeenCalledTimes(2);
+      });
+
+      it('also if a request from before the return fails only after it', async () => {
+        const { answers, answerNotes, held, back, ask, comeBackTwice } = await listenLonger();
+        await comeBackTwice();
+        const late = ask(NOTES);
+        await ask(TAGS);
+        // The server can take many seconds to say that it had no database.
+        answerNotes(json({ error: 'No database' }, 500));
+        await late;
+        answers.notes = held;
+        void ask(NOTES);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(back).toHaveBeenCalledTimes(2);
+      });
+
+      it('but not if a table has failed since', async () => {
+        const { answers, back, ask, comeBackTwice } = await listenLonger();
+        await comeBackTwice();
+        await ask(TAGS);
+        answers.notes = serverError;
+        await ask(NOTES);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(back).toHaveBeenCalledOnce();
+        answers.notes = works;
+        await ask(NOTES);
+        expect(back).toHaveBeenCalledTimes(2);
+      });
+
+      it('but not if one has that had waited for the check as the other got through', async () => {
+        const { answers, answerNotes, back, ask, comeBackTwice } = await listenLonger();
+        const { checkCompatibility } = await import('./compatibility');
+        await comeBackTwice();
+        const notes = ask(NOTES);
+        let answer = () => {};
+        answers.check = () =>
+          new Promise((resolve) => {
+            answer = () => resolve(json(compatible));
+          });
+        answers.tags = serverError;
+        await vi.advanceTimersByTimeAsync(0);
+        const check = checkCompatibility(true);
+        // Every request waits for the check once the last one is old.
+        vi.setSystemTime(Date.now() + 60_000);
+        const tags = ask(TAGS);
+        answerNotes(rows());
+        await notes;
+        answer();
+        await Promise.all([check, tags]);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(back).toHaveBeenCalledOnce();
+      });
+
+      it('also if one that failed since was back while a change was blocked', async () => {
+        const { answers, back, ask, block, comeBackTwice } = await listenLonger();
+        await comeBackTwice();
+        answers.notes = works;
+        await ask(NOTES);
+        answers.tags = serverError;
+        await ask(TAGS);
+        block(true);
+        answers.tags = works;
+        await ask(TAGS);
+        block(false);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(back).toHaveBeenCalledTimes(2);
+      });
+
+      it('and only once if the check has told of it meanwhile', async () => {
+        const { answers, answerNotes, back, ask, comeBackTwice } = await listenLonger();
+        const { checkCompatibility } = await import('./compatibility');
+        await comeBackTwice();
+        const late = ask(NOTES);
+        await ask(TAGS);
+        answers.check = noAnswer;
+        await checkCompatibility(true).catch(() => {});
+        answers.check = checked;
+        await checkCompatibility(true);
+        expect(back).toHaveBeenCalledTimes(2);
+        answerNotes(json({ error: 'No database' }, 500));
+        await late;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(back).toHaveBeenCalledTimes(2);
+      });
+
+      it('at once if the first was while a change was blocked, which is not told of', async () => {
+        const { answers, back, ask, fail, block, canTell } = await listenLonger();
+        block(true);
+        await fail();
+        // Asked without `live` all the same, or "Syncing…" could stay longer.
+        expect(canTell()).toBe(true);
+        answers.notes = works;
+        await ask(NOTES);
+        expect(back).not.toHaveBeenCalled();
+        // While it is blocked, one whose live requests alone fail is not asked without end.
+        await fail();
+        expect(canTell()).toBe(false);
+        // The change is no longer refused, and has yet to get through.
+        block(false);
+        expect(canTell()).toBe(true);
+        answers.notes = works;
+        await ask(NOTES);
+        expect(back).toHaveBeenCalledOnce();
+        // From here on, that one is not either.
+        await fail();
+        expect(canTell()).toBe(false);
+      });
+    });
+
     it('with the changes that had left by the last of the tables that were back too soon', async () => {
       vi.useFakeTimers();
       const { answers, back, ask } = await listen();
